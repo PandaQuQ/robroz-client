@@ -14,8 +14,8 @@ use std::fmt;
 use std::time::Duration;
 
 use robroz_contract::{
-    Bro, BroAvatar, Bros, CreateBro, ErrorBody, Event, Events, Group, GroupMembers, GroupSearch,
-    Groups, McpCommandNotApproved, McpServer, McpServers, McpTestResult, Me, PatchBro, RenameGroup,
+    Bro, BroAvatar, Bros, CreateBro, ErrorBody, Event, Group, GroupMembers, GroupSearch, Groups,
+    McpCommandNotApproved, McpServer, McpServers, McpTestResult, Me, PatchBro, RenameGroup,
     ScheduleEntry, Schedules, Unread, Unreads, UserRole, FORBIDDEN_NOT_BRO_OWNER,
     GROUP_SEARCH_DEFAULT_LIMIT, MCP_COMMAND_NOT_APPROVED,
 };
@@ -254,30 +254,7 @@ impl Conn {
     pub fn events(&self, group_id: &str) -> Result<Vec<(Event, bool)>, ApiError> {
         let path = format!("/api/groups/{group_id}/events");
         let body = self.get(&path)?;
-        let mut raw = Self::decode::<serde_json::Value>(&body)?;
-        // Unknown codes are logged and dropped so the card still decodes.
-        robroz_ui::cards::codes::strip_unknown_codes(&mut raw);
-        let events = serde_json::from_value::<Events>(raw.clone())
-            .map_err(|e| ApiError(Key::ClientDecodeFailed.fill(&[&e])))?
-            .events;
-        let sides: Vec<Option<String>> = raw
-            .get("events")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|e| e.get("from").and_then(|f| f.as_str()).map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(events
-            .into_iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let from = sides.get(i).cloned().flatten();
-                let own = from.as_deref() != Some("bro");
-                (e, own)
-            })
-            .collect())
+        decode_events_body(&body)
     }
 
     /// `PATCH /api/groups/{id}` with `{ "name": ... }`.
@@ -361,6 +338,54 @@ impl Conn {
                 .schedules,
         )
     }
+}
+
+/// `{"events":[…]}` with each event left as raw JSON.
+#[derive(serde::Deserialize)]
+struct RawEvents {
+    events: Vec<serde_json::Value>,
+}
+
+/// Decode a `GET /api/groups/{id}/events` body one event at a time, the way
+/// the desktop client does (`client/src/source/http.rs`, `decode_events`).
+/// A newer host may add event types (the contract only grows; v0.3 adds
+/// `queue` and `handoff`). An event this client cannot read, unknown `type`
+/// or malformed, is logged and skipped instead of failing the whole group
+/// with `ClientDecodeFailed`. A response that is not an `{"events":[…]}`
+/// object as a whole is still an error.
+///
+/// Reading continues past a skipped event, so later events are kept in host
+/// order. Mobile has no `?since=` cursor: it always loads the whole list of
+/// the group it shows, so unlike the desktop poll there is no stored
+/// position a skipped event could hold back.
+///
+/// Unknown codes are stripped from the whole body first, as before. The
+/// local `"from": "bro"` side is read from each raw event next to the event
+/// it belongs to, so skipping never shifts the sides.
+fn decode_events_body(body: &str) -> Result<Vec<(Event, bool)>, ApiError> {
+    let mut raw = serde_json::from_str::<serde_json::Value>(body)
+        .map_err(|e| ApiError(Key::ClientDecodeFailed.fill(&[&e])))?;
+    // Unknown codes are logged and dropped so the card still decodes.
+    robroz_ui::cards::codes::strip_unknown_codes(&mut raw);
+    let raw = serde_json::from_value::<RawEvents>(raw)
+        .map_err(|e| ApiError(Key::ClientDecodeFailed.fill(&[&e])))?;
+    let mut out = Vec::new();
+    for value in raw.events {
+        let from = value.get("from").and_then(|f| f.as_str());
+        let own = from != Some("bro");
+        match serde_json::from_value::<Event>(value.clone()) {
+            Ok(event) => out.push((event, own)),
+            Err(err) => {
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "skip event type {:?}: {err}",
+                        value.get("type").and_then(|t| t.as_str()).unwrap_or("?")
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Approved copy for group error codes (same keys as the desktop client).
@@ -704,6 +729,57 @@ mod tests {
         seen.join().unwrap();
         let own: Vec<bool> = events.iter().map(|(_, own)| *own).collect();
         assert_eq!(own, [true, false]);
+    }
+
+    fn ids_and_sides(events: &[(Event, bool)]) -> Vec<(String, bool)> {
+        events
+            .iter()
+            .map(|(e, own)| {
+                let id = match e {
+                    Event::Message { id, .. } => id.clone(),
+                    _ => "?".to_string(),
+                };
+                (id, *own)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unknown_event_types_are_skipped_and_later_events_are_kept_in_order() {
+        // Modelled on the desktop test
+        // `unknown_event_types_are_skipped_and_still_move_the_cursor`.
+        let body = r#"{"events":[
+            {"type":"message","id":"m1","kind":"text","body":"一","createdAt":"2026-11-20T02:00:00.000Z"},
+            {"type":"queue","id":"q1","position":1,"createdAt":"2026-11-20T02:00:01.000Z"},
+            {"type":"message","id":"m2","kind":"text","body":"二","createdAt":"2026-11-20T02:00:02.000Z","from":"bro"},
+            {"type":"poll","id":"p1","question":"?","createdAt":"2026-11-20T02:00:03.000Z"},
+            {"type":"message","id":"bad"},
+            {"type":"message","id":"m3","kind":"text","body":"三","createdAt":"2026-11-20T02:00:04.000Z"}
+        ]}"#;
+        let (base, seen) = fake_host("200 OK", body);
+        let conn = Conn::new(&base, "t").unwrap();
+        let events = conn.events("g1").unwrap();
+        seen.join().unwrap();
+        assert_eq!(
+            ids_and_sides(&events),
+            [
+                ("m1".to_string(), true),
+                // bro side right after the skipped `queue`
+                ("m2".to_string(), false),
+                // kept after the skipped `poll` and malformed message
+                ("m3".to_string(), true),
+            ],
+            "known events kept in host order, sides paired with their own event"
+        );
+    }
+
+    #[test]
+    fn a_body_that_is_not_an_events_object_is_still_an_error() {
+        for body in ["not json", r#"{"groups":[]}"#, r#"{"events":{}}"#, "[]"] {
+            let err = decode_events_body(body).unwrap_err();
+            assert!(!err.0.is_empty(), "{body}");
+        }
+        assert_eq!(decode_events_body(r#"{"events":[]}"#).unwrap(), []);
     }
 
     #[test]
