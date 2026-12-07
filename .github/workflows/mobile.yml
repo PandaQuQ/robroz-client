@@ -1,14 +1,28 @@
 name: Mobile
 
-# v0.2 spike: the Slint mobile client in `mobile/`. Android builds an APK
-# signed with a throwaway key; iOS builds an UNSIGNED `.ipa` that the owner
-# signs and sideloads himself (no Apple account, no signing here).
+# The Slint mobile client in `mobile/`. iOS builds an UNSIGNED `.ipa` that the
+# owner signs and sideloads himself (no Apple account, no signing here).
+#
+# Android signing:
+# - Pull requests and manual runs sign the APK with a throwaway key made for
+#   that run. Those APKs are for testing only and cannot update an installed
+#   release build.
+# - A pushed `v*` tag signs the APK with the fixed release key from the
+#   repository secrets ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD,
+#   ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD, so one release can be
+#   installed over the previous one. If any of them is missing the job fails;
+#   it never falls back to a throwaway key for a release.
+#   The APK and the .ipa are then attached to the draft release that
+#   release.yml creates for the same tag.
+#
 # Path-filtered so the desktop CI jobs are unaffected.
 on:
   pull_request:
     paths:
       - "mobile/**"
       - ".github/workflows/mobile.yml"
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
 jobs:
@@ -32,13 +46,46 @@ jobs:
       - name: Build the APK
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.1.12297006"
-          # A throwaway key made for this run; nothing is stored in the repo.
+          # cargo-apk needs a key to build a release APK. This throwaway key
+          # is made for this run only; a tag build re-signs below.
           keytool -genkeypair -keystore "$RUNNER_TEMP/spike.jks" \
             -storepass spikepass -keypass spikepass -alias spike \
             -keyalg RSA -keysize 2048 -validity 30 -dname "CN=robroz spike"
           export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/spike.jks"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=spikepass
           cargo apk build --release --lib -p robroz-mobile
+      - name: Sign with the release key (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for v in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || missing="$missing ANDROID_${v}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Release signing secrets missing:$missing. Refusing to ship an APK signed with a throwaway key."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          # Re-signing replaces the throwaway signature.
+          "$apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --out "$RUNNER_TEMP/robroz.apk" \
+            target/release/apk/robroz.apk
+          rm -f "$RUNNER_TEMP/release.jks"
+          mv "$RUNNER_TEMP/robroz.apk" target/release/apk/robroz.apk
+          # Prints only the public certificate digest, so it can be compared
+          # between releases.
+          "$apksigner" verify --print-certs target/release/apk/robroz.apk | grep -i 'SHA-256'
       - uses: actions/upload-artifact@v4
         with:
           name: robroz-android-apk
@@ -80,3 +127,39 @@ jobs:
           name: robroz-ios-unsigned-ipa
           path: robroz-unsigned.ipa
           if-no-files-found: error
+
+  attach:
+    # Adds the APK and the unsigned .ipa to the draft release that release.yml
+    # creates for the same tag. Waits for that draft because both workflows
+    # start on the same push.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Rename and checksum
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          mv robroz.apk "robroz-${GITHUB_REF_NAME}-android.apk"
+          mv robroz-unsigned.ipa "robroz-${GITHUB_REF_NAME}-ios-unsigned.ipa"
+          sha256sum * > SHA256SUMS-mobile.txt && cat SHA256SUMS-mobile.txt
+      - name: Wait for the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 60); do
+            gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 && exit 0
+            sleep 30
+          done
+          echo "::error::No release ${GITHUB_REF_NAME} after 30 minutes; check release.yml."
+          exit 1
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}"

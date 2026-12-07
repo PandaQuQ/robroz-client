@@ -5650,7 +5650,7 @@ dependencies = [
 
 [[package]]
 name = "robroz-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "chrono",
@@ -5717,7 +5717,7 @@ dependencies = [
 
 [[package]]
 name = "robroz-mobile"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "robroz-card",
  "robroz-contract",
