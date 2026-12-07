@@ -29,6 +29,23 @@ jobs:
       - name: Test client, card, UI kit and tokens
         run: cargo test --locked -p robroz-client -p robroz-card -p robroz-ui -p robroz-tokens
 
+  mobile:
+    # The mobile crate (Slint 1.19, MSRV 1.95) is outside `default-members`
+    # and was not tested by `client` above. Linux only, like PR runs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system libraries for Slint
+        # yeslogic-fontconfig-sys (via Slint's fontique) runs pkg-config for
+        # fontconfig at build time. xkbcommon, Wayland, X11 and EGL are loaded
+        # at runtime (dlopen), so no dev packages are needed for them.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev
+      - name: Test mobile
+        run: cargo test --locked -p robroz-mobile
+
   cargo-deny:
     runs-on: ubuntu-latest
     steps:
