@@ -1240,6 +1240,10 @@ impl App {
             self.sync_review_pending(event, extras);
             return;
         }
+        // v0.4 `queue` / `handoff`: no card yet, and the list must not move.
+        if event_decode::is_ignored_v04_event(event) {
+            return;
+        }
         // A confirm card answered anywhere (chat, page, another device, or a
         // forgotten pending memory) moves its entry on the 记忆 page too.
         if let Event::Confirm {

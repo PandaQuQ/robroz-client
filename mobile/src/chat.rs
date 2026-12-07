@@ -167,6 +167,8 @@ pub fn build_from(events: &[(Event, bool)]) -> Vec<ChatItem> {
                     }
                 }
             }
+            // v0.4 `queue` / `handoff`: no card yet (UI design not signed off).
+            Event::Queue { .. } | Event::Handoff { .. } => {}
             _ => {}
         }
     }
@@ -518,6 +520,9 @@ mod tests {
         owner: Option<(&str, &str)>,
     ) -> Event {
         Event::Approval {
+            status: None,
+            expired_at: None,
+            expire_cause: None,
             reason_code: None,
             id: id.into(),
             bot_id: bot_id.into(),

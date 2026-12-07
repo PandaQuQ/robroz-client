@@ -211,6 +211,7 @@ pub mod bodies {
     /// `{"body":…}`.
     pub fn say(body: &str) -> String {
         serde_json::to_string(&Say {
+            append_to_task_id: None,
             body: body.to_string(),
         })
         .expect("serialize say")
@@ -1256,6 +1257,7 @@ impl CardApi for FakeApi {
             None => route_mention(body, bros.iter().map(|b| (b.id.as_str(), b.name.as_str()))),
         };
         Ok(Said {
+            queue_id: None,
             message: Message {
                 id: format!("fake-msg-{}", uuid_ish()),
                 kind: MessageKind::Text,
@@ -1387,6 +1389,8 @@ impl CardApi for FakeApi {
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let skill = Skill {
+            source_task_id: None,
+            steps: None,
             id: format!("s-{}", uuid_ish()),
             scope: scope.to_string(),
             slug,
@@ -2010,6 +2014,9 @@ fn fake_review_event(
 ) -> Event {
     let expires = chrono::Utc::now() + chrono::Duration::seconds(86_400);
     Event::Approval {
+        status: None,
+        expired_at: None,
+        expire_cause: None,
         reason_code: None,
         id: id.to_string(),
         bot_id: SETTINGS_APPROVAL_BOT_ID.into(),
