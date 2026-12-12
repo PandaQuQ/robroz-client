@@ -16,6 +16,8 @@ pub enum Dest {
     Search,
     Mcp,
     Skills,
+    /// 关于我 (v0.3): your profile and what every bro remembers.
+    About,
     Memories,
     Routines,
     ReviewRules,
@@ -59,6 +61,7 @@ pub fn landing(language: String, appearance: String, host: Option<String>) -> Ve
                 Dest::Search,
                 Dest::Mcp,
                 Dest::Skills,
+                Dest::About,
                 Dest::Memories,
                 Dest::Routines,
                 Dest::ReviewRules,
@@ -108,7 +111,9 @@ mod tests {
         assert_eq!(g[0].rows[0].dest, Dest::Language);
         assert_eq!(g[0].rows[0].value.as_deref(), Some("中文"));
         assert_eq!(g[0].rows[1].value.as_deref(), Some("跟随系统"));
-        assert_eq!(g[1].rows.len(), 7);
+        assert_eq!(g[1].rows.len(), 8);
+        assert_eq!(g[1].rows[4].dest, Dest::About);
+        assert_eq!(g[1].rows[5].dest, Dest::Memories);
         assert!(g[1].rows.iter().all(|r| r.value.is_none()));
         assert_eq!(g[2].rows[0].dest, Dest::Connection);
         assert_eq!(g[2].rows[0].value.as_deref(), Some("127.0.0.1:8790"));

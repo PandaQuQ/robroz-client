@@ -281,6 +281,9 @@ pub enum ApiError {
     TokenRejected,
     /// 400 `invalid_avatar` (robroz#194): shape or color out of range.
     InvalidAvatar,
+    /// 400 `profile_memory_full`, `profile_scope_kind` or `memory_too_long`
+    /// from `/api/memories` (robroz#247). The 关于我 page picks its own copy.
+    MemoryRefused(robroz_ui::cards::about::Refusal),
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -312,7 +315,7 @@ fn coded_error(body: &str) -> Option<ApiError> {
         FORBIDDEN_NOT_BRO_OWNER => ApiError::NotBroOwner { owner },
         "token_rejected" => ApiError::TokenRejected,
         INVALID_AVATAR => ApiError::InvalidAvatar,
-        _ => return None,
+        other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
 }
 
@@ -393,6 +396,7 @@ impl ApiError {
             | ApiError::NotApprovalOwner { .. }
             | ApiError::NotBroOwner { .. }
             | ApiError::InvalidAvatar
+            | ApiError::MemoryRefused(_)
             | ApiError::ApprovalSettled => ConnError::classify(&self.reason()),
         }
     }
@@ -411,6 +415,11 @@ impl ApiError {
             }
             ApiError::TokenRejected => Text::ClientTokenRejected.into(),
             ApiError::InvalidAvatar => Text::AvatarSaveFailed.into(),
+            // The 记忆 page's own words; the 关于我 page uses its copy instead.
+            ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::TooLong) => {
+                Text::MemoriesTooLong.into()
+            }
+            ApiError::MemoryRefused(_) => Text::ClientRequestFailed.into(),
             // Never shown; the card is fetched again instead.
             ApiError::ApprovalSettled => Text::InteractAlreadyDecided.into(),
             ApiError::Conflict(msg)
@@ -435,6 +444,7 @@ impl ApiError {
             }
             ApiError::TokenRejected => Note::Copy(Text::ClientTokenRejected.into()),
             ApiError::InvalidAvatar => Note::Copy(Text::AvatarSaveFailed.into()),
+            ApiError::MemoryRefused(_) => Note::Copy(self.reason()),
             ApiError::ApprovalSettled => Note::Settled,
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
@@ -1081,6 +1091,42 @@ impl CardApi for HttpApi {
     }
 }
 
+/// The host's refusals for a memory write (robroz#247), for `--fake`: one
+/// entry at most 2000 characters; `user` only takes `profile`, at most 1000
+/// characters in all (kept and pending, not counting the entry replaced).
+fn fake_check_memory(
+    all: &[Memory],
+    scope: &str,
+    kind: MemoryKind,
+    text: &str,
+    replacing: Option<&str>,
+) -> Result<(), ApiError> {
+    use robroz_ui::cards::about::{char_count, Refusal, ENTRY_MAX, PROFILE_MAX};
+    let n = char_count(text.trim());
+    if n > ENTRY_MAX {
+        return Err(ApiError::MemoryRefused(Refusal::TooLong));
+    }
+    if scope == "user" {
+        if kind != MemoryKind::Profile {
+            return Err(ApiError::MemoryRefused(Refusal::ProfileScopeKind));
+        }
+        let used: usize = all
+            .iter()
+            .filter(|m| {
+                m.scope == "user"
+                    && m.kind == MemoryKind::Profile
+                    && m.status != MemoryStatus::Rejected
+                    && Some(m.id.as_str()) != replacing
+            })
+            .map(|m| char_count(&m.text))
+            .sum();
+        if used + n > PROFILE_MAX {
+            return Err(ApiError::MemoryRefused(Refusal::ProfileFull));
+        }
+    }
+    Ok(())
+}
+
 /// Offline API for `--fake` and the gallery: accepts everything and keeps
 /// schedules, unread counts and bros in memory.
 pub struct FakeApi {
@@ -1319,6 +1365,13 @@ impl CardApi for FakeApi {
     }
 
     fn create_memory(&self, scope: &str, kind: MemoryKind, text: &str) -> Result<Memory, ApiError> {
+        fake_check_memory(
+            &self.memories.lock().expect("fake memories lock"),
+            scope,
+            kind,
+            text,
+            None,
+        )?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let memory = Memory {
             id: format!("m-{}", uuid_ish()),
@@ -1340,6 +1393,12 @@ impl CardApi for FakeApi {
 
     fn update_memory(&self, id: &str, text: &str) -> Result<Memory, ApiError> {
         let mut all = self.memories.lock().expect("fake memories lock");
+        let (scope, kind) = all
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| (m.scope.clone(), m.kind))
+            .ok_or_else(|| ApiError::NotFound("没有这条记忆".into()))?;
+        fake_check_memory(&all, &scope, kind, text, Some(id))?;
         let m = all
             .iter_mut()
             .find(|m| m.id == id)
@@ -2503,6 +2562,60 @@ mod tests {
     }
 
     #[test]
+    fn memory_refusal_codes_become_typed_errors() {
+        use robroz_ui::cards::about::Refusal;
+        for (code, want) in [
+            ("profile_memory_full", Refusal::ProfileFull),
+            ("profile_scope_kind", Refusal::ProfileScopeKind),
+            ("memory_too_long", Refusal::TooLong),
+        ] {
+            let body = format!(r#"{{"error":"主机原文","code":"{code}"}}"#);
+            assert!(
+                matches!(coded_error(&body), Some(ApiError::MemoryRefused(r)) if r == want),
+                "{code}"
+            );
+        }
+        assert!(coded_error(r#"{"error":"x","code":"bad_scope"}"#).is_none());
+    }
+
+    #[test]
+    fn fake_host_refuses_like_the_real_one() {
+        use robroz_ui::cards::about::Refusal;
+        let api = FakeApi::new(Vec::new());
+        let refused = |r: Result<Memory, ApiError>| match r {
+            Err(ApiError::MemoryRefused(why)) => Some(why),
+            _ => None,
+        };
+        assert_eq!(
+            refused(api.create_memory("user", MemoryKind::Habit, "x")),
+            Some(Refusal::ProfileScopeKind)
+        );
+        assert_eq!(
+            refused(api.create_memory("shared", MemoryKind::Habit, &"字".repeat(2001))),
+            Some(Refusal::TooLong)
+        );
+        assert!(api
+            .create_memory("shared", MemoryKind::Habit, &"字".repeat(2000))
+            .is_ok());
+        let big = api
+            .create_memory("user", MemoryKind::Profile, &"😀".repeat(900))
+            .unwrap();
+        assert_eq!(
+            refused(api.create_memory("user", MemoryKind::Profile, &"字".repeat(101))),
+            Some(Refusal::ProfileFull)
+        );
+        assert!(api
+            .create_memory("user", MemoryKind::Profile, &"字".repeat(100))
+            .is_ok());
+        // The entry being edited does not count against itself.
+        assert!(api.update_memory(&big.id, &"😀".repeat(900)).is_ok());
+        assert_eq!(
+            refused(api.update_memory(&big.id, &"😀".repeat(901))),
+            Some(Refusal::ProfileFull)
+        );
+    }
+
+    #[test]
     fn errors_map_to_notes() {
         assert_eq!(ApiError::Conflict("x".into()).note(), Note::AlreadyAnswered);
         assert_eq!(
@@ -2610,7 +2723,9 @@ mod tests {
             ));
             assert!(matches!(
                 api.create_memory("user", MemoryKind::Habit, &"字".repeat(2001)),
-                Err(ApiError::BadRequest(_))
+                Err(ApiError::MemoryRefused(
+                    robroz_ui::cards::about::Refusal::TooLong
+                ))
             ));
             assert_eq!(api.memories().unwrap().len(), 2);
 

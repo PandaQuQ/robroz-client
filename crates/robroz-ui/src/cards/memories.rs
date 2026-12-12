@@ -2,6 +2,7 @@
 //! remember about the person, grouped by who may use it, with inline edit,
 //! a one-step confirm before 忘掉, and a small form to write one down.
 
+use super::about::{place_of, Place};
 use crate::i18n::Key;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use robroz_contract::{Memory, MemoryKind, MemoryScope, MemoryStatus};
@@ -165,6 +166,10 @@ pub struct Book {
     pub add_note: Option<String>,
     /// The entry saved last, marked 已保存 until the next action.
     pub just_saved: Option<String>,
+    /// The 关于我 page is open: a draft over 2000 characters can still be sent,
+    /// so the host's refusal (and the page's copy for it) is what the person
+    /// sees. The 记忆 page keeps 保存 grey instead.
+    pub over_limit_ok: bool,
 }
 
 /// Why a text cannot be saved, or `None` when it can.
@@ -213,6 +218,14 @@ impl Book {
         self.add_note = Some(failed(reason));
     }
 
+    /// Not empty, and within the limit unless the 关于我 page is open.
+    fn text_ok(&self, text: &str) -> bool {
+        match text_problem(text) {
+            None => true,
+            Some(_) => self.over_limit_ok && !text.trim().is_empty(),
+        }
+    }
+
     /// 改 can save: text not empty, within the limit, and changed.
     pub fn can_save_edit(&self) -> bool {
         let Some((id, draft)) = &self.editing else {
@@ -221,14 +234,14 @@ impl Book {
         let Some(m) = self.memories.iter().find(|m| &m.id == id) else {
             return false;
         };
-        !self.busy && text_problem(draft).is_none() && draft.trim() != m.text.trim()
+        !self.busy && self.text_ok(draft) && draft.trim() != m.text.trim()
     }
 
     /// 记一条 can save: a scope picked and some text within the limit.
     pub fn can_add(&self) -> bool {
         self.adding
             .as_ref()
-            .is_some_and(|n| !self.busy && n.scope.is_some() && text_problem(&n.text).is_none())
+            .is_some_and(|n| !self.busy && n.scope.is_some() && self.text_ok(&n.text))
     }
 
     pub fn load(&mut self, mut memories: Vec<Memory>) {
@@ -244,26 +257,43 @@ impl Book {
         }
     }
 
+    /// Nothing for the 记忆 page: it lists a bro's own memories only; the
+    /// rest is on the 关于我 page.
     pub fn is_empty(&self) -> bool {
-        self.memories.is_empty()
+        !self.memories.iter().any(|m| place_of(m) == Place::Bro)
     }
 
-    /// 「所有 bro」 first, then one group per bro in the host's bro order,
-    /// then bros the host no longer lists. Empty scopes are left out.
+    /// Entries the 记忆 page lists.
+    pub fn bro_count(&self) -> usize {
+        self.memories
+            .iter()
+            .filter(|m| place_of(m) == Place::Bro)
+            .count()
+    }
+
+    /// Forget half-finished work from the other page: an open edit, add form,
+    /// delete question and notes. Called when either page is opened.
+    pub fn reset_ui(&mut self, about: bool) {
+        self.editing = None;
+        self.confirm_forget = None;
+        self.adding = None;
+        self.over_limit_ok = about;
+        self.clear_notes();
+    }
+
+    /// One group per bro in the host's bro order, then bros the host no longer
+    /// lists. Empty scopes are left out. Profile and shared entries belong to
+    /// the 关于我 page.
     pub fn groups(&self) -> Vec<Group<'_>> {
-        let mut scopes: Vec<String> = vec![MemoryScope::User.to_string()];
+        let mut scopes: Vec<String> = Vec::new();
         scopes.extend(
             self.bros
                 .iter()
                 .map(|(id, _)| MemoryScope::for_bot(id).to_string()),
         );
-        for m in &self.memories {
-            let s = match MemoryScope::parse(&m.scope) {
-                Some(s) => s.to_string(),
-                None => m.scope.clone(),
-            };
-            if !scopes.contains(&s) {
-                scopes.push(s);
+        for m in self.memories.iter().filter(|m| place_of(m) == Place::Bro) {
+            if !scopes.contains(&m.scope) {
+                scopes.push(m.scope.clone());
             }
         }
         scopes
@@ -437,7 +467,6 @@ impl Book {
         self.just_saved = Some(id);
     }
 
-    /// Scope choices for the form: 所有 bro, then 只给 each bro.
     /// The add form's hint row: [`PICK_SCOPE`] until a scope is picked,
     /// then the picked result. `None` when the form is closed.
     pub fn add_scope_hint(&self) -> Option<String> {
@@ -449,14 +478,16 @@ impl Book {
     }
 
     pub fn scope_choices(&self) -> Vec<(String, String)> {
-        let mut out = vec![(MemoryScope::User.to_string(), ALL_BROS.to_string())];
-        out.extend(self.bros.iter().map(|(id, name)| {
-            (
-                MemoryScope::for_bot(id).to_string(),
-                Key::MemoriesOnlyFor.fill(&[name]),
-            )
-        }));
-        out
+        // 「所有 bro」 is on the 关于我 page now; here only one bro at a time.
+        self.bros
+            .iter()
+            .map(|(id, name)| {
+                (
+                    MemoryScope::for_bot(id).to_string(),
+                    Key::MemoriesOnlyFor.fill(&[name]),
+                )
+            })
+            .collect()
     }
 }
 
@@ -547,18 +578,19 @@ mod tests {
     }
 
     #[test]
-    fn all_bros_first_then_each_bro_pending_apart_from_kept() {
+    fn each_bro_has_a_group_pending_apart_from_kept_and_user_entries_are_not_here() {
         let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
         let b = book();
         let g = b.groups();
         let titles: Vec<_> = g.iter().map(|g| g.title.as_str()).collect();
-        assert_eq!(titles, ["所有 bro", "只给 Ada", "只给 Bob"]);
+        // 「所有 bro」 (scope user) moved to the 关于我 page; here only bros.
+        assert_eq!(titles, ["只给 Ada", "只给 Bob"]);
         let ids = |v: &Vec<&Memory>| v.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&g[0].pending), ["4"]);
-        assert_eq!(ids(&g[0].kept), ["2"]);
-        assert_eq!(ids(&g[1].pending), ["3"]);
-        assert_eq!(ids(&g[1].kept), ["5"]);
-        assert_eq!(ids(&g[2].kept), ["1"]);
+        assert_eq!(ids(&g[0].pending), ["3"]);
+        assert_eq!(ids(&g[0].kept), ["5"]);
+        assert_eq!(ids(&g[1].kept), ["1"]);
+        assert_eq!(b.bro_count(), 3);
+        assert!(!b.is_empty());
         assert!(b
             .memories
             .iter()
@@ -800,7 +832,7 @@ mod tests {
         assert_eq!(b.memories[0].id, "9");
         assert_eq!(b.just_saved.as_deref(), Some("9"));
         let choices: Vec<_> = b.scope_choices().into_iter().map(|(_, l)| l).collect();
-        assert_eq!(choices, ["所有 bro", "只给 Ada", "只给 Bob"]);
+        assert_eq!(choices, ["只给 Ada", "只给 Bob"]);
     }
 
     #[test]

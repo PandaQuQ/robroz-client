@@ -15,6 +15,7 @@ use iced::{
     Shadow as IcedShadow, Theme as IcedTheme, Vector,
 };
 
+use crate::cards::about;
 use crate::cards::confirm::{self, ConfirmCard};
 use crate::cards::group_approval;
 use crate::cards::interact::{self, ApprovalActions, CardUi, Look, Note, OptionButton};
@@ -169,6 +170,10 @@ pub enum Action {
     RenameCancel,
     /// 记忆 page: open or close the 记一条 form.
     MemoryAddOpen,
+    /// 关于我 page: 添加 in 「我的资料」 or 「所有 bro 都记得」 (`shared`).
+    AboutAddOpen {
+        shared: bool,
+    },
     MemoryAddClose,
     MemoryAddText {
         text: String,
@@ -2010,9 +2015,9 @@ pub fn memories_panel<'a>(t: &Skin, book: &'a Book, now: i64, titled: bool) -> E
             .spacing(t.controls.button_gap)
             .align_y(Alignment::Center)
     };
-    if titled && !book.memories.is_empty() {
+    if titled && !book.is_empty() {
         head = head.push(
-            text(book.memories.len().to_string())
+            text(book.bro_count().to_string())
                 .size(t.type_.list_count)
                 .color(color(t.palette.text3)),
         );
@@ -2369,6 +2374,530 @@ pub fn memories_panel<'a>(t: &Skin, book: &'a Book, now: i64, titled: bool) -> E
             ..container::Style::default()
         })
         .into()
+}
+
+// ---------- 关于我 page (v0.3) ----------
+
+/// Amber for the usage bar, a failed save and the delete confirm.
+fn amber(t: &Skin) -> Rgb {
+    t.dot(Dot::Stuck)
+}
+
+/// Amber for text and outlines: the bright fill is too pale to read on a
+/// light surface, so light mode darkens it; dark mode uses the fill.
+fn amber_ink(t: &Skin) -> Rgb {
+    match t.mode {
+        Mode::Light => [0xa8, 0x6a, 0x00],
+        _ => amber(t),
+    }
+}
+
+/// A failed save on the 关于我 page: amber, never silent.
+fn amber_note<'a, M: 'a>(t: &Skin, note: String) -> Element<'a, M> {
+    text(note)
+        .size(t.type_.foot)
+        .line_height(LineHeight::Absolute(Pixels(t.type_.foot_line)))
+        .color(color(amber_ink(t)))
+        .into()
+}
+
+/// 编辑 / 删除: a flat text action.
+fn about_action<'a>(
+    t: &Skin,
+    label: String,
+    fg: Rgb,
+    on_press: Option<Action>,
+) -> Element<'a, Action> {
+    let t = *t;
+    let enabled = on_press.is_some();
+    button(text(label).size(t.type_.foot).font(semibold()).color(faded(
+        fg,
+        if enabled {
+            1.0
+        } else {
+            t.palette.disabled_alpha
+        },
+    )))
+    .padding(Padding::from([8.0, 8.0]))
+    .on_press_maybe(on_press)
+    .style(|_, _| button::Style {
+        background: None,
+        ..button::Style::default()
+    })
+    .into()
+}
+
+/// 删除 once asked: outline and text in amber.
+fn amber_outline_button<'a>(
+    t: &Skin,
+    label: String,
+    on_press: Option<Action>,
+) -> Element<'a, Action> {
+    let t = *t;
+    let enabled = on_press.is_some();
+    let fg = color(amber_ink(&t));
+    let visual = move |hovered: bool| -> Element<'a, Action> {
+        container(
+            text(label.clone())
+                .size(t.type_.button)
+                .font(semibold())
+                .color(fg)
+                .height(Fill)
+                .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(t.controls.button_h))
+        .padding(Padding::from([0.0, t.controls.button_px]))
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: hovered.then(|| color(t.palette.control_hover).into()),
+            border: Border::default()
+                .width(t.stroke.control.max(1.5))
+                .color(fg)
+                .rounded(t.radii.button),
+            ..container::Style::default()
+        })
+        .into()
+    };
+    let shown = if enabled {
+        hover(visual(false), visual(true))
+    } else {
+        visual(false)
+    };
+    hit_area(&t, shown, None, t.controls.button_h, on_press)
+}
+
+/// The raw scope of an entry no bro reads, as a small mono tag.
+fn scope_chip<'a, M: 'a>(t: &Skin, label: &'a str) -> Element<'a, M> {
+    let border = t.palette.border2;
+    let (bw, r) = (t.stroke.tag, t.radii.tag);
+    container(
+        text(label)
+            .size(t.type_.tag)
+            .font(Font::MONOSPACE)
+            .color(color(t.palette.text2)),
+    )
+    .padding(Padding::from([2.0, t.metrics.tag_pad_h]))
+    .style(move |_| container::Style {
+        border: Border::default().width(bw).color(color(border)).rounded(r),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The 「我的资料」 usage: 「76 / 1000 字」, a bar, and the near-full note.
+fn about_meter<'a>(t: &Skin, usage: about::Usage, narrow: bool) -> Element<'a, Action> {
+    let t = *t;
+    let tone = match usage.level() {
+        about::Level::Normal => t.palette.text,
+        _ => amber(&t),
+    };
+    let ink = match usage.level() {
+        about::Level::Normal => t.palette.text2,
+        _ => amber_ink(&t),
+    };
+    let track = t.palette.border;
+    let bar = iced::widget::progress_bar(0.0..=1.0, usage.fraction())
+        .girth(Length::Fixed(6.0))
+        .style(move |_| iced::widget::progress_bar::Style {
+            background: color(track).into(),
+            bar: color(tone).into(),
+            border: Border::default().rounded(3.0),
+        });
+    let used = text(usage.text())
+        .size(t.type_.foot)
+        .font(if usage.level() == about::Level::Normal {
+            regular()
+        } else {
+            semibold()
+        })
+        .color(color(ink));
+    let note = usage.note().map(|n| {
+        text(n)
+            .size(t.type_.foot)
+            .font(semibold())
+            .color(color(ink))
+    });
+    let mut line = row![used, container(bar).width(Fill).align_y(Alignment::Center)]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    match (note, narrow) {
+        (Some(n), false) => {
+            line = line.push(n);
+            line.into()
+        }
+        (Some(n), true) => column![line, n].spacing(4).into(),
+        (None, _) => line.into(),
+    }
+}
+
+/// One section: title row (with count and 添加), description, optional
+/// extra (the usage bar), then the list card.
+fn about_section<'a>(
+    t: &Skin,
+    title: &'static str,
+    desc: &'static str,
+    count: Option<String>,
+    add: Option<Action>,
+    extra: Option<Element<'a, Action>>,
+    body: Element<'a, Action>,
+) -> Element<'a, Action> {
+    let mut head = row![text(title)
+        .size(t.type_.row_name + 1.0)
+        .font(bold())
+        .color(color(t.palette.text))]
+    .align_y(Alignment::Center)
+    .spacing(t.controls.button_gap);
+    head = head.push(space::horizontal());
+    if let Some(c) = count {
+        head = head.push(text(c).size(t.type_.foot).color(color(t.palette.text3)));
+    }
+    head = head.push(btn(
+        t,
+        format!("+ {}", about::ADD),
+        Look::Secondary,
+        Leading::None,
+        add,
+    ));
+    let mut col = column![
+        head,
+        text(desc)
+            .size(t.type_.foot)
+            .line_height(LineHeight::Absolute(Pixels(t.type_.foot_line)))
+            .color(color(t.palette.text3)),
+    ]
+    .spacing(6);
+    if let Some(x) = extra {
+        col = col.push(x);
+    }
+    col.push(body).into()
+}
+
+/// The card around a section's rows.
+fn about_card<'a>(t: &Skin, rows: Vec<Element<'a, Action>>) -> Element<'a, Action> {
+    let tt = *t;
+    let mut col = column![].width(Fill);
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            col = col.push(divider(t, 0.0));
+        }
+        col = col.push(r);
+    }
+    container(col)
+        .width(Fill)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(color(tt.palette.surface).into()),
+            text_color: Some(color(tt.palette.text)),
+            border: Border::default()
+                .width(tt.stroke.card)
+                .color(color(tt.palette.border))
+                .rounded(tt.radii.panel),
+            shadow: shadow(&tt),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// 「还没有…」 inside an empty section's card.
+fn about_empty<'a>(t: &Skin, copy: &'static str) -> Element<'a, Action> {
+    container(text(copy).size(t.type_.foot).color(color(t.palette.text3)))
+        .padding(Padding::from([16.0, t.metrics.row_pad_h]))
+        .width(Fill)
+        .into()
+}
+
+/// The 关于我 page: 「我的资料」 (user + profile, 1000 characters, usage
+/// bar) and 「所有 bro 都记得」 (shared, one copy, a count). Design:
+/// robroz-design step4-about-me. `width` is the content width, to place the
+/// near-full note.
+pub fn about_panel<'a>(t: &Skin, book: &'a Book, width: f32) -> Element<'a, Action> {
+    let m = t.metrics;
+    let busy = book.busy;
+    let narrow = width < 560.0;
+    let sections = book.about();
+    let pad = Padding::from([m.row_pad_h * 0.75, m.row_pad_h]);
+
+    // The box shared by the add form and an open edit: input, 「这条 N 字」,
+    // 取消 and 保存, and the refusal under the input.
+    let editor = |draft: &'a str,
+                  on_input: fn(String) -> Action,
+                  on_submit: Action,
+                  can_save: bool,
+                  on_cancel: Action,
+                  note: Option<&'a str>|
+     -> Element<'a, Action> {
+        let n = about::char_count(draft.trim());
+        let over = n > about::ENTRY_MAX;
+        let refused = note.is_some();
+        let base = field_input_style(*t);
+        let ink = amber_ink(t);
+        let mut input = text_input(about::NEW_PLACEHOLDER.as_str(), draft)
+            .size(t.type_.body)
+            .padding(Padding::from([8.0, 10.0]))
+            .style(move |theme, status| {
+                let mut style = base(theme, status);
+                if refused {
+                    style.border.color = color(ink);
+                }
+                style
+            });
+        if !busy {
+            input = input.on_input(on_input).on_submit(on_submit.clone());
+        }
+        let mut col = column![input].spacing(8);
+        if let Some(note) = note {
+            col = col.push(amber_note(t, note.to_string()));
+        }
+        let count = text(Key::AboutEntryChars.fill(&[&n]))
+            .size(t.type_.foot)
+            .font(if over { semibold() } else { regular() })
+            .color(color(if over { amber_ink(t) } else { t.palette.text3 }));
+        col = col.push(
+            row![
+                count,
+                space::horizontal(),
+                btn(
+                    t,
+                    about::CANCEL.into(),
+                    Look::Secondary,
+                    Leading::None,
+                    (!busy).then_some(on_cancel)
+                ),
+                btn(
+                    t,
+                    about::SAVE.into(),
+                    Look::Primary,
+                    Leading::None,
+                    can_save.then_some(on_submit)
+                ),
+            ]
+            .spacing(t.controls.button_gap)
+            .align_y(Alignment::Center),
+        );
+        container(col).padding(pad).width(Fill).into()
+    };
+
+    // One entry row: text, optional raw-scope tag, 编辑 / 删除.
+    let entry = |mem: &'a robroz_contract::Memory,
+                 label: Option<&'a str>,
+                 unreadable: bool|
+     -> Element<'a, Action> {
+        if let Some((_, draft)) = book.editing.as_ref().filter(|(id, _)| *id == mem.id) {
+            return editor(
+                draft,
+                |text| Action::MemoryEditText { text },
+                Action::MemoryEditSave,
+                book.can_save_edit(),
+                Action::MemoryEditCancel,
+                book.note_for(&mem.id),
+            );
+        }
+        let asking = book.confirm_forget.as_deref() == Some(mem.id.as_str());
+        let body = text(mem.text.as_str())
+            .size(t.type_.body)
+            .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
+            .color(color(t.palette.text))
+            .width(Fill);
+        let actions: Element<'a, Action> = if asking {
+            row![
+                about_action(
+                    t,
+                    about::CANCEL.into(),
+                    t.palette.text2,
+                    (!busy).then_some(Action::MemoryForgetCancel)
+                ),
+                amber_outline_button(
+                    t,
+                    about::DELETE.into(),
+                    (!busy).then_some(Action::MemoryForgetConfirm)
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                about_action(
+                    t,
+                    about::EDIT.into(),
+                    t.palette.text2,
+                    (!busy).then(|| Action::MemoryEdit { id: mem.id.clone() })
+                ),
+                about_action(
+                    t,
+                    about::DELETE.into(),
+                    t.palette.text2,
+                    (!busy).then(|| Action::MemoryForgetAsk { id: mem.id.clone() })
+                ),
+            ]
+            .spacing(0)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let mut col =
+            column![row![body, actions].spacing(12).align_y(Alignment::Center)].spacing(6);
+        if let Some(label) = label {
+            col = col.push(scope_chip(t, label));
+        }
+        if unreadable {
+            col = col.push(
+                text(about::UNREADABLE)
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text3)),
+            );
+        }
+        if asking {
+            col = col.push(
+                text(book.delete_ask_for(&mem.id))
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text2)),
+            );
+        }
+        if let Some(note) = book.note_for(&mem.id) {
+            col = col.push(amber_note(t, note.to_string()));
+        }
+        container(col).padding(pad).width(Fill).into()
+    };
+
+    // 「等你确认」: an old profile entry the person has not answered yet.
+    let pending_row = |mem: &'a robroz_contract::Memory| -> Element<'a, Action> {
+        let tone = amber(t);
+        let ink = amber_ink(t);
+        let mut col = column![
+            text(about::PENDING_TAG)
+                .size(t.type_.foot)
+                .font(semibold())
+                .color(color(ink)),
+            text(mem.text.as_str())
+                .size(t.type_.body)
+                .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
+                .color(color(t.palette.text)),
+        ]
+        .spacing(4);
+        if mem.confirm_id.is_some() {
+            col = col.push(
+                text(about::PENDING_HINT)
+                    .size(t.type_.foot)
+                    .color(color(ink)),
+            );
+            col = col.push(
+                row![
+                    btn(
+                        t,
+                        about::PENDING_NO.into(),
+                        Look::Secondary,
+                        Leading::None,
+                        (!busy).then(|| Action::MemoryDecide {
+                            id: mem.id.clone(),
+                            keep: false,
+                        })
+                    ),
+                    btn(
+                        t,
+                        about::PENDING_KEEP.into(),
+                        Look::Primary,
+                        Leading::None,
+                        (!busy).then(|| Action::MemoryDecide {
+                            id: mem.id.clone(),
+                            keep: true,
+                        })
+                    ),
+                ]
+                .spacing(t.controls.button_gap),
+            );
+        }
+        if let Some(note) = book.note_for(&mem.id) {
+            col = col.push(amber_note(t, note.to_string()));
+        }
+        let tinted = Color {
+            a: 0.10,
+            ..color(tone)
+        };
+        container(col)
+            .padding(pad)
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(tinted.into()),
+                ..container::Style::default()
+            })
+            .into()
+    };
+
+    let add_form = |shared: bool| -> Option<Element<'a, Action>> {
+        if book.adding_shared() != Some(shared) {
+            return None;
+        }
+        let new = book.adding.as_ref()?;
+        Some(editor(
+            &new.text,
+            |text| Action::MemoryAddText { text },
+            Action::MemoryAddSave,
+            book.can_add(),
+            Action::MemoryAddClose,
+            book.add_note.as_deref(),
+        ))
+    };
+    let add_open =
+        |shared: bool| (!busy && book.adding.is_none()).then_some(Action::AboutAddOpen { shared });
+
+    // 我的资料
+    let mut rows: Vec<Element<'a, Action>> = Vec::new();
+    rows.extend(add_form(false));
+    rows.extend(sections.pending.iter().map(|mem| pending_row(mem)));
+    rows.extend(sections.profile.iter().map(|mem| entry(mem, None, false)));
+    let profile_body = if rows.is_empty() {
+        about_card(t, vec![about_empty(t, about::EMPTY_PROFILE.as_str())])
+    } else {
+        about_card(t, rows)
+    };
+    let profile = about_section(
+        t,
+        about::PROFILE_TITLE.as_str(),
+        about::PROFILE_DESC.as_str(),
+        None,
+        add_open(false),
+        Some(about_meter(t, book.profile_usage(), narrow)),
+        profile_body,
+    );
+
+    // 所有 bro 都记得
+    let mut rows: Vec<Element<'a, Action>> = Vec::new();
+    rows.extend(add_form(true));
+    rows.extend(
+        sections
+            .shared
+            .iter()
+            .map(|row| entry(row.memory, row.label, row.unreadable())),
+    );
+    let shared_body = if rows.is_empty() {
+        about_card(t, vec![about_empty(t, about::EMPTY_SHARED.as_str())])
+    } else {
+        about_card(t, rows)
+    };
+    let shared = about_section(
+        t,
+        about::SHARED_TITLE.as_str(),
+        about::SHARED_DESC.as_str(),
+        Some(Key::AboutSharedCount.fill(&[&sections.shared.len()])),
+        add_open(true),
+        None,
+        shared_body,
+    );
+
+    let mut page = column![].spacing(24).width(Fill);
+    page = page.push(
+        text(about::LEAD)
+            .size(t.type_.foot)
+            .color(color(t.palette.text3)),
+    );
+    if let Some(note) = &book.note {
+        page = page.push(
+            text(note.as_str())
+                .size(t.type_.foot)
+                .color(color(t.palette.text2)),
+        );
+    }
+    page.push(profile).push(shared).into()
 }
 
 // ---------- 技能 page ----------

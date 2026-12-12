@@ -277,6 +277,8 @@ enum Page {
     Group,
     Routines,
     Memories,
+    /// 关于我: profile and what every bro remembers (v0.3).
+    About,
     Skills,
     Mcp,
     Search,
@@ -307,6 +309,7 @@ enum Page {
 enum Message {
     OpenRoutines,
     OpenMemories,
+    OpenAbout,
     OpenSkills,
     /// 联网搜索 page (sidebar, or 「去设置」 on a delivery).
     OpenSearch,
@@ -1659,6 +1662,7 @@ impl App {
         let book = &mut self.memories;
         match action {
             Action::MemoryAddOpen => book.open_add(),
+            Action::AboutAddOpen { shared } => book.open_add_about(shared),
             Action::MemoryAddClose => book.close_add(),
             Action::MemoryAddText { text } => {
                 if let Some(new) = &mut book.adding {
@@ -1972,6 +1976,7 @@ impl App {
             | Action::MemoryForgetAsk { .. }
             | Action::MemoryForgetConfirm
             | Action::MemoryForgetCancel
+            | Action::AboutAddOpen { .. }
             | Action::MemoryDecide { .. } => self.on_memory_action(action),
             Action::SkillAddOpen
             | Action::SkillAddClose
@@ -2151,6 +2156,7 @@ impl App {
                         | Page::Mcp
                         | Page::Skills
                         | Page::Memories
+                        | Page::About
                         | Page::Routines
                         | Page::ReviewRules
                 ) {
@@ -2457,6 +2463,7 @@ impl App {
                     Dest::Search => return Task::done(Message::OpenSearch),
                     Dest::Mcp => return Task::done(Message::OpenMcp),
                     Dest::Skills => return Task::done(Message::OpenSkills),
+                    Dest::About => return Task::done(Message::OpenAbout),
                     Dest::Memories => return Task::done(Message::OpenMemories),
                     Dest::Routines => return Task::done(Message::OpenRoutines),
                     Dest::ReviewRules => return Task::done(Message::OpenReviewRules),
@@ -2526,6 +2533,13 @@ impl App {
             Message::OpenMemories => {
                 self.page = Page::Memories;
                 self.narrow_open = true;
+                self.memories.reset_ui(false);
+                return self.load_memories();
+            }
+            Message::OpenAbout => {
+                self.page = Page::About;
+                self.narrow_open = true;
+                self.memories.reset_ui(true);
                 return self.load_memories();
             }
             Message::OpenSearch => {
@@ -2618,6 +2632,10 @@ impl App {
             Message::MemorySaved { id, result } => match (id, result) {
                 (None, Ok(m)) => self.memories.added(m),
                 (Some(_), Ok(m)) => self.memories.saved(m),
+                (None, Err(ApiError::MemoryRefused(why))) => self.memories.add_refused(why),
+                (Some(id), Err(ApiError::MemoryRefused(why))) => {
+                    self.memories.entry_refused(&id, why)
+                }
                 (None, Err(err)) => self.memories.add_failed(&err.reason()),
                 (Some(id), Err(err)) => self.memories.entry_failed(&id, &err.reason()),
             },
@@ -3548,6 +3566,7 @@ impl App {
                     | Page::Mcp
                     | Page::Skills
                     | Page::Memories
+                    | Page::About
                     | Page::Routines
                     | Page::ReviewRules
             );
@@ -3702,6 +3721,7 @@ impl App {
                         Dest::Search => search_page::TITLE.into(),
                         Dest::Mcp => robroz_ui::cards::mcp::TITLE.into(),
                         Dest::Skills => robroz_ui::cards::skills::TITLE.into(),
+                        Dest::About => robroz_ui::cards::about::TITLE.into(),
                         Dest::Memories => robroz_ui::cards::memories::TITLE.into(),
                         Dest::Routines => robroz_ui::cards::routines::TITLE.into(),
                         Dest::ReviewRules => review_rules::TITLE.into(),
@@ -4149,6 +4169,15 @@ impl App {
         }
         if let Some(el) = self.settings_view(t) {
             return el;
+        }
+        if self.page == Page::About {
+            return view::settings_sub_page(
+                t,
+                robroz_ui::cards::about::TITLE.into(),
+                self.settings_sub_back(),
+                view::about_panel(t, &self.memories, self.content_width(t)).map(Message::Ui),
+                Message::Ui,
+            );
         }
         if self.page == Page::Memories {
             return view::settings_sub_page(
