@@ -896,6 +896,66 @@ pub(super) fn text(key: Key) -> &'static str {
         // 所有 bro 都能用  [approved, batch 2]
         Key::MemoriesChosenAll => "All bros can use this",
 
+        // ---- About me page (cards/about.rs), v0.3 ----
+        // Needs UI review.
+        Key::AboutTitle => "About me",
+        // Needs UI review.
+        Key::AboutLead => "What your bros remember about you.",
+        // Needs UI review.
+        Key::AboutProfileTitle => "My profile",
+        // Needs UI review.
+        Key::AboutProfileDesc => "Every bro can read it; only you can change it. Counted together with entries waiting for your OK, up to 1000 characters.",
+        // Needs UI review.
+        Key::AboutSharedTitle => "Every bro remembers",
+        // Needs UI review.
+        Key::AboutSharedDesc => "Stored once; every bro reads it. A bro reads its own memories first, then these; together they take at most 4000 characters. What does not fit this time is skipped, not deleted.",
+        // Needs UI review.
+        Key::AboutAdd => "Add",
+        // Needs UI review.
+        Key::AboutEdit => "Edit",
+        // Needs UI review.
+        Key::AboutDelete => "Delete",
+        // Needs UI review.
+        Key::AboutCancel => "Cancel",
+        // Needs UI review.
+        Key::AboutSave => "Save",
+        // Needs UI review.
+        Key::AboutUsage => "{0} / 1000 characters",
+        // Needs UI review.
+        Key::AboutNearFull => "Almost full, {0} more characters fit",
+        // Needs UI review.
+        Key::AboutFull => "Full",
+        // Needs UI review.
+        Key::AboutSharedCount => "{0} entries",
+        // Needs UI review.
+        Key::AboutPendingTag => "Waiting for your OK",
+        // Needs UI review.
+        Key::AboutPendingHint => "Used only after you confirm",
+        // Needs UI review.
+        Key::AboutPendingNo => "Discard",
+        // Needs UI review.
+        Key::AboutPendingKeep => "Keep",
+        // Needs UI review.
+        Key::AboutEntryChars => "This one: {0} characters",
+        // Needs UI review.
+        Key::AboutDeleteProfileAsk => "Once deleted, no bro reads this any more.",
+        // Needs UI review.
+        Key::AboutDeleteSharedAsk => "Once deleted, no bro remembers this any more.",
+        // Needs UI review.
+        Key::AboutEmptyProfile => "No profile yet. Tap Add and write one basic fact about you.",
+        // Needs UI review.
+        Key::AboutEmptyShared => "Nothing shared yet. Whatever you write here, every bro remembers.",
+        // Needs UI review.
+        Key::AboutErrProfileFull => "Not saved: My profile holds at most 1000 characters, and this would make {0}. Delete or shorten some entries, then save.",
+        // Needs UI review.
+        Key::AboutErrScopeKind => "Not saved: My profile is only for basic facts about you. Add work habits and project notes under “Every bro remembers”, or to one bro's own memories.",
+        // Needs UI review.
+        Key::AboutErrTooLong => "Not saved: one entry holds at most 2000 characters; this one is {0}.",
+        // Needs UI review.
+        Key::AboutUnreadable => "No bro can read this one yet",
+        // Needs UI review.
+        Key::AboutNewPlaceholder => "Write one thing to remember",
+
         // ---- Skills page (cards/skills.rs) ----
         // 技能  [approved, batch 2]
         Key::SkillsTitle => "Skills",

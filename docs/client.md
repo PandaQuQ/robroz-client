@@ -33,7 +33,7 @@ The title is Settings (「设置」), 20px. Under it are three groups of rows, e
 | Group | Rows, in order |
 | --- | --- |
 | General (「通用」) | Language / 语言 (value: the language's own name, English or 中文); Appearance (「外观」; value: System, Light or Dark) |
-| Bros (zh 「bro」) | Model, Web search, MCP, Skills, Memories, Routines, Allow rules (「模型」「联网搜索」「MCP」「技能」「记忆」「例行任务」「放行规则」) |
+| Bros (zh 「bro」) | Model, Web search, MCP, Skills, About me, Memories, Routines, Allow rules (「模型」「联网搜索」「MCP」「技能」「关于我」「记忆」「例行任务」「放行规则」) |
 | Connection (「连接」) | Host (「地址」; value: the host address without `http://` or `https://` and without a trailing `/`, empty if there is none) |
 
 Below the groups:
@@ -45,7 +45,7 @@ What each row opens:
 
 - **Language and Appearance** open a choice page: one card with the options, and a tick (accent colour) on the current one. Picking an option applies it at once and saves it; you leave with the round ‹. The options are English and 中文, or System, Light and Dark.
 - **Host** opens the same connection form as the Can't reach the host page (Host and Token, Connect; hints such as Set by ROBROZ_HOST and Unencrypted. Use HTTPS for remote hosts.). The page title is Connection.
-- **The seven Bros rows** open the Model, Web search, MCP, Skills, Memories, Routines and Allow rules pages. Their ‹ goes back to Settings. The same pages opened from elsewhere (Set up on a delivery card, Routines in a group profile) go back to the chat instead.
+- **The eight Bros rows** open the Model, Web search, MCP, Skills, About me, Memories, Routines and Allow rules pages. Their ‹ goes back to Settings. The same pages opened from elsewhere (Set up on a delivery card, Routines in a group profile) go back to the chat instead.
 
 Every sub-page, on a wide desktop window too, uses the same frame (`settings_frame`): a round ‹ and a 20px bold title on one row (40px button plus 16px of padding), then a column at most 720px wide and centred, 16px from the sides, with 24px under the last item. A page may add controls at the right end of the title row; MCP puts its connected count and Add there. Pages no longer draw their own outer card or title.
 
@@ -111,14 +111,26 @@ When this client answers an approval, choice or confirm card, it sends `ROBROZ_U
 - **Skill card:** a Skill tag in the top left, the title and `slug`, and a scope line under the instructions. Instructions show the first three lines by default; Show all opens them, Show less folds them back. The buttons are Save and Not now; after an answer the footnote is Saved · You · HH:MM or a grey Dismissed · …. After Save, the skill still has to be enabled in a group before it is added to the prompt.
 - **Folding:** if one task has more than three pending confirm cards, from the fourth onwards they collapse to {N} more to review. Open that row to confirm them one by one.
 
+## About me page
+
+Open it from Settings, Bros, About me (「关于我」). It needs a host with robroz#247 (`scope: shared`, the 1000-character profile limit). The design is the signed step4 spec; the lead line is 「bro 记住的关于你的事。」 / "What your bros remember about you.". The page and the Memories page read the same `GET /api/memories` and share one list, so an answer given on a chat card shows up on both.
+
+- **My profile (「我的资料」)** lists `scope: user`, `kind: profile` entries, kept and pending together, newest first. A bar shows 「N / 1000 字」, counted in Unicode scalar values (`chars().count()`; an emoji is 1, never bytes or UTF-16 units) over kept and pending entries. From 90% the bar turns amber with 「快满了，还能写 N 字」; at 1000 it says 「已满」. Name, timezone and language are ordinary entries, there are no dedicated fields.
+- **Every bro remembers (「所有 bro 都记得」)** lists `scope: shared` entries of any kind, one copy for all bros, at most 2000 characters each. It has no bar, only a count (「N 条」). Add writes `shared` with kind `habit`; the page has no kind picker.
+- A pending entry (only a pre-#247 profile row that still has a confirm card) shows 「等你确认」, 「确认后才会用」 and 不要 / 保留, which answer the `confirmId` card (`deny` / `approve`). `shared` is never pending.
+- Each entry has 编辑 (in place, with 「这条 N 字」, 取消, 保存; `PATCH`) and 删除 (asks once, 「删除后，所有 bro 都不再读到这条。」 or 「…不再记得这条。」, then `DELETE`; it cannot be undone). 添加 opens the box at the top of its section. Nothing shows where an entry came from.
+- 保存 is only grey for empty text. A draft over 2000 characters is still sent and the host's refusal is shown in the page's own words, never the host text: `profile_memory_full` (the total the save would reach), `profile_scope_kind`, `memory_too_long`. The box and what was typed stay.
+- A scope the client does not know (for example `team`, or a `user` entry that is not a profile) is listed in the second section with its raw scope as a tag, still editable and deletable, with a grey 「bro 暂时读不到这条」 under it. It is never dropped. A real `shared` entry has no tag and no such line.
+- Until the client moves to a contract tag that has `MemoryScope::Shared`, the scope is read from the wire string with the same rule as `MemoryScope::from_wire`.
+
 ## Memories page
 
-Open it from Settings, Bros, Memories (「记忆」).
+Open it from Settings, Bros, Memories (「记忆」). It lists what each bro remembers on its own (`bot:<id>`); your profile and the shared memories are on the About me page.
 
-- Entries are grouped by scope: All bros first, then one group per bro (Only Ada). Inside a group, To review and Remembered N are listed separately; a group that only has kept items still shows Remembered N. Each item shows the text, a kind (Profile, Habit, Project) and the updated time. An empty page shows Nothing remembered yet.
+- Entries are grouped by bro (Only Ada), one group per bro. Inside a group, To review and Remembered N are listed separately; a group that only has kept items still shows Remembered N. Each item shows the text, a kind (Profile, Habit, Project) and the updated time. An empty page shows Nothing remembered yet.
 - Pending items only have Remember and Not now, which call the confirm-card API with `confirmId`. The card in the chat updates with them.
 - Kept items can be Edit (`PATCH`) or Forget (`DELETE`). Forget asks Forget this? Bros won't use it again. and then removes the item from the list.
-- Add memory first asks for a scope. Until one is chosen, that row says Choose who can use this; after a choice it becomes the grey Only Bob can use this or All bros can use this. The row always takes space, so Save does not jump.
+- Add memory first asks which bro it is for. Until one is chosen, that row says Choose who can use this; after a choice it becomes the grey Only Bob can use this. The row always takes space, so Save does not jump.
 - Save is grey when the text is empty, unchanged, over 2000 characters, or no scope is chosen. After a success the updated time refreshes and Saved appears beside it. A failure shows Not saved: {reason} in place, and the draft is kept.
 
 ## Skills page

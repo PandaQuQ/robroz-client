@@ -277,6 +277,8 @@ enum Page {
     Group,
     Routines,
     Memories,
+    /// 关于我: profile and what every bro remembers (v0.3).
+    About,
     Skills,
     Mcp,
     Search,
@@ -307,6 +309,7 @@ enum Page {
 enum Message {
     OpenRoutines,
     OpenMemories,
+    OpenAbout,
     OpenSkills,
     /// 联网搜索 page (sidebar, or 「去设置」 on a delivery).
     OpenSearch,
@@ -636,6 +639,10 @@ struct App {
     routines: Routines,
     /// 记忆 page (robroz#62).
     memories: Book,
+    /// About page: the multi-line draft box of the open add form or edit.
+    /// The text is mirrored into the book (adding text / editing draft),
+    /// which the save paths read.
+    about_draft: iced::widget::text_editor::Content,
     /// 技能 page (robroz#71).
     skills: SkillBook,
     /// MCP page (robroz#81).
@@ -828,6 +835,7 @@ impl App {
             unfolded: HashSet::new(),
             routines: Routines::default(),
             memories: Book::default(),
+            about_draft: iced::widget::text_editor::Content::new(),
             skills: SkillBook::default(),
             mcp: McpBook::default(),
             search: SearchPage::default(),
@@ -1655,11 +1663,43 @@ impl App {
         Task::none()
     }
 
+    /// Copy the about-page draft box from the open add form or edit.
+    fn load_about_draft(&mut self) {
+        let text = if let Some((_, draft)) = &self.memories.editing {
+            draft.clone()
+        } else if let Some(new) = &self.memories.adding {
+            new.text.clone()
+        } else {
+            String::new()
+        };
+        self.about_draft = iced::widget::text_editor::Content::with_text(&text);
+    }
+
     fn on_memory_action(&mut self, action: Action) -> Task<Message> {
         let book = &mut self.memories;
         match action {
             Action::MemoryAddOpen => book.open_add(),
-            Action::MemoryAddClose => book.close_add(),
+            Action::AboutAddOpen { shared } => {
+                book.open_add_about(shared);
+                self.load_about_draft();
+                return Task::none();
+            }
+            Action::AboutEditor(edit) => {
+                self.about_draft.perform(edit);
+                let text = self.about_draft.text();
+                let book = &mut self.memories;
+                if let Some((_, draft)) = &mut book.editing {
+                    *draft = text;
+                } else if let Some(new) = &mut book.adding {
+                    new.text = text;
+                }
+                return Task::none();
+            }
+            Action::MemoryAddClose => {
+                book.close_add();
+                self.about_draft = iced::widget::text_editor::Content::new();
+                return Task::none();
+            }
             Action::MemoryAddText { text } => {
                 if let Some(new) = &mut book.adding {
                     new.text = text;
@@ -1689,9 +1729,17 @@ impl App {
                 });
                 return Task::perform(job, |result| Message::MemorySaved { id: None, result });
             }
-            Action::MemoryEdit { id } => book.start_edit(&id),
+            Action::MemoryEdit { id } => {
+                book.start_edit(&id);
+                self.load_about_draft();
+                return Task::none();
+            }
             Action::MemoryEditText { text } => book.edit_text(text),
-            Action::MemoryEditCancel => book.cancel_edit(),
+            Action::MemoryEditCancel => {
+                book.cancel_edit();
+                self.about_draft = iced::widget::text_editor::Content::new();
+                return Task::none();
+            }
             Action::MemoryEditSave => {
                 if book.busy {
                     return Task::none();
@@ -1972,6 +2020,8 @@ impl App {
             | Action::MemoryForgetAsk { .. }
             | Action::MemoryForgetConfirm
             | Action::MemoryForgetCancel
+            | Action::AboutAddOpen { .. }
+            | Action::AboutEditor(..)
             | Action::MemoryDecide { .. } => self.on_memory_action(action),
             Action::SkillAddOpen
             | Action::SkillAddClose
@@ -2151,6 +2201,7 @@ impl App {
                         | Page::Mcp
                         | Page::Skills
                         | Page::Memories
+                        | Page::About
                         | Page::Routines
                         | Page::ReviewRules
                 ) {
@@ -2457,6 +2508,7 @@ impl App {
                     Dest::Search => return Task::done(Message::OpenSearch),
                     Dest::Mcp => return Task::done(Message::OpenMcp),
                     Dest::Skills => return Task::done(Message::OpenSkills),
+                    Dest::About => return Task::done(Message::OpenAbout),
                     Dest::Memories => return Task::done(Message::OpenMemories),
                     Dest::Routines => return Task::done(Message::OpenRoutines),
                     Dest::ReviewRules => return Task::done(Message::OpenReviewRules),
@@ -2526,6 +2578,13 @@ impl App {
             Message::OpenMemories => {
                 self.page = Page::Memories;
                 self.narrow_open = true;
+                self.memories.reset_ui(false);
+                return self.load_memories();
+            }
+            Message::OpenAbout => {
+                self.page = Page::About;
+                self.narrow_open = true;
+                self.memories.reset_ui(true);
                 return self.load_memories();
             }
             Message::OpenSearch => {
@@ -2616,8 +2675,18 @@ impl App {
                 Err(err) => self.memories.note = Some(err.reason()),
             },
             Message::MemorySaved { id, result } => match (id, result) {
-                (None, Ok(m)) => self.memories.added(m),
-                (Some(_), Ok(m)) => self.memories.saved(m),
+                (None, Ok(m)) => {
+                    self.memories.added(m);
+                    self.about_draft = iced::widget::text_editor::Content::new();
+                }
+                (Some(_), Ok(m)) => {
+                    self.memories.saved(m);
+                    self.about_draft = iced::widget::text_editor::Content::new();
+                }
+                (None, Err(ApiError::MemoryRefused(why))) => self.memories.add_refused(why),
+                (Some(id), Err(ApiError::MemoryRefused(why))) => {
+                    self.memories.entry_refused(&id, why)
+                }
                 (None, Err(err)) => self.memories.add_failed(&err.reason()),
                 (Some(id), Err(err)) => self.memories.entry_failed(&id, &err.reason()),
             },
@@ -3548,6 +3617,7 @@ impl App {
                     | Page::Mcp
                     | Page::Skills
                     | Page::Memories
+                    | Page::About
                     | Page::Routines
                     | Page::ReviewRules
             );
@@ -3702,6 +3772,7 @@ impl App {
                         Dest::Search => search_page::TITLE.into(),
                         Dest::Mcp => robroz_ui::cards::mcp::TITLE.into(),
                         Dest::Skills => robroz_ui::cards::skills::TITLE.into(),
+                        Dest::About => robroz_ui::cards::about::TITLE.into(),
                         Dest::Memories => robroz_ui::cards::memories::TITLE.into(),
                         Dest::Routines => robroz_ui::cards::routines::TITLE.into(),
                         Dest::ReviewRules => review_rules::TITLE.into(),
@@ -4149,6 +4220,16 @@ impl App {
         }
         if let Some(el) = self.settings_view(t) {
             return el;
+        }
+        if self.page == Page::About {
+            return view::settings_sub_page(
+                t,
+                robroz_ui::cards::about::TITLE.into(),
+                self.settings_sub_back(),
+                view::about_panel(t, &self.memories, &self.about_draft, self.content_width(t))
+                    .map(Message::Ui),
+                Message::Ui,
+            );
         }
         if self.page == Page::Memories {
             return view::settings_sub_page(
