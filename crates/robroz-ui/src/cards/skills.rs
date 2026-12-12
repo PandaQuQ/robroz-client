@@ -662,6 +662,8 @@ mod tests {
         confirm: Option<&str>,
     ) -> Skill {
         Skill {
+            source_task_id: None,
+            steps: None,
             id: format!("id-{slug}"),
             scope: scope.into(),
             slug: slug.into(),

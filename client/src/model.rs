@@ -254,6 +254,9 @@ impl Previews {
         me: Option<&str>,
         owner_id: Option<&str>,
     ) -> Option<String> {
+        if crate::event_decode::is_ignored_v04_event(event) {
+            return None;
+        }
         let at = change_time(event);
         let rank = preview_rank(event);
         let cur = self.by_group.get(group);
@@ -585,6 +588,19 @@ fn meta_of(event: &Event) -> Meta {
             Sender::Reminder,
             unix(answered_at.as_deref().unwrap_or(created_at)),
         ),
+        // v0.4: no card yet; `Feed` skips these before asking.
+        Event::Queue {
+            bot_id,
+            bot_name,
+            updated_at,
+            ..
+        } => (bro(bot_id, bot_name), unix(updated_at)),
+        Event::Handoff {
+            to_bot_id,
+            to_bot_name,
+            updated_at,
+            ..
+        } => (bro(to_bot_id, to_bot_name), unix(updated_at)),
     };
     Meta { sender, at }
 }
@@ -651,10 +667,14 @@ impl Feed {
     pub fn replace_from_snapshot(&mut self, events: &[(Event, Option<ApprovalExtras>)]) {
         let old = std::mem::take(self);
         for (event, extras) in events {
-            if crate::event_decode::is_settings_approval(event) {
+            if crate::event_decode::is_settings_approval(event)
+                || crate::event_decode::is_ignored_v04_event(event)
+            {
                 continue;
             }
-            let (key, row) = to_row(event, extras.as_ref());
+            let Some((key, row)) = to_row(event, extras.as_ref()) else {
+                continue;
+            };
             let row = match row {
                 Row::Status(card) => Row::Status(old.merge_status(card)),
                 other => other,
@@ -668,10 +688,14 @@ impl Feed {
     /// empty now that `rule_*` is on the contract). Settings-page rule
     /// cards are ignored: they do not belong in a chat feed.
     pub fn apply_with(&mut self, event: &Event, extras: Option<&ApprovalExtras>) {
-        if crate::event_decode::is_settings_approval(event) {
+        if crate::event_decode::is_settings_approval(event)
+            || crate::event_decode::is_ignored_v04_event(event)
+        {
             return;
         }
-        let (key, row) = to_row(event, extras);
+        let Some((key, row)) = to_row(event, extras) else {
+            return;
+        };
         let row = match row {
             Row::Status(card) => Row::Status(self.merge_status(card)),
             other => other,
@@ -813,6 +837,7 @@ pub fn change_time(event: &Event) -> &str {
         | Event::Confirm { created_at, .. }
         | Event::Message { created_at, .. }
         | Event::Delivery { created_at, .. } => created_at,
+        Event::Queue { updated_at, .. } | Event::Handoff { updated_at, .. } => updated_at,
     }
 }
 
@@ -929,10 +954,12 @@ pub fn preview_of(event: &Event, me: Option<&str>, owner_id: Option<&str>) -> St
         Event::ApprovalReminder { .. } => Reminder::from_event(event)
             .map(|r| r.text(&chrono::Local, me))
             .unwrap_or_default(),
+        // v0.4: no preview line yet; `Previews::offer` skips these.
+        Event::Queue { .. } | Event::Handoff { .. } => String::new(),
     }
 }
 
-fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> (Key, Row) {
+fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> {
     match event {
         Event::Message { id, kind, body, .. } => {
             let row = match kind {
@@ -942,7 +969,7 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> (Key, Row) {
                     name: body.clone(),
                 },
             };
-            (Key::Event(id.clone()), row)
+            Some((Key::Event(id.clone()), row))
         }
         Event::Status {
             task_id,
@@ -1017,7 +1044,7 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> (Key, Row) {
                 steps: Vec::new(),
                 expanded: false,
             };
-            (Key::Task(task_id.clone()), Row::Status(card))
+            Some((Key::Task(task_id.clone()), Row::Status(card)))
         }
         // A briefing is the same delivery event with `briefing: true`; the
         // badge is driven only by that contract field.
@@ -1045,34 +1072,36 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> (Key, Row) {
                 failure_code: *failure_code,
                 failure_detail: failure_detail.clone(),
             };
-            (Key::Event(id.clone()), Row::Delivery(card))
+            Some((Key::Event(id.clone()), Row::Delivery(card)))
         }
         // Keyed by id, so the answered snapshot replaces the open card in place.
         Event::Choice { id, .. } => {
             let card = ChoiceCard::from_event(event)
                 .expect("choice event")
                 .seen_by(crate::user_name());
-            (Key::Event(id.clone()), Row::Card(Card::Choice(card)))
+            Some((Key::Event(id.clone()), Row::Card(Card::Choice(card))))
         }
         // Same as choice: the answered snapshot replaces the pending card.
         Event::Approval { id, .. } => {
             let card = ApprovalCard::from_event_with(event, extras)
                 .expect("approval event")
                 .seen_by(crate::user_name());
-            (Key::Event(id.clone()), Row::Card(Card::Approval(card)))
+            Some((Key::Event(id.clone()), Row::Card(Card::Approval(card))))
         }
         // A bro's proposal; the answered snapshot replaces the pending card.
         Event::Confirm { id, .. } => {
             let card = ConfirmCard::from_event(event)
                 .expect("confirm event")
                 .seen_by(crate::user_name());
-            (Key::Event(id.clone()), Row::Card(Card::Confirm(card)))
+            Some((Key::Event(id.clone()), Row::Card(Card::Confirm(card))))
         }
         // v0.2: one line in the owner's DM; the same id updates it in place.
-        Event::ApprovalReminder { id, .. } => (
+        Event::ApprovalReminder { id, .. } => Some((
             Key::Event(id.clone()),
             Row::Reminder(Reminder::from_event(event).expect("reminder event")),
-        ),
+        )),
+        // v0.4 `queue` / `handoff`: no card until the UI design is signed off.
+        Event::Queue { .. } | Event::Handoff { .. } => None,
     }
 }
 
@@ -1408,7 +1437,7 @@ mod tests {
 
     #[test]
     fn progress_is_one_line_and_never_on_a_finished_or_stuck_card() {
-        let line = |e: Event| match to_row(&e, None).1 {
+        let line = |e: Event| match to_row(&e, None).unwrap().1 {
             Row::Status(c) => zh(&c.progress),
             _ => unreachable!(),
         };
@@ -1509,7 +1538,7 @@ mod tests {
     }
 
     fn card_progress(e: Event) -> (Option<String>, Option<String>) {
-        match to_row(&e, None).1 {
+        match to_row(&e, None).unwrap().1 {
             Row::Status(c) => (zh(&c.progress), zh(&c.step_progress)),
             _ => unreachable!(),
         }
@@ -1597,7 +1626,7 @@ mod tests {
         );
         {
             let _en = robroz_ui::i18n::scoped(robroz_ui::i18n::Locale::En);
-            let Row::Status(c) = to_row(&ev, None).1 else {
+            let Row::Status(c) = to_row(&ev, None).unwrap().1 else {
                 unreachable!()
             };
             assert_eq!(c.progress, None);
@@ -1879,7 +1908,7 @@ mod tests {
             Some("在用 notes.write_note"),
         );
         assert_eq!(
-            match to_row(&stuck, None).1 {
+            match to_row(&stuck, None).unwrap().1 {
                 Row::Status(c) => c.progress,
                 _ => unreachable!(),
             },
@@ -2246,6 +2275,9 @@ mod tests {
     #[test]
     fn settings_approval_is_kept_out_of_the_feed() {
         let event = Event::Approval {
+            status: None,
+            expired_at: None,
+            expire_cause: None,
             reason_code: None,
             id: "apr-settings".into(),
             bot_id: robroz_contract::SETTINGS_APPROVAL_BOT_ID.into(),
@@ -2793,6 +2825,9 @@ mod tests {
 
     fn approval_for_task(id: &str, task: &str, bot: &str, summary: &str) -> Event {
         Event::Approval {
+            status: None,
+            expired_at: None,
+            expire_cause: None,
             reason_code: None,
             id: id.into(),
             bot_id: format!("bot-{bot}"),
@@ -2900,5 +2935,69 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["text", "status"]);
+    }
+
+    fn v04_queue() -> Event {
+        Event::Queue {
+            id: "queue:m2".into(),
+            bot_id: "b1".into(),
+            bot_name: "Ada".into(),
+            message_id: "m2".into(),
+            state: robroz_contract::QueuedMessageState::Queued,
+            position: Some(2),
+            task_id: None,
+            created_at: "2026-10-07T20:00:00.000Z".into(),
+            updated_at: "2026-10-07T20:00:00.000Z".into(),
+            resolved_at: None,
+        }
+    }
+
+    fn v04_handoff() -> Event {
+        Event::Handoff {
+            id: "handoff:t9".into(),
+            via: robroz_contract::HandoffVia::Router,
+            from_bot_id: None,
+            from_bot_name: None,
+            to_bot_id: "b2".into(),
+            to_bot_name: "Bob".into(),
+            task_id: "t9".into(),
+            parent_task_id: None,
+            brief: Some("do it".into()),
+            state: TaskState::Running,
+            entry_count: 1,
+            created_at: "2026-10-07T20:00:01.000Z".into(),
+            updated_at: "2026-10-07T20:00:01.000Z".into(),
+        }
+    }
+
+    #[test]
+    fn v04_queue_and_handoff_add_no_row_and_no_preview() {
+        let mut feed = Feed::default();
+        feed.apply(&text("m1", "hi"));
+        let before: Vec<Row> = feed.rows().cloned().collect();
+        feed.apply(&v04_queue());
+        feed.apply(&v04_handoff());
+        assert_eq!(feed.rows().cloned().collect::<Vec<_>>(), before);
+        assert!(to_row(&v04_queue(), None).is_none());
+        assert!(to_row(&v04_handoff(), None).is_none());
+
+        let snapshot: Vec<(Event, Option<ApprovalExtras>)> = vec![
+            (text("m1", "hi"), None),
+            (v04_queue(), None),
+            (v04_handoff(), None),
+        ];
+        let mut snap = Feed::default();
+        snap.replace_from_snapshot(&snapshot);
+        assert_eq!(snap.rows().cloned().collect::<Vec<_>>(), before);
+
+        let mut previews = Previews::default();
+        assert!(previews
+            .offer("g1", &text("m1", "hi"), None, None)
+            .is_some());
+        // Newer than the message, but ignored: the list keeps the old line.
+        assert_eq!(previews.offer("g1", &v04_queue(), None, None), None);
+        assert_eq!(previews.offer("g1", &v04_handoff(), None, None), None);
+        let lines: Vec<_> = previews.redraw(None).collect();
+        assert_eq!(lines, [("g1", "hi".to_string())]);
     }
 }
