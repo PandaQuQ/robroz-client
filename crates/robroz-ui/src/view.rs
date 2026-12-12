@@ -8,7 +8,7 @@ use chrono::Local;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, canvas, column, container, hover, mouse_area, pick_list, row, scrollable, space, text,
-    text_input, tooltip, Space,
+    text_editor, text_input, tooltip, Space,
 };
 use iced::{
     font, Alignment, Background, Border, Color, Element, Fill, Font, Length, Padding, Pixels,
@@ -40,7 +40,7 @@ use crate::theme::{Mode, Rgb, Skin};
 use crate::widgets::{CheckBox, Rings, Toggle};
 
 /// What a click on a new card or the routines panel asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Single choice: send this option.
     Choose {
@@ -194,6 +194,8 @@ pub enum Action {
     },
     MemoryEditSave,
     MemoryEditCancel,
+    /// The multi-line draft box on the about page (add or edit).
+    AboutEditor(text_editor::Action),
     /// 忘掉 once asks; the second 忘掉 deletes.
     MemoryForgetAsk {
         id: String,
@@ -2610,7 +2612,12 @@ fn about_empty<'a>(t: &Skin, copy: &'static str) -> Element<'a, Action> {
 /// bar) and 「所有 bro 都记得」 (shared, one copy, a count). Design:
 /// robroz-design step4-about-me. `width` is the content width, to place the
 /// near-full note.
-pub fn about_panel<'a>(t: &Skin, book: &'a Book, width: f32) -> Element<'a, Action> {
+pub fn about_panel<'a>(
+    t: &Skin,
+    book: &'a Book,
+    draft: &'a text_editor::Content,
+    width: f32,
+) -> Element<'a, Action> {
     let m = t.metrics;
     let busy = book.busy;
     let narrow = width < 560.0;
@@ -2619,30 +2626,56 @@ pub fn about_panel<'a>(t: &Skin, book: &'a Book, width: f32) -> Element<'a, Acti
 
     // The box shared by the add form and an open edit: input, 「这条 N 字」,
     // 取消 and 保存, and the refusal under the input.
-    let editor = |draft: &'a str,
-                  on_input: fn(String) -> Action,
+    let editor = |_draft: &'a str,
+                  _on_input: fn(String) -> Action,
                   on_submit: Action,
                   can_save: bool,
                   on_cancel: Action,
                   note: Option<&'a str>|
      -> Element<'a, Action> {
-        let n = about::char_count(draft.trim());
+        let n = about::char_count(_draft.trim());
         let over = n > about::ENTRY_MAX;
         let refused = note.is_some();
         let base = field_input_style(*t);
         let ink = amber_ink(t);
-        let mut input = text_input(about::NEW_PLACEHOLDER.as_str(), draft)
+        // About 5 lines tall; longer drafts scroll inside the box.
+        let line = t.type_.body_line;
+        let mut input = text_editor(draft)
+            .placeholder(about::NEW_PLACEHOLDER.as_str())
             .size(t.type_.body)
+            .line_height(LineHeight::Absolute(Pixels(line)))
             .padding(Padding::from([8.0, 10.0]))
+            .height(Length::Fixed(line * 5.0 + 16.0))
             .style(move |theme, status| {
-                let mut style = base(theme, status);
-                if refused {
-                    style.border.color = color(ink);
+                let field = base(
+                    theme,
+                    match status {
+                        text_editor::Status::Focused { .. } => {
+                            text_input::Status::Focused { is_hovered: false }
+                        }
+                        text_editor::Status::Hovered => text_input::Status::Hovered,
+                        text_editor::Status::Active | text_editor::Status::Disabled => {
+                            text_input::Status::Active
+                        }
+                    },
+                );
+                text_editor::Style {
+                    background: field.background,
+                    border: if refused {
+                        Border {
+                            color: color(ink),
+                            ..field.border
+                        }
+                    } else {
+                        field.border
+                    },
+                    placeholder: field.placeholder,
+                    value: field.value,
+                    selection: field.selection,
                 }
-                style
             });
         if !busy {
-            input = input.on_input(on_input).on_submit(on_submit.clone());
+            input = input.on_action(Action::AboutEditor);
         }
         let mut col = column![input].spacing(8);
         if let Some(note) = note {
