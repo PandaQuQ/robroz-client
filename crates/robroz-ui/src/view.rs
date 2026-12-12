@@ -2519,16 +2519,20 @@ fn about_meter<'a>(t: &Skin, usage: about::Usage, narrow: bool) -> Element<'a, A
             .font(semibold())
             .color(color(ink))
     });
+    if narrow {
+        // Mobile: the count on its own line, the bar below at full width.
+        let mut col = column![used, container(bar).width(Fill)].spacing(6);
+        if let Some(n) = note {
+            col = col.push(n);
+        }
+        return col.into();
+    }
     let mut line = row![used, container(bar).width(Fill).align_y(Alignment::Center)]
         .spacing(12)
         .align_y(Alignment::Center);
-    match (note, narrow) {
-        (Some(n), false) => {
-            line = line.push(n);
-            line.into()
-        }
-        (Some(n), true) => column![line, n].spacing(4).into(),
-        (None, _) => line.into(),
+    match note {
+        Some(n) => line.push(n).into(),
+        None => line.into(),
     }
 }
 
@@ -2731,7 +2735,7 @@ pub fn about_panel<'a>(
             .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
             .color(color(t.palette.text))
             .width(Fill);
-        let actions: Element<'a, Action> = if asking {
+        let confirm_actions = || -> Element<'a, Action> {
             row![
                 about_action(
                     t,
@@ -2748,6 +2752,9 @@ pub fn about_panel<'a>(
             .spacing(4)
             .align_y(Alignment::Center)
             .into()
+        };
+        let actions: Element<'a, Action> = if asking {
+            confirm_actions()
         } else {
             row![
                 about_action(
@@ -2767,8 +2774,19 @@ pub fn about_panel<'a>(
             .align_y(Alignment::Center)
             .into()
         };
-        let mut col =
-            column![row![body, actions].spacing(12).align_y(Alignment::Center)].spacing(6);
+        let mut col = if asking && narrow {
+            // Mobile delete confirm: text, prompt, then 取消 / 删除 on their own row.
+            column![
+                body,
+                text(book.delete_ask_for(&mem.id))
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text2)),
+                row![space::horizontal(), confirm_actions()],
+            ]
+            .spacing(6)
+        } else {
+            column![row![body, actions].spacing(12).align_y(Alignment::Center)].spacing(6)
+        };
         if let Some(label) = label {
             col = col.push(scope_chip(t, label));
         }
@@ -2779,7 +2797,7 @@ pub fn about_panel<'a>(
                     .color(color(t.palette.text3)),
             );
         }
-        if asking {
+        if asking && !narrow {
             col = col.push(
                 text(book.delete_ask_for(&mem.id))
                     .size(t.type_.foot)
