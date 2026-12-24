@@ -6891,11 +6891,11 @@ where
         };
 
         if let Some(p) = participant {
-            let dot_rgb = match state_tone(&p.state) {
-                ParticipantTone::Running => t.status.done,
-                ParticipantTone::Blocked => t.status.waiting,
-                ParticipantTone::Idle => t.palette.text3,
-                ParticipantTone::Dormant => t.palette.border2,
+            let (dot_rgb, text_rgb) = match state_tone(&p.state) {
+                ParticipantTone::Running => (t.status.done, t.status.done),
+                ParticipantTone::Blocked => (t.status.waiting, t.status.waiting),
+                ParticipantTone::Idle => (t.palette.text3, t.palette.text3),
+                ParticipantTone::Dormant => (t.palette.border2, t.palette.text3),
             };
             let dot = container(
                 Space::new()
@@ -6912,7 +6912,7 @@ where
             });
             let state_txt = text(state_label_key(&p.state))
                 .size(11.5)
-                .color(color(dot_rgb))
+                .color(color(text_rgb))
                 .wrapping(Wrapping::None);
             main_row = main_row.push(row![dot, state_txt].spacing(4).align_y(Alignment::Center));
         }
