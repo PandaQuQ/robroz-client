@@ -69,6 +69,10 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostGroupIsDm => "DMs can't be renamed or deleted",
         // 只有 stdio 服务器需要批准启动命令  [approved, batch 2]
         Key::HostStdioOnlyApprove => "Only stdio servers need their start command approved",
+        // Needs UI review.
+        Key::HostMcpUrlHasSecret => "The URL cannot contain a plaintext secret; move it to an MCP secret header instead.",
+        // Needs UI review.
+        Key::HostMcpArgsHaveSecret => "Start arguments cannot contain a plaintext secret; move it to an MCP secret environment variable instead.",
         // 这个 bro 不存在  [approved, batch 2]
         Key::HostUnknownBro => "That bro doesn't exist",
         // 记忆不存在  [approved, batch 2]
@@ -915,6 +919,20 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::MemoriesSaved => "Saved",
         // 选一下谁能用这条  [approved, batch 2]
         Key::MemoriesPickScope => "Choose who can use this",
+        // Needs UI review.
+        Key::MemoriesFilterAll => "All",
+        // Needs UI review.
+        Key::MemoriesFilterGlobal => "Global",
+        // Needs UI review.
+        Key::MemoriesFilterConversation => "This chat",
+        // Needs UI review.
+        Key::MemoriesSourceGlobal => "Global",
+        // Needs UI review.
+        Key::MemoriesSourceConversation => "This chat",
+        // Needs UI review.
+        Key::MemoriesChosenGlobal => "Global memory for all chats",
+        // Needs UI review.
+        Key::MemoriesChosenConversation => "Only in this chat",
         // 资料  [approved, batch 2]
         Key::MemoriesKindProfile => "Profile",
         // 习惯  [approved, batch 2]

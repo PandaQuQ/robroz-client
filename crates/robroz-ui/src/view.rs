@@ -190,6 +190,9 @@ pub enum Action {
     RenameCancel,
     /// 记忆 page: open or close the 记一条 form.
     MemoryAddOpen,
+    MemoryScopeFilterSet {
+        filter: crate::cards::memories::MemoryScopeFilter,
+    },
     /// 关于我 page: 添加 in 「我的资料」 or 「所有 bro 都记得」 (`shared`).
     AboutAddOpen {
         shared: bool,
@@ -2135,6 +2138,37 @@ pub fn memories_panel<'a>(t: &Skin, book: &'a Book, now: i64, titled: bool) -> E
     };
     let pad = Padding::from([m.row_pad_h * 0.75, m.row_pad_h]);
 
+    // P0-1: Top segmented filter pills (全部 / 全局 / 当前对话).
+    {
+        use crate::cards::memories::MemoryScopeFilter;
+        let mut pills = row![]
+            .spacing(t.controls.button_gap)
+            .align_y(Alignment::Center);
+        for filter in MemoryScopeFilter::ALL {
+            let active = book.scope_filter == filter;
+            let enabled =
+                filter != MemoryScopeFilter::Conversation || book.active_group_id.is_some();
+            let look = if active {
+                Look::Selected
+            } else {
+                Look::Secondary
+            };
+            pills = pills.push(btn(
+                t,
+                filter.label().into(),
+                look,
+                Leading::None,
+                enabled.then_some(Action::MemoryScopeFilterSet { filter }),
+            ));
+        }
+        col = col.push(
+            container(pills)
+                .width(Fill)
+                .padding(Padding::from([8.0, m.row_pad_h])),
+        );
+        col = col.push(divider(t, 0.0));
+    }
+
     if let Some(note) = &book.note {
         col = col.push(
             container(
@@ -2256,9 +2290,17 @@ pub fn memories_panel<'a>(t: &Skin, book: &'a Book, now: i64, titled: bool) -> E
     }
 
     let entry = |mem: &'a robroz_contract::Memory, pending: bool| -> Element<'a, Action> {
-        let mut top = row![tag(t, memories::kind_label(mem.kind), t.palette.text2)]
-            .spacing(m.row_time_gap)
-            .align_y(Alignment::Center);
+        let source_key = memories::source_tag_key(&mem.scope);
+        let source_color = match source_key {
+            Key::MemoriesSourceConversation => t.palette.accent,
+            _ => t.palette.text3,
+        };
+        let mut top = row![
+            tag(t, memories::kind_label(mem.kind), t.palette.text2),
+            tag(t, source_key.as_str(), source_color),
+        ]
+        .spacing(m.row_time_gap)
+        .align_y(Alignment::Center);
         if pending {
             top = top.push(tag(t, memories::PENDING_TAG.as_str(), t.palette.accent));
         }
