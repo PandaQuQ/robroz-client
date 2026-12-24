@@ -12,7 +12,7 @@
 use robroz_contract::Event;
 use robroz_ui::cards::queue::QueueRow;
 use robroz_ui::cards::status as status_ui;
-use robroz_ui::cards::ApprovalCard;
+use robroz_ui::cards::{ApprovalCard, ChoiceCard};
 use robroz_ui::conversations;
 use robroz_ui::runs::{self, Block, Meta, RunSender, GROUP_SECS};
 
