@@ -4465,10 +4465,17 @@ fn avatar_at<'a, M: 'a>(t: &Skin, name: &str, size: f32) -> Element<'a, M> {
     .height(Length::Fixed(size))
     .align_x(Alignment::Center)
     .align_y(Alignment::Center)
-    .style(move |_| container::Style {
-        background: Some(color(t.palette.sunken).into()),
-        border: Border::default().rounded(size / 2.0),
-        ..container::Style::default()
+    .style(move |_| {
+        let fill = if t.mode == Mode::Dark {
+            t.palette.surface
+        } else {
+            t.palette.sunken
+        };
+        container::Style {
+            background: Some(color(fill).into()),
+            border: Border::default().rounded(size / 2.0),
+            ..container::Style::default()
+        }
     })
     .into()
 }
@@ -6295,9 +6302,22 @@ pub fn group_profile_page<'a>(t: &Skin, p: GroupProfile<'a>) -> Element<'a, Acti
         crate::avatar_view::round_button(&t, crate::icons::Glyph::Back, Action::GroupProfileClose);
     let more =
         crate::avatar_view::round_button(&t, crate::icons::Glyph::More, Action::GroupMenuOpen);
-    let bar = container(row![back, space::horizontal(), more].align_y(Alignment::Center))
-        .width(Fill)
-        .padding(Padding::from([PROFILE_BAR_PAD, t.metrics.stream_padding]));
+    let title_key = if p.edit.is_some() {
+        Key::GroupMenuRename
+    } else {
+        Key::MemoriesKindProfile
+    };
+    let title = text(title_key)
+        .size(robroz_tokens::settings::TITLE)
+        .font(bold())
+        .color(color(t.palette.text));
+    let bar = container(
+        row![back, title, space::horizontal(), more]
+            .spacing(12)
+            .align_y(Alignment::Center),
+    )
+    .width(Fill)
+    .padding(Padding::from([PROFILE_BAR_PAD, t.metrics.stream_padding]));
     let face = if p.avatars.is_empty() {
         avatar_at(&t, p.name, h::PROFILE_AVATAR)
     } else {

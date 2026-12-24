@@ -223,6 +223,7 @@ export struct SessionRow {
     time: string,
     glyph: image,
     has-glyph: bool,
+    glyph-group: bool,
     // First letter, shown when there is no stored glyph (iced fallback).
     initial: string,
 }
@@ -907,8 +908,9 @@ export component MainWindow inherits Window {
                                 if s.has-glyph: Image {
                                     source: s.glyph;
                                     width: HomeMetrics.row-face-w;
-                                    height: HomeMetrics.row-avatar;
+                                    height: s.glyph-group ? HomeMetrics.group-stack : HomeMetrics.row-avatar;
                                     image-fit: contain;
+                                    image-rendering: smooth;
                                 }
                                 if !s.has-glyph: HorizontalLayout {
                                     alignment: center;
@@ -1067,26 +1069,34 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 height: AvatarMetrics.title-height;
-                Rectangle {
+                VerticalLayout {
+                    alignment: center;
                     horizontal-stretch: 0;
-                    border-radius: HomeMetrics.float-btn / 2;
-                    background: Brand.paper;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 10px;
-                        spacing: HomeMetrics.back-gap;
-                        VerticalLayout {
+                    Rectangle {
+                        min-width: HomeMetrics.float-btn;
+                        height: HomeMetrics.float-btn;
+                        border-radius: self.height / 2;
+                        background: Brand.surface;
+                        border-width: 1px;
+                        border-color: Brand.border;
+                        HorizontalLayout {
                             alignment: center;
-                            Chevron { }
+                            padding-left: root.unread-other > 0 ? 10px : 0px;
+                            padding-right: root.unread-other > 0 ? 12px : 0px;
+                            spacing: HomeMetrics.back-gap;
+                            VerticalLayout {
+                                alignment: center;
+                                Chevron { }
+                            }
+                            if root.unread-other > 0: Text {
+                                text: root.unread-other > 99 ? "99+" : root.unread-other;
+                                color: Brand.ink;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
                         }
-                        if root.unread-other > 0: Text {
-                            text: root.unread-other > 99 ? "99+" : root.unread-other;
-                            color: Brand.ink;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
+                        TouchArea { clicked => { root.back(); } }
                     }
-                    TouchArea { clicked => { root.back(); } }
                 }
                 Rectangle {
                     horizontal-stretch: 0;
@@ -1611,19 +1621,15 @@ export component MainWindow inherits Window {
                         Rectangle {
                             horizontal-stretch: 1;
                             height: Metrics.composer-send;
-                            if root.composer-draft == "" && !root.composer-focused: HorizontalLayout {
+                            if root.composer-draft == "": Text {
                                 width: 100%;
                                 height: 100%;
-                                alignment: start;
-                                Text {
-                                    height: 100%;
-                                    text: root.composer-hint;
-                                    color: Brand.text3;
-                                    font-size: 16px;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                                Rectangle { horizontal-stretch: 1; height: 1px; }
+                                text: root.composer-hint;
+                                color: Brand.text3;
+                                font-size: 16px;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                             if root.composer-draft == "" && !root.composer-focused: TouchArea {
                                 width: 100%;

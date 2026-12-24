@@ -300,6 +300,12 @@ where
     }
 }
 
+/// Local-timezone wrapper around [`list_time`] for callers without a direct
+/// `chrono` dependency (such as `robroz-mobile`).
+pub fn list_time_local(iso: &str, now: i64) -> String {
+    list_time(iso, now, &chrono::Local)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
