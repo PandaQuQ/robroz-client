@@ -617,6 +617,8 @@ mod tests {
             expired_at: None,
             expire_cause: None,
             reason_code: None,
+            subject: None,
+            summary_kind: None,
             id: id.into(),
             bot_id: bot_id.into(),
             bot_name: bot_name.into(),
