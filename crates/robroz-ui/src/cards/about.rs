@@ -65,6 +65,7 @@ pub enum Scope {
     User,
     Shared,
     Bot(String),
+    Conversation(String),
     Other(String),
 }
 
@@ -73,12 +74,19 @@ impl Scope {
         match raw {
             "user" => Scope::User,
             "shared" => Scope::Shared,
-            _ => match raw.strip_prefix("bot:") {
-                Some(id) if !id.is_empty() && !id.chars().any(char::is_whitespace) => {
-                    Scope::Bot(id.to_string())
+            _ => {
+                if let Some(id) = raw.strip_prefix("bot:") {
+                    if !id.is_empty() && !id.chars().any(char::is_whitespace) {
+                        return Scope::Bot(id.to_string());
+                    }
                 }
-                _ => Scope::Other(raw.to_string()),
-            },
+                if let Some(id) = raw.strip_prefix("conv:") {
+                    if !id.is_empty() && !id.chars().any(char::is_whitespace) {
+                        return Scope::Conversation(id.to_string());
+                    }
+                }
+                Scope::Other(raw.to_string())
+            }
         }
     }
 }
@@ -95,6 +103,8 @@ pub enum Place {
     Unread(String),
     /// A bro's own memory: the 记忆 page, not this one.
     Bro,
+    /// Per-conversation memory (`conv:<groupId>`, P0-1): the 记忆 page, not this one.
+    Conversation(String),
 }
 
 pub fn place_of(m: &Memory) -> Place {
@@ -103,6 +113,7 @@ pub fn place_of(m: &Memory) -> Place {
         Scope::User => Place::Unread(m.scope.clone()),
         Scope::Shared => Place::Shared,
         Scope::Bot(_) => Place::Bro,
+        Scope::Conversation(id) => Place::Conversation(id),
         Scope::Other(raw) => Place::Unread(raw),
     }
 }
@@ -221,7 +232,7 @@ impl Book {
         let mut shared = Vec::new();
         for m in &self.memories {
             match (place_of(m), m.status) {
-                (_, MemoryStatus::Rejected) | (Place::Bro, _) => {}
+                (_, MemoryStatus::Rejected) | (Place::Bro, _) | (Place::Conversation(_), _) => {}
                 (Place::Profile, MemoryStatus::Pending) => pending.push(m),
                 (Place::Profile, _) => profile.push(m),
                 (Place::Shared, _) => shared.push(SharedRow {
@@ -564,7 +575,7 @@ mod tests {
         // The bro's own memory stays on the 记忆 page, the rejected one is gone.
         let listed = s.pending.len() + s.profile.len() + s.shared.len();
         assert_eq!(listed, 7);
-        assert_eq!(b.bro_count(), 1);
+        assert_eq!(b.bro_count(), 3);
     }
 
     #[test]

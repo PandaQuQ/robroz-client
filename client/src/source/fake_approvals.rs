@@ -69,6 +69,8 @@ fn approval(
             expires_at: None,
             owner_user_id: Some(owner.0.into()),
             owner_name: Some(owner.1.into()),
+            subject: None,
+            summary_kind: None,
         },
         approval_extras: None,
     }

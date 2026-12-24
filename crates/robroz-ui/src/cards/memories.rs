@@ -42,6 +42,35 @@ pub fn kind_label(kind: MemoryKind) -> &'static str {
 }
 
 /// 「所有 bro」 or 「只给 Ada」. An unknown bro shows its id.
+/// Top filter pill on the 记忆 page (P0-1: 全部 / 全局 / 当前对话).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryScopeFilter {
+    #[default]
+    All,
+    Global,
+    Conversation,
+}
+
+impl MemoryScopeFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Global, Self::Conversation];
+
+    pub fn label(self) -> Key {
+        match self {
+            Self::All => Key::MemoriesFilterAll,
+            Self::Global => Key::MemoriesFilterGlobal,
+            Self::Conversation => Key::MemoriesFilterConversation,
+        }
+    }
+}
+
+/// Light per-entry source tag: 「全局」 or 「当前对话」 (P0-1).
+pub fn source_tag_key(scope: &str) -> Key {
+    match MemoryScope::from_wire(scope) {
+        MemoryScope::Conversation(_) => Key::MemoriesSourceConversation,
+        _ => Key::MemoriesSourceGlobal,
+    }
+}
+
 pub fn scope_label(scope: &str, bros: &[(String, String)]) -> String {
     match MemoryScope::parse(scope) {
         Some(MemoryScope::Bot(id)) => {
@@ -51,12 +80,14 @@ pub fn scope_label(scope: &str, bros: &[(String, String)]) -> String {
                 .map_or(id.as_str(), |(_, n)| n.as_str());
             Key::MemoriesOnlyFor.fill(&[&name])
         }
+        Some(MemoryScope::Conversation(_)) => Key::MemoriesFilterConversation.to_string(),
+        Some(MemoryScope::Shared) => Key::MemoriesFilterGlobal.to_string(),
         _ => ALL_BROS.to_string(),
     }
 }
 
 /// The add form's hint row once a scope is picked: 「所有 bro 都能用」
-/// or 「只给 Bob 用」. Same row as [`PICK_SCOPE`], so 保存 never moves.
+/// or 「只给 Bob 用」 or 「仅当前对话可用」. Same row as [`PICK_SCOPE`], so 保存 never moves.
 pub fn chosen_scope_text(scope: &str, bros: &[(String, String)]) -> String {
     match MemoryScope::parse(scope) {
         Some(MemoryScope::Bot(id)) => {
@@ -66,6 +97,8 @@ pub fn chosen_scope_text(scope: &str, bros: &[(String, String)]) -> String {
                 .map_or(id.as_str(), |(_, n)| n.as_str());
             Key::MemoriesChosenBot.fill(&[&name])
         }
+        Some(MemoryScope::Conversation(_)) => Key::MemoriesChosenConversation.into(),
+        Some(MemoryScope::Shared) => Key::MemoriesChosenGlobal.into(),
         _ => Key::MemoriesChosenAll.into(),
     }
 }
@@ -170,6 +203,10 @@ pub struct Book {
     /// so the host's refusal (and the page's copy for it) is what the person
     /// sees. The 记忆 page keeps 保存 grey instead.
     pub over_limit_ok: bool,
+    /// Active filter tab on the 记忆 page (default: 全部).
+    pub scope_filter: MemoryScopeFilter,
+    /// Active conversation id (`groupId`) when opened from a chat, for `conv:<groupId>` isolation.
+    pub active_group_id: Option<String>,
 }
 
 /// Why a text cannot be saved, or `None` when it can.
@@ -257,17 +294,51 @@ impl Book {
         }
     }
 
-    /// Nothing for the 记忆 page: it lists a bro's own memories only; the
-    /// rest is on the 关于我 page.
-    pub fn is_empty(&self) -> bool {
-        !self.memories.iter().any(|m| place_of(m) == Place::Bro)
+    pub fn set_active_group(&mut self, group_id: Option<String>) {
+        self.active_group_id = group_id;
+        if self.active_group_id.is_none() && self.scope_filter == MemoryScopeFilter::Conversation {
+            self.scope_filter = MemoryScopeFilter::All;
+        }
     }
 
-    /// Entries the 记忆 page lists.
+    pub fn set_scope_filter(&mut self, filter: MemoryScopeFilter) {
+        if filter == MemoryScopeFilter::Conversation && self.active_group_id.is_none() {
+            return;
+        }
+        self.scope_filter = filter;
+    }
+
+    fn visible_in_memories(&self, m: &Memory) -> bool {
+        match place_of(m) {
+            Place::Bro => matches!(
+                self.scope_filter,
+                MemoryScopeFilter::All | MemoryScopeFilter::Global
+            ),
+            Place::Shared => matches!(
+                self.scope_filter,
+                MemoryScopeFilter::All | MemoryScopeFilter::Global
+            ),
+            Place::Conversation(gid) => {
+                self.active_group_id.as_deref() == Some(gid.as_str())
+                    && matches!(
+                        self.scope_filter,
+                        MemoryScopeFilter::All | MemoryScopeFilter::Conversation
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Nothing visible under the current 记忆 tab.
+    pub fn is_empty(&self) -> bool {
+        !self.memories.iter().any(|m| self.visible_in_memories(m))
+    }
+
+    /// Entries visible under the current 记忆 tab.
     pub fn bro_count(&self) -> usize {
         self.memories
             .iter()
-            .filter(|m| place_of(m) == Place::Bro)
+            .filter(|m| self.visible_in_memories(m))
             .count()
     }
 
@@ -286,12 +357,26 @@ impl Book {
     /// the 关于我 page.
     pub fn groups(&self) -> Vec<Group<'_>> {
         let mut scopes: Vec<String> = Vec::new();
-        scopes.extend(
-            self.bros
-                .iter()
-                .map(|(id, _)| MemoryScope::for_bot(id).to_string()),
-        );
-        for m in self.memories.iter().filter(|m| place_of(m) == Place::Bro) {
+        if let Some(gid) = &self.active_group_id {
+            if matches!(
+                self.scope_filter,
+                MemoryScopeFilter::All | MemoryScopeFilter::Conversation
+            ) {
+                scopes.push(MemoryScope::for_conversation(gid).to_string());
+            }
+        }
+        if matches!(
+            self.scope_filter,
+            MemoryScopeFilter::All | MemoryScopeFilter::Global
+        ) {
+            scopes.push(MemoryScope::Shared.to_string());
+            scopes.extend(
+                self.bros
+                    .iter()
+                    .map(|(id, _)| MemoryScope::for_bot(id).to_string()),
+            );
+        }
+        for m in self.memories.iter().filter(|m| self.visible_in_memories(m)) {
             if !scopes.contains(&m.scope) {
                 scopes.push(m.scope.clone());
             }
@@ -300,11 +385,12 @@ impl Book {
             .into_iter()
             .filter_map(|scope| {
                 let mine = |m: &&Memory| {
-                    MemoryScope::parse(&m.scope)
-                        .map(|s| s.to_string())
-                        .as_deref()
-                        == Some(scope.as_str())
-                        || m.scope == scope
+                    self.visible_in_memories(m)
+                        && (MemoryScope::parse(&m.scope)
+                            .map(|s| s.to_string())
+                            .as_deref()
+                            == Some(scope.as_str())
+                            || m.scope == scope)
                 };
                 let pending: Vec<_> = self
                     .memories
@@ -433,7 +519,24 @@ impl Book {
     }
 
     pub fn open_add(&mut self) {
-        self.adding = Some(NewMemory::default());
+        // P0-1: New memory defaults to current tab (All -> Global; Global -> Global; Conversation -> conv:<groupId>).
+        let default_scope = match self.scope_filter {
+            MemoryScopeFilter::Conversation => self
+                .active_group_id
+                .as_deref()
+                .map(|gid| MemoryScope::for_conversation(gid).to_string()),
+            MemoryScopeFilter::All | MemoryScopeFilter::Global => {
+                if self.active_group_id.is_some() {
+                    Some(MemoryScope::Shared.to_string())
+                } else {
+                    None
+                }
+            }
+        };
+        self.adding = Some(NewMemory {
+            scope: default_scope,
+            ..NewMemory::default()
+        });
         self.editing = None;
         self.confirm_forget = None;
         self.clear_notes();
@@ -478,16 +581,24 @@ impl Book {
     }
 
     pub fn scope_choices(&self) -> Vec<(String, String)> {
-        // 「所有 bro」 is on the 关于我 page now; here only one bro at a time.
-        self.bros
-            .iter()
-            .map(|(id, name)| {
-                (
-                    MemoryScope::for_bot(id).to_string(),
-                    Key::MemoriesOnlyFor.fill(&[name]),
-                )
-            })
-            .collect()
+        let mut out = Vec::new();
+        out.push((
+            MemoryScope::Shared.to_string(),
+            Key::MemoriesFilterGlobal.to_string(),
+        ));
+        if let Some(gid) = &self.active_group_id {
+            out.push((
+                MemoryScope::for_conversation(gid).to_string(),
+                Key::MemoriesFilterConversation.to_string(),
+            ));
+        }
+        out.extend(self.bros.iter().map(|(id, name)| {
+            (
+                MemoryScope::for_bot(id).to_string(),
+                Key::MemoriesOnlyFor.fill(&[name]),
+            )
+        }));
+        out
     }
 }
 
@@ -833,7 +944,7 @@ mod tests {
         assert_eq!(b.memories[0].id, "9");
         assert_eq!(b.just_saved.as_deref(), Some("9"));
         let choices: Vec<_> = b.scope_choices().into_iter().map(|(_, l)| l).collect();
-        assert_eq!(choices, ["只给 Ada", "只给 Bob"]);
+        assert_eq!(choices, ["全局", "只给 Ada", "只给 Bob"]);
     }
 
     #[test]
@@ -852,5 +963,57 @@ mod tests {
             "11月19日 22:05"
         );
         assert_eq!(updated_text_in("bad", now, &tz), "");
+    }
+
+    #[test]
+    fn conversation_scope_filter_isolates_groups_and_defaults_new_memory() {
+        let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
+        let mut b = Book::default();
+        b.set_active_group(Some("g1".into()));
+        b.load(vec![
+            mem(
+                "g-shared",
+                "shared",
+                MemoryKind::Habit,
+                MemoryStatus::Kept,
+                "2026-12-24T19:00:00Z",
+            ),
+            mem(
+                "c-g1",
+                "conv:g1",
+                MemoryKind::Project,
+                MemoryStatus::Kept,
+                "2026-12-24T19:01:00Z",
+            ),
+            mem(
+                "c-g2",
+                "conv:g2",
+                MemoryKind::Project,
+                MemoryStatus::Kept,
+                "2026-12-24T19:02:00Z",
+            ),
+        ]);
+
+        // Default tab is All: shows global + current conversation g1, never leaks g2.
+        assert_eq!(b.scope_filter, MemoryScopeFilter::All);
+        assert_eq!(b.bro_count(), 2);
+        assert_eq!(source_tag_key("shared"), Key::MemoriesSourceGlobal);
+        assert_eq!(source_tag_key("conv:g1"), Key::MemoriesSourceConversation);
+
+        // New memory under All defaults to Global (shared).
+        b.open_add();
+        assert_eq!(b.adding.as_ref().unwrap().scope.as_deref(), Some("shared"));
+
+        // Switch to Global: only g-shared visible; new memory defaults to shared.
+        b.set_scope_filter(MemoryScopeFilter::Global);
+        assert_eq!(b.bro_count(), 1);
+        b.open_add();
+        assert_eq!(b.adding.as_ref().unwrap().scope.as_deref(), Some("shared"));
+
+        // Switch to Conversation: only c-g1 visible; new memory defaults to conv:g1.
+        b.set_scope_filter(MemoryScopeFilter::Conversation);
+        assert_eq!(b.bro_count(), 1);
+        b.open_add();
+        assert_eq!(b.adding.as_ref().unwrap().scope.as_deref(), Some("conv:g1"));
     }
 }

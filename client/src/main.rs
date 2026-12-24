@@ -1733,6 +1733,7 @@ impl App {
     fn on_memory_action(&mut self, action: Action) -> Task<Message> {
         let book = &mut self.memories;
         match action {
+            Action::MemoryScopeFilterSet { filter } => book.set_scope_filter(filter),
             Action::MemoryAddOpen => book.open_add(),
             Action::AboutAddOpen { shared } => {
                 book.open_add_about(shared);
@@ -2062,7 +2063,8 @@ impl App {
 
     fn on_action(&mut self, action: Action) -> Task<Message> {
         match action {
-            Action::MemoryAddOpen
+            Action::MemoryScopeFilterSet { .. }
+            | Action::MemoryAddOpen
             | Action::MemoryAddClose
             | Action::MemoryAddText { .. }
             | Action::MemoryAddScope { .. }
@@ -2690,6 +2692,7 @@ impl App {
                 return self.load_routines();
             }
             Message::OpenMemories => {
+                self.memories.set_active_group(self.selected.clone());
                 self.page = Page::Memories;
                 self.narrow_open = true;
                 self.memories.reset_ui(false);

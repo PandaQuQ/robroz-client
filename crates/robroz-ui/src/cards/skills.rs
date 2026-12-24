@@ -664,6 +664,7 @@ mod tests {
         Skill {
             source_task_id: None,
             steps: None,
+            scripts: None,
             id: format!("id-{slug}"),
             scope: scope.into(),
             slug: slug.into(),

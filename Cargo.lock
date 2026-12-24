@@ -5645,7 +5645,7 @@ dependencies = [
 name = "robroz-card"
 version = "0.2.0"
 dependencies = [
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.4)",
 ]
 
 [[package]]
@@ -5658,7 +5658,7 @@ dependencies = [
  "keyring",
  "png",
  "robroz-card",
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.4)",
  "robroz-host",
  "robroz-ui",
  "rusqlite",
@@ -5679,6 +5679,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "robroz-contract"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.4#25fab3b827737ae5c4fb6e34dec269c1f8fb4046"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "robroz-host"
 version = "0.2.0"
 source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
@@ -5688,7 +5697,7 @@ dependencies = [
  "croner",
  "futures-util",
  "libc",
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2)",
  "robroz-mcp",
  "robroz-model",
  "robroz-policy",
@@ -5720,7 +5729,7 @@ name = "robroz-mobile"
 version = "0.2.1"
 dependencies = [
  "robroz-card",
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.4)",
  "robroz-tokens",
  "robroz-ui",
  "serde",
@@ -5752,7 +5761,7 @@ name = "robroz-runner"
 version = "0.2.0"
 source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2)",
  "robroz-policy",
 ]
 
@@ -5770,7 +5779,7 @@ dependencies = [
  "chrono",
  "iced",
  "robroz-card",
- "robroz-contract",
+ "robroz-contract 0.2.0 (git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.4)",
  "robroz-tokens",
  "serde",
  "serde_json",

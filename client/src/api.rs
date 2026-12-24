@@ -1565,6 +1565,7 @@ impl CardApi for FakeApi {
         let skill = Skill {
             source_task_id: None,
             steps: None,
+            scripts: None,
             id: format!("s-{}", uuid_ish()),
             scope: scope.to_string(),
             slug,
@@ -2256,6 +2257,8 @@ fn fake_review_event(
         expired_at: None,
         expire_cause: None,
         reason_code: None,
+        subject: None,
+        summary_kind: None,
         id: id.to_string(),
         bot_id: SETTINGS_APPROVAL_BOT_ID.into(),
         bot_name: SETTINGS_APPROVAL_BOT_NAME.into(),

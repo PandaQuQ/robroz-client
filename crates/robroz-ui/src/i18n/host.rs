@@ -87,6 +87,8 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::MCP_SERVER_NOT_FOUND, Key::HostMcpNotFound),
     (ht::MCP_NOT_ENABLED_IN_GROUP, Key::HostMcpNotEnabledInGroup),
     (ht::MCP_STDIO_ONLY_APPROVE, Key::HostStdioOnlyApprove),
+    (ht::MCP_URL_HAS_SECRET, Key::HostMcpUrlHasSecret),
+    (ht::MCP_ARGS_HAVE_SECRET, Key::HostMcpArgsHaveSecret),
     (ht::DM_ONE_BRO, Key::HostDmOneBro),
     (ht::ACTION_NOT_SUPPORTED, Key::HostUnsupportedAction),
     (ht::ACTION_HOST_ONLY, Key::HostActionHostOnly),
