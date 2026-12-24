@@ -28,7 +28,7 @@ pub fn parse_event_str(body: &str) -> Result<(Event, Option<ApprovalExtras>), se
 /// is not signed off). They decode, and the feed, the list preview and the
 /// list order skip them, so nothing is drawn or moved.
 pub fn is_ignored_v04_event(event: &Event) -> bool {
-    matches!(event, Event::Queue { .. } | Event::Handoff { .. })
+    matches!(event, Event::Handoff { .. })
 }
 
 /// Settings-page rule cards must not appear in any chat, stream or unread.
@@ -277,6 +277,6 @@ mod v04_tests {
         assert!(matches!(decoded[1], Event::Queue { .. }));
         assert!(matches!(decoded[2], Event::Handoff { .. }));
         let ignored: Vec<bool> = decoded.iter().map(is_ignored_v04_event).collect();
-        assert_eq!(ignored, [false, true, true, false]);
+        assert_eq!(ignored, [false, false, true, false]);
     }
 }

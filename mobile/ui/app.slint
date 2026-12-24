@@ -275,6 +275,11 @@ export struct ChatRow {
     expandable: bool,
     status-runs: [StatusRun],
     status-shrink: bool,
+    // v0.3 (#227): busy status card "追加" button + queue capsule fields.
+    can-append: bool,
+    queue-id: string,
+    queue-can-remove: bool,
+    queue-task-id: string,
 }
 
 component Pill inherits Rectangle {
@@ -686,6 +691,12 @@ export component MainWindow inherits Window {
     in property <string> chat-note;
     in-out property <string> composer-draft;
     in property <string> composer-hint;
+    in property <string> append-label;
+    in property <string> send-notice;
+    callback append-to-task(string, string);
+    callback append-clear();
+    callback queue-remove(string);
+    callback queue-jump(string);
     in-out property <bool> composer-focused: false;
     // Reserved: show the 56px thumbnail row when this is > 0.
     in property <int> attachment-count: 0;
@@ -1355,6 +1366,53 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        if row.kind == 5: HorizontalLayout {
+                            width: 100%;
+                            alignment: center;
+                            Rectangle {
+                                background: Brand.surface;
+                                border-radius: 999px;
+                                border-width: 1px;
+                                border-color: Brand.border;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
+                                    spacing: 10px;
+                                    alignment: center;
+                                    Text {
+                                        text: row.text;
+                                        color: Brand.muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                    if row.queue-can-remove: Rectangle {
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: Brand.border;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
+                                            Text {
+                                                text: "撤销";
+                                                color: Brand.ink;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        TouchArea {
+                                            clicked => { root.queue-remove(row.queue-id); }
+                                        }
+                                    }
+                                }
+                                if row.queue-task-id != "" && !row.queue-can-remove: TouchArea {
+                                    clicked => { root.queue-jump(row.queue-task-id); }
+                                }
+                            }
+                        }
                         if row.kind == 4: VerticalLayout {
                             width: 100%;
                             spacing: 2px;
@@ -1454,6 +1512,49 @@ export component MainWindow inherits Window {
                     font-size: 12px;
                     vertical-alignment: bottom;
                     overflow: elide;
+                }
+            }
+            if root.send-notice != "": Text {
+                width: 100%;
+                text: root.send-notice;
+                color: Brand.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.append-label != "": Rectangle {
+                width: 100%;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Brand.border;
+                background: Brand.surface;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.append-label;
+                        color: Brand.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        Text {
+                            text: "×";
+                            color: Brand.muted;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => { root.append-clear(); }
+                        }
+                    }
                 }
             }
             Rectangle {

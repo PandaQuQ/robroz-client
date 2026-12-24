@@ -351,6 +351,7 @@ mod tests {
             created_at: format!("2026-12-01T10:00:{id:0>2}Z"),
             updated_at: format!("2026-12-01T10:00:{id:0>2}Z"),
             confirm_id: None,
+            source_task_id: None,
         }
     }
 

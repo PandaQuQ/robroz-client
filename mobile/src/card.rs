@@ -78,6 +78,15 @@ impl StatusCard {
     }
 
     /// The task is sitting on an approval card.
+    /// Active task that can accept a follow-up message via `appendToTaskId`.
+    pub fn can_append(&self) -> bool {
+        self.failure.is_none()
+            && matches!(
+                self.state,
+                TaskState::Queued | TaskState::Running | TaskState::Blocked
+            )
+    }
+
     pub fn awaits_approval(&self) -> bool {
         awaits_approval(self.state, self.waiting_for)
     }

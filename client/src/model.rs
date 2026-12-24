@@ -9,6 +9,7 @@ use robroz_contract::{
 };
 use robroz_ui::cards::codes::{self, FailureLine, ProgressLine};
 use robroz_ui::cards::confirm::ConfirmCard;
+use robroz_ui::cards::queue::QueueRow;
 use robroz_ui::cards::reminder::Reminder;
 use robroz_ui::cards::{ApprovalCard, ApprovalExtras, ApprovalState, Card, ChoiceCard};
 use robroz_ui::i18n::{host_text, Key as Text};
@@ -60,6 +61,16 @@ impl StatusCard {
     /// Live run: `running` and the container is up, not a failure.
     pub fn is_live(&self) -> bool {
         self.failure.is_none() && self.state == TaskState::Running && self.container_up
+    }
+
+    /// Active task that can accept a follow-up message via `appendToTaskId`.
+    pub fn can_append(&self) -> bool {
+        self.failure.is_none()
+            && self.failure_code.is_none()
+            && matches!(
+                self.state,
+                TaskState::Queued | TaskState::Running | TaskState::Blocked
+            )
     }
 
     /// The task is sitting on an approval card.
@@ -254,7 +265,7 @@ impl Previews {
         me: Option<&str>,
         owner_id: Option<&str>,
     ) -> Option<String> {
-        if crate::event_decode::is_ignored_v04_event(event) {
+        if matches!(event, Event::Queue { .. }) || crate::event_decode::is_ignored_v04_event(event) {
             return None;
         }
         let at = change_time(event);
@@ -340,6 +351,7 @@ pub enum Row {
     /// The owner's DM line "{bro} is waiting for your approval in {group}":
     /// one clickable row, not a card.
     Reminder(Reminder),
+    Queue(QueueRow),
 }
 
 /// Who a feed item belongs to, for the chat bubbles. The host only writes
@@ -369,7 +381,7 @@ impl Row {
         match self {
             Row::Text { .. } | Row::Attachment { .. } => RANK_MESSAGE,
             Row::Status(_) | Row::Delivery(_) => RANK_TASK,
-            Row::Card(_) | Row::Reminder(_) => RANK_CARD,
+            Row::Card(_) | Row::Reminder(_) | Row::Queue(_) => RANK_CARD,
         }
     }
 }
@@ -775,7 +787,7 @@ impl Feed {
     /// they move to their latest change time, so an approved row at 19:02
     /// sits after a waiting row at 18:50.
     fn upsert(&mut self, key: Key, row: Row, meta: Option<Meta>) {
-        let reminder = matches!(row, Row::Reminder(_));
+        let reminder = matches!(row, Row::Reminder(_) | Row::Queue(_));
         if let Some(idx) = self.rows.iter().position(|(k, _, _)| *k == key) {
             self.rows[idx].1 = row;
             if let Some(m) = meta {
@@ -1100,8 +1112,13 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
             Key::Event(id.clone()),
             Row::Reminder(Reminder::from_event(event).expect("reminder event")),
         )),
-        // v0.4 `queue` / `handoff`: no card until the UI design is signed off.
-        Event::Queue { .. } | Event::Handoff { .. } => None,
+        // v0.3 (#227): queue capsule updated in place by id.
+        Event::Queue { id, .. } => Some((
+            Key::Event(id.clone()),
+            Row::Queue(QueueRow::from_event(event).expect("queue event")),
+        )),
+        // v0.4 `handoff`: card lands in the #228 PR.
+        Event::Handoff { .. } => None,
     }
 }
 
@@ -2977,8 +2994,10 @@ mod tests {
         let before: Vec<Row> = feed.rows().cloned().collect();
         feed.apply(&v04_queue());
         feed.apply(&v04_handoff());
-        assert_eq!(feed.rows().cloned().collect::<Vec<_>>(), before);
-        assert!(to_row(&v04_queue(), None).is_none());
+        let after: Vec<Row> = feed.rows().cloned().collect();
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(matches!(after.last(), Some(Row::Queue(q)) if q.id == "queue:m2"));
+        assert!(to_row(&v04_queue(), None).is_some());
         assert!(to_row(&v04_handoff(), None).is_none());
 
         let snapshot: Vec<(Event, Option<ApprovalExtras>)> = vec![
@@ -2988,7 +3007,7 @@ mod tests {
         ];
         let mut snap = Feed::default();
         snap.replace_from_snapshot(&snapshot);
-        assert_eq!(snap.rows().cloned().collect::<Vec<_>>(), before);
+        assert_eq!(snap.rows().cloned().collect::<Vec<_>>(), after);
 
         let mut previews = Previews::default();
         assert!(previews
@@ -2999,5 +3018,46 @@ mod tests {
         assert_eq!(previews.offer("g1", &v04_handoff(), None, None), None);
         let lines: Vec<_> = previews.redraw(None).collect();
         assert_eq!(lines, [("g1", "hi".to_string())]);
+    }
+
+    #[test]
+    fn queue_event_upserts_in_place_and_updates_state() {
+        let mut feed = Feed::default();
+        let ev1 = Event::Queue {
+            id: "queue:m9".into(),
+            bot_id: "b1".into(),
+            bot_name: "Ada".into(),
+            message_id: "m9".into(),
+            state: robroz_contract::QueuedMessageState::Queued,
+            position: Some(1),
+            task_id: None,
+            created_at: "2026-12-24T14:00:00Z".into(),
+            updated_at: "2026-12-24T14:00:00Z".into(),
+            resolved_at: None,
+        };
+        feed.apply(&ev1);
+        assert_eq!(feed.rows().count(), 1);
+
+        let ev2 = Event::Queue {
+            id: "queue:m9".into(),
+            bot_id: "b1".into(),
+            bot_name: "Ada".into(),
+            message_id: "m9".into(),
+            state: robroz_contract::QueuedMessageState::Dequeued,
+            position: None,
+            task_id: Some("t-42".into()),
+            created_at: "2026-12-24T14:00:00Z".into(),
+            updated_at: "2026-12-24T14:00:05Z".into(),
+            resolved_at: Some("2026-12-24T14:00:05Z".into()),
+        };
+        feed.apply(&ev2);
+        let rows: Vec<_> = feed.rows().collect();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            rows[0],
+            Row::Queue(q)
+                if q.state == robroz_contract::QueuedMessageState::Dequeued
+                    && q.task_id.as_deref() == Some("t-42")
+        ));
     }
 }

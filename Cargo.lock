@@ -5672,7 +5672,7 @@ dependencies = [
 [[package]]
 name = "robroz-contract"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5681,7 +5681,7 @@ dependencies = [
 [[package]]
 name = "robroz-host"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "axum",
  "chrono",
@@ -5706,7 +5706,7 @@ dependencies = [
 [[package]]
 name = "robroz-mcp"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "http",
  "rmcp",
@@ -5733,7 +5733,7 @@ dependencies = [
 [[package]]
 name = "robroz-model"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -5742,7 +5742,7 @@ dependencies = [
 [[package]]
 name = "robroz-policy"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -5750,7 +5750,7 @@ dependencies = [
 [[package]]
 name = "robroz-runner"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6b0d6abe9c5b9526169e9d6f02b5b0"
 dependencies = [
  "robroz-contract",
  "robroz-policy",

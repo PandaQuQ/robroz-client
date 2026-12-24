@@ -487,6 +487,12 @@ enum Message {
         group: String,
         result: Result<Said, ApiError>,
     },
+    /// `POST /api/queue/{id}/remove` result.
+    QueueRemoved {
+        group: String,
+        queue_id: String,
+        result: Result<Option<Event>, ApiError>,
+    },
     /// Narrow screens: back from a chat to the list.
     Back,
     /// Appearance row on the Settings page: System / Light / Dark.
@@ -598,6 +604,10 @@ struct App {
     sending: bool,
     /// Last composer problem, per chat.
     send_note: HashMap<String, String>,
+    /// Active `appendToTaskId` target per chat: `(task_id, bot_name)`.
+    append_target: HashMap<String, (String, String)>,
+    /// Queue item IDs currently being removed via `POST /api/queue/{id}/remove`.
+    removing_queue_ids: std::collections::HashSet<String>,
     /// `--fake` / gallery: canned data, test-only env knobs allowed.
     fake: bool,
     /// Bro rename in progress: `(dm group, draft)`.
@@ -805,6 +815,8 @@ impl App {
             drafts: HashMap::new(),
             sending: false,
             send_note: HashMap::new(),
+            append_target: HashMap::new(),
+            removing_queue_ids: std::collections::HashSet::new(),
             fake,
             rename: None,
             renaming: false,
@@ -1231,7 +1243,13 @@ impl App {
         }
         self.sending = true;
         let g = group.clone();
-        let job = call(&self.api, move |api| api.say(&g, &body));
+        let append_task_id = self
+            .append_target
+            .get(&group)
+            .map(|(task_id, _)| task_id.clone());
+        let job = call(&self.api, move |api| {
+            api.say_append(&g, &body, append_task_id.as_deref())
+        });
         Task::perform(job, move |result| Message::Sent {
             group: group.clone(),
             result,
@@ -2221,6 +2239,42 @@ impl App {
                 Task::none()
             }
             Action::ComposerSend => self.send(),
+            Action::AppendToTask { task_id, bot_name } => {
+                if let Some(g) = self.selected.clone() {
+                    self.send_note.remove(&g);
+                    self.append_target.insert(g, (task_id, bot_name));
+                }
+                Task::none()
+            }
+            Action::AppendClear => {
+                if let Some(g) = self.selected.clone() {
+                    self.append_target.remove(&g);
+                }
+                Task::none()
+            }
+            Action::QueueRemove { id: queue_id } => {
+                let Some(group) = self.selected.clone() else {
+                    return Task::none();
+                };
+                if !self.removing_queue_ids.insert(queue_id.clone()) {
+                    return Task::none();
+                }
+                let qid = queue_id.clone();
+                let job = call(&self.api, move |api| api.queue_remove(&qid));
+                Task::perform(job, move |result| Message::QueueRemoved {
+                    group,
+                    queue_id,
+                    result,
+                })
+            }
+            Action::QueueJumpToTask { task_id } => {
+                if let Some(id) = self.selected.clone() {
+                    if let Some(feed) = self.feeds.get_mut(&id) {
+                        feed.toggle_process(&task_id);
+                    }
+                }
+                Task::none()
+            }
             Action::RenameStart => self.start_rename(),
             Action::RenameEdit { text } => {
                 if let Some((_, draft)) = &mut self.rename {
@@ -3135,6 +3189,7 @@ impl App {
                     Ok(Said { message: m, .. }) => {
                         self.drafts.remove(&group);
                         self.send_note.remove(&group);
+                        self.append_target.remove(&group);
                         let event = Event::Message {
                             id: m.id,
                             kind: m.kind,
@@ -3147,9 +3202,36 @@ impl App {
                         // Pick up the new status card without waiting a tick.
                         return self.poll();
                     }
+                    Err(ApiError::AppendTargetClosed) => {
+                        // Preserve draft, clear stale append target, show exact notice.
+                        self.append_target.remove(&group);
+                        self.send_note.insert(
+                            group,
+                            robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.to_string(),
+                        );
+                    }
                     Err(err) => {
                         self.send_note
                             .insert(group, Text::ClientSendFailed.fill(&[&err.reason()]));
+                    }
+                }
+            }
+            Message::QueueRemoved {
+                group,
+                queue_id,
+                result,
+            } => {
+                self.removing_queue_ids.remove(&queue_id);
+                match result {
+                    Ok(Some(event)) => {
+                        self.apply_event(group, &event);
+                    }
+                    Ok(None) | Err(ApiError::QueueItemNotQueued) => {
+                        // 409 queue_item_not_queued: silent refresh without error toast.
+                        return self.poll();
+                    }
+                    Err(err) => {
+                        self.send_note.insert(group, err.reason());
                     }
                 }
             }
@@ -4558,7 +4640,20 @@ impl App {
             }
         }
         south = south.push(
-            container(view::composer(t, draft, &hint, self.sending, note).map(Message::Ui))
+            container(
+                view::composer(
+                    t,
+                    draft,
+                    &hint,
+                    self.sending,
+                    note,
+                    self.selected
+                        .as_deref()
+                        .and_then(|g| self.append_target.get(g))
+                        .map(|(_, bot_name)| bot_name.as_str()),
+                )
+                .map(Message::Ui),
+            )
                 .width(Fill)
                 .center_x(Fill)
                 .padding(Padding {
@@ -4835,6 +4930,7 @@ fn item_view<'a>(
         }
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
         Row::Reminder(r) => view::reminder_row(t, r, me).map(Message::Ui),
+        Row::Queue(q) => view::queue_row(t, q, false).map(Message::Ui),
         Row::Card(c) => {
             let state = ui.get(c.id()).unwrap_or(empty);
             card(view::card(t, c, state, caps, card_w, in_group, true, me).map(Message::Ui))
@@ -4964,6 +5060,18 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
     }
     .spacing(12)
     .align_y(Alignment::Center);
+    if card.can_append() {
+        let [pad_v, pad_h] = view::TAKE_OVER_PAD;
+        line = line.push(
+            button(text("追加").size(t.type_.button))
+                .padding(Padding::from([pad_v, pad_h]))
+                .style(view::takeover_button_style(*t))
+                .on_press(Message::Ui(Action::AppendToTask {
+                    task_id: card.task_id.clone(),
+                    bot_name: card.bot_name.clone(),
+                })),
+        );
+    }
     if let Some(action) = card.action {
         let [pad_v, pad_h] = view::TAKE_OVER_PAD;
         line = line.push(

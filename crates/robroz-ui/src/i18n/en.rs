@@ -179,6 +179,8 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostInstructionTooLong => "Instructions: max 8000 characters",
         // 内容太长，最多 2000 个字  [approved, batch 3]
         Key::HostMemoryTooLong => "Max 2000 characters",
+        Key::HostProfileMemoryFull => "About me can be at most 1,000 characters",
+        Key::HostProfileScopeKind => "About me can only store profile entries",
         // 说明只能一行，最多 200 字  [approved, batch 3]
         Key::HostSummaryOneLine => "Description: one line, max 200 characters",
         // 规则只能一行，最多 200 字  [approved, batch 3]

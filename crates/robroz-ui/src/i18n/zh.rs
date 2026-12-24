@@ -90,6 +90,8 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostTitleTooLong => ht::TITLE_TOO_LONG,
         Key::HostInstructionTooLong => ht::INSTRUCTION_TOO_LONG,
         Key::HostMemoryTooLong => ht::MEMORY_TOO_LONG,
+        Key::HostProfileMemoryFull => "关于我最多 1000 个字",
+        Key::HostProfileScopeKind => "关于我只能放 profile",
         Key::HostSummaryOneLine => ht::SUMMARY_ONE_LINE,
         Key::HostRuleOneLine => ht::RULE_ONE_LINE,
         Key::HostCommandInvalid => ht::COMMAND_INVALID,

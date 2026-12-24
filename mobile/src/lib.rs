@@ -761,6 +761,7 @@ fn feed_entry_row(
                         a.card.bot.clone()
                     }
                 }
+                chat::ChatItem::Queue(q) => q.bot_name.clone(),
             };
             let initial: SharedString = conversations::initial(&name).into();
             let bro_id = match &row.item {
@@ -770,6 +771,7 @@ fn feed_entry_row(
                 } => id.as_str(),
                 chat::ChatItem::Status(c) => c.bot_id.as_str(),
                 chat::ChatItem::Approval(a) => a.bot_id.as_str(),
+                chat::ChatItem::Queue(q) => q.bot_id.as_str(),
                 _ => "",
             };
             let has_glyph = !bro_id.is_empty();
@@ -852,7 +854,8 @@ fn feed_entry_row(
                         task_id: c.task_id.clone().into(),
                         expandable,
                         status_runs: runs,
-                        status_shrink: shrink,
+                        status_shrink: shrink && !c.can_append(),
+                        can_append: c.can_append(),
                         ..ChatRow::default()
                     }
                 }
@@ -1167,6 +1170,8 @@ struct State {
     me: Option<Me>,
     /// The open chat's group id.
     chat_group: String,
+    /// Active `appendToTaskId` target in the open chat: `(task_id, bot_name)`.
+    append_target: Option<(String, String)>,
     /// The avatar page's bro and save state.
     editor: Option<avatars::Editor>,
     /// Create-bro page: the avatar `引入` will store, its error line, and
@@ -1706,6 +1711,94 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_append_to_task({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |task_id, bot_name| {
+            let ui = weak.unwrap();
+            let task_id = task_id.to_string();
+            let bot_name = bot_name.to_string();
+            ui.set_send_notice("".into());
+            ui.set_append_label(
+                robroz_ui::cards::queue::append_bar_label(&bot_name).into(),
+            );
+            let mut st = state.lock().unwrap();
+            st.append_target = Some((task_id, bot_name));
+        }
+    });
+
+    ui.on_append_clear({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move || {
+            let ui = weak.unwrap();
+            ui.set_append_label("".into());
+            let mut st = state.lock().unwrap();
+            st.append_target = None;
+        }
+    });
+
+    ui.on_queue_jump({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |task_id| {
+            let ui = weak.unwrap();
+            let target = task_id.to_string();
+            let mut st = state.lock().unwrap();
+            for item in &mut st.chat {
+                if let chat::ChatItem::Status(card) = item {
+                    if card.task_id == target {
+                        card.expanded = true;
+                    }
+                }
+            }
+            render_chat(&ui, &st);
+        }
+    });
+
+    ui.on_queue_remove({
+        let weak = ui.as_weak();
+        let state = state.clone();
+        move |queue_id| {
+            let queue_id = queue_id.to_string();
+            let (conn, group_id) = {
+                let st = state.lock().unwrap();
+                (st.conn.clone(), st.chat_group.clone())
+            };
+            let Some(conn) = conn else {
+                return;
+            };
+            let weak_bg = weak.clone();
+            let state_bg = state.clone();
+            std::thread::spawn(move || {
+                match conn.queue_remove(&queue_id) {
+                    Ok(_) | Err(api::QueueRemoveError::NotQueued) => {
+                        // Refresh chat silently on success or 409 queue_item_not_queued.
+                        if let Ok(events) = conn.events(&group_id) {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak_bg.upgrade() {
+                                    let mut st = state_bg.lock().unwrap();
+                                    if st.chat_group == group_id {
+                                        st.chat = chat::build(&events);
+                                        render_chat(&ui, &st);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    Err(api::QueueRemoveError::Other(err)) => {
+                        let msg = err.0;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_bg.upgrade() {
+                                ui.set_send_notice(msg.into());
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    });
+
     ui.on_send({
         let weak = ui.as_weak();
         let state = state.clone();
@@ -1715,9 +1808,74 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if body.is_empty() {
                 return;
             }
+            let (conn, group_id, append_task_id) = {
+                let st = state.lock().unwrap();
+                (
+                    st.conn.clone(),
+                    st.chat_group.clone(),
+                    st.append_target.as_ref().map(|(id, _)| id.clone()),
+                )
+            };
+            if let Some(conn) = conn {
+                if !group_id.is_empty() {
+                    ui.set_send_notice("".into());
+                    let weak_bg = weak.clone();
+                    let state_bg = state.clone();
+                    let body_send = body.clone();
+                    std::thread::spawn(move || {
+                        let res = conn.say(&group_id, &body_send, append_task_id.as_deref());
+                        let refreshed = if res.is_ok() {
+                            conn.events(&group_id).ok()
+                        } else {
+                            None
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = weak_bg.upgrade() else {
+                                return;
+                            };
+                            let mut st = state_bg.lock().unwrap();
+                            match res {
+                                Ok(_) => {
+                                    ui.set_composer_draft("".into());
+                                    ui.set_composer_focused(false);
+                                    ui.set_append_label("".into());
+                                    ui.set_send_notice("".into());
+                                    st.append_target = None;
+                                    if let Some(events) = refreshed {
+                                        if st.chat_group == group_id {
+                                            st.chat = chat::build(&events);
+                                        }
+                                    } else {
+                                        st.chat.push(chat::ChatItem::Text {
+                                            body: body_send,
+                                            side: chat::Side::Own,
+                                            at: Some(runs::now_unix()),
+                                        });
+                                    }
+                                    render_chat(&ui, &st);
+                                }
+                                Err(api::SayError::AppendTargetClosed) => {
+                                    // Preserve draft, clear append target, show exact notice.
+                                    st.append_target = None;
+                                    ui.set_append_label("".into());
+                                    ui.set_send_notice(
+                                        robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.into(),
+                                    );
+                                }
+                                Err(api::SayError::Other(err)) => {
+                                    ui.set_send_notice(err.0.into());
+                                }
+                            }
+                        });
+                    });
+                    return;
+                }
+            }
             ui.set_composer_draft("".into());
             ui.set_composer_focused(false);
+            ui.set_append_label("".into());
             let mut st = state.lock().unwrap();
+            st.append_target = None;
             st.chat.push(chat::ChatItem::Text {
                 body,
                 side: chat::Side::Own,
