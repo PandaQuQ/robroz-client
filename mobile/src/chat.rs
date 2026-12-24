@@ -132,20 +132,15 @@ pub fn last_preview(events: &[(Event, bool)]) -> (Option<String>, Option<String>
                     .filter(|v| !v.is_empty());
                 (clipped, Some(created_at.as_str()))
             }
-            Event::Choice {
-                question,
-                created_at,
-                ..
-            } => {
-                let clipped = conversations::clip(question, conversations::PREVIEW_CHARS);
-                (
-                    (!clipped.is_empty()).then_some(clipped),
-                    Some(created_at.as_str()),
-                )
+            Event::Choice { created_at, .. } => {
+                let clipped = ChoiceCard::from_event(event)
+                    .map(|c| conversations::clip(&c.prompt, conversations::PREVIEW_CHARS))
+                    .filter(|v| !v.is_empty());
+                (clipped, Some(created_at.as_str()))
             }
             Event::Queue { updated_at, .. } => {
                 let clipped = QueueRow::from_event(event)
-                    .map(|r| conversations::clip(&r.line(), conversations::PREVIEW_CHARS))
+                    .map(|r| conversations::clip(&r.text(), conversations::PREVIEW_CHARS))
                     .filter(|v| !v.is_empty());
                 (clipped, Some(updated_at.as_str()))
             }
