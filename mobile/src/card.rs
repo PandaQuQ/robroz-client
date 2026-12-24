@@ -443,6 +443,10 @@ mod tests {
             created_at: "2026-11-20T10:00:00.000Z".into(),
             author_user_id: None,
             author_name: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         };
         assert!(StatusCard::from_event(&msg).is_none());
         assert_eq!(latest_status(&[msg]), None);

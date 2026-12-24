@@ -339,7 +339,10 @@ fn line(bot_name: &str, rest: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Text {
+        id: String,
         body: String,
+        thread_reply_count: u32,
+        thread_last_reply_at: Option<String>,
     },
     Attachment {
         kind: MessageKind,
@@ -974,9 +977,26 @@ pub fn preview_of(event: &Event, me: Option<&str>, owner_id: Option<&str>) -> St
 
 fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> {
     match event {
-        Event::Message { id, kind, body, .. } => {
+        Event::Message {
+            id,
+            kind,
+            body,
+            thread_root_id,
+            thread_reply_count,
+            thread_last_reply_at,
+            ..
+        } => {
+            // Wave 2 P1-1: thread replies never flatten into the main timeline.
+            if thread_root_id.is_some() {
+                return None;
+            }
             let row = match kind {
-                MessageKind::Text => Row::Text { body: body.clone() },
+                MessageKind::Text => Row::Text {
+                    id: id.clone(),
+                    body: body.clone(),
+                    thread_reply_count: thread_reply_count.unwrap_or(0),
+                    thread_last_reply_at: thread_last_reply_at.clone(),
+                },
                 MessageKind::Image | MessageKind::File => Row::Attachment {
                     kind: *kind,
                     name: body.clone(),
@@ -1284,6 +1304,10 @@ mod tests {
             created_at: "2026-10-07T19:00:00.000Z".into(),
             author_name: None,
             author_user_id: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         }
     }
 
@@ -2174,7 +2198,7 @@ mod tests {
             .rows()
             .map(|r| match r {
                 Row::Status(c) => format!("s:{}", c.task_id),
-                Row::Text { body } => format!("t:{body}"),
+                Row::Text { body, .. } => format!("t:{body}"),
                 _ => "other".into(),
             })
             .collect();
@@ -2199,6 +2223,10 @@ mod tests {
             created_at: "2026-10-07T19:00:00.000Z".into(),
             author_name: None,
             author_user_id: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         });
         assert_eq!(
             feed.rows().next(),

@@ -576,6 +576,10 @@ fn msg_at(group: &str, id: &str, kind: MessageKind, body: &str, hms: &str) -> Gr
             created_at: format!("2026-10-07T{hms}.000Z"),
             author_name: None,
             author_user_id: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         },
         approval_extras: None,
     }

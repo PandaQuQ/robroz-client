@@ -489,6 +489,10 @@ mod tests {
             created_at: at.into(),
             author_user_id: None,
             author_name: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         }
     }
 

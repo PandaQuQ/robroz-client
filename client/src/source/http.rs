@@ -449,7 +449,7 @@ mod tests {
             );
             let rows: Vec<Row> = feed.rows().cloned().collect();
             assert_eq!(rows.len(), 3, "no duplicates: {rows:?}");
-            assert!(matches!(&rows[2], Row::Text { body } if body == "第二条"));
+            assert!(matches!(&rows[2], Row::Text { body, .. } if body == "第二条"));
             assert!(
                 matches!(&rows[0], Row::Attachment { kind: MessageKind::Image, name } if name == "hero.png")
             );

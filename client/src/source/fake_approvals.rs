@@ -86,6 +86,10 @@ fn say(group: &str, id: &str, body: &str) -> GroupEvent {
             created_at: ts("18:49"),
             author_user_id: Some(FAKE_ME_ID.into()),
             author_name: Some(FAKE_ME_NAME.into()),
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         },
         approval_extras: None,
     }
@@ -204,6 +208,10 @@ fn say_at(group: &str, id: &str, body: &str, created: String) -> GroupEvent {
             created_at: created,
             author_user_id: Some(FAKE_ME_ID.into()),
             author_name: Some(FAKE_ME_NAME.into()),
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         },
         approval_extras: None,
     }
