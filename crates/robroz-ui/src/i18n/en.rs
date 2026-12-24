@@ -714,6 +714,36 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::FindInChatNoResults => "No matching messages",
         // PR4 copy  [approved, UI姐 review]
         Key::MembersTitle => "Members",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupLeaderBadge => "Leader",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupLeaderSummaryNone => "No group leader set",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupLeaderSummaryPrefix => "Unmentioned messages route to ",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupLeaderSummarySuffix => " by default",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupSetLeader => "Set leader",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupClearLeader => "Clear leader",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupProtocolRefresh => "Refresh",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupProtocolRetry => "Retry",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupProtocolNoWatermark => "No watermark",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupProtocolSynced => "Synced",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::GroupProtocolLoadError => "Failed to load protocol status",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::ParticipantStateRunning => "Running",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::ParticipantStateBlocked => "Blocked",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::ParticipantStateIdle => "Idle",
+        // P1-3 copy  [approved, UI姐 review]
+        Key::ParticipantStateDormant => "Dormant",
         // PR4 copy  [approved, UI姐 review]
         Key::SettingsTitle => "Settings",
         // PR4 copy  [approved, UI姐 review]

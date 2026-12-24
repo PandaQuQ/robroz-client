@@ -136,6 +136,10 @@ pub enum Action {
     GroupCopyId,
     MembersOpen,
     MembersClose,
+    ProtocolStatusRefresh,
+    GroupLeaderSet {
+        bot_id: Option<String>,
+    },
     SelfMenuOpen,
     SelfMenuClose,
     OpenSettings,
@@ -6680,20 +6684,81 @@ pub fn find_in_chat_page<'a>(
     scrollable(col).height(Fill).width(Fill).into()
 }
 
+/// Inputs for [`members_page`] (P1-3 group protocol status & leader controls).
+pub struct MembersPageState<'a> {
+    pub members: Option<&'a robroz_contract::GroupMembers>,
+    pub protocol_status: Option<&'a crate::protocol_status::GroupProtocolStatusView>,
+    pub protocol_error: Option<&'a str>,
+    pub protocol_busy: bool,
+    pub leader_busy: bool,
+    pub leader_note: Option<&'a str>,
+    pub can_manage: bool,
+    pub is_dm: bool,
+}
+
+fn compact_action_btn<'a>(
+    t: Skin,
+    label: String,
+    enabled: bool,
+    on_press: Action,
+) -> Element<'a, Action> {
+    let mut b = button(
+        text(label)
+            .size(12.0)
+            .color(color(if enabled {
+                t.palette.text2
+            } else {
+                t.palette.text3
+            }))
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([4.0, 10.0]))
+    .style(move |_, st| button::Style {
+        background: Some(
+            match st {
+                button::Status::Hovered if enabled => color(t.palette.control_hover),
+                _ => color(t.palette.surface),
+            }
+            .into(),
+        ),
+        border: Border {
+            color: color(t.palette.border2),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        text_color: color(if enabled {
+            t.palette.text2
+        } else {
+            t.palette.text3
+        }),
+        ..button::Style::default()
+    });
+    if enabled {
+        b = b.on_press(on_press);
+    }
+    b.into()
+}
+
 pub fn members_page<'a, F>(
     t: &Skin,
-    members: Option<&'a robroz_contract::GroupMembers>,
+    state: MembersPageState<'a>,
     mut avatar_of: F,
     scale: f32,
 ) -> Element<'a, Action>
 where
     F: FnMut(&str) -> crate::avatar::BroAvatar,
 {
+    use crate::protocol_status::{
+        leader_summary, ordered_bros, participant_for, state_label_key, state_tone, watermark_text,
+        ParticipantTone,
+    };
+
     let _ = scale;
+    let t_copy = *t;
     let mut col = column![].spacing(0).width(Fill);
-    let Some(members) = members else {
+    let Some(members) = state.members else {
         return settings_frame(
-            *t,
+            t_copy,
             Key::MembersTitle.into(),
             Some(Action::MembersClose),
             col.into(),
@@ -6701,19 +6766,245 @@ where
             None,
         );
     };
-    for b in &members.bros {
-        let face = crate::avatar_view::bro_avatar(t, avatar_of(&b.bot_id), 40.0);
-        let mut body =
-            column![text(b.name.clone()).size(16.0).color(color(t.palette.text))].spacing(2);
-        if let Some(d) = b.owner_name.as_deref() {
-            body = body.push(text(d.to_string()).size(12.0).color(color(t.palette.text3)));
+
+    // P1-3: Top routing summary + manual refresh (group rooms only; hidden for DM).
+    if !state.is_dm {
+        let summary = leader_summary(
+            members,
+            state.protocol_status,
+            crate::i18n::t(Key::GroupLeaderSummaryPrefix),
+            crate::i18n::t(Key::GroupLeaderSummarySuffix),
+            crate::i18n::t(Key::GroupLeaderSummaryNone),
+        );
+        let refresh_btn = compact_action_btn(
+            t_copy,
+            crate::i18n::t(Key::GroupProtocolRefresh).to_string(),
+            !state.protocol_busy,
+            Action::ProtocolStatusRefresh,
+        );
+        let summary_row = row![
+            text(summary)
+                .size(13.0)
+                .color(color(t.palette.text2))
+                .width(Fill),
+            refresh_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut header_col = column![summary_row].spacing(6).width(Fill);
+
+        // Fault tolerance: protocol-status error never blocks members list; calm inline notice + retry.
+        if let Some(err) = state.protocol_error {
+            let notice = format!("{}: {err}", crate::i18n::t(Key::GroupProtocolLoadError));
+            let retry_btn = compact_action_btn(
+                t_copy,
+                crate::i18n::t(Key::GroupProtocolRetry).to_string(),
+                !state.protocol_busy,
+                Action::ProtocolStatusRefresh,
+            );
+            header_col = header_col.push(
+                row![
+                    text(notice)
+                        .size(12.0)
+                        .color(color(t.status.waiting))
+                        .width(Fill),
+                    retry_btn,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
+
+        // Inline leader update error notice (403 / 400).
+        if let Some(note) = state.leader_note {
+            header_col = header_col.push(
+                text(note.to_string())
+                    .size(12.0)
+                    .color(color(crate::theme::DANGER)),
+            );
+        }
+
         col = col.push(
-            container(row![face, body].spacing(12).align_y(Alignment::Center))
+            container(header_col)
+                .width(Fill)
+                .padding(Padding::from([10.0, 12.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t_copy.palette.surface).into()),
+                    border: Border {
+                        color: color(t_copy.palette.border),
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        );
+        col = col.push(Space::new().height(Length::Fixed(8.0)));
+    }
+
+    let leader_id = if state.is_dm {
+        None
+    } else {
+        state
+            .protocol_status
+            .and_then(|s| s.leader_bot_id.as_deref())
+    };
+    let bros = if state.is_dm {
+        members.bros.iter().collect::<Vec<_>>()
+    } else {
+        ordered_bros(members, state.protocol_status)
+    };
+
+    for b in bros {
+        let face = crate::avatar_view::bro_avatar(t, avatar_of(&b.bot_id), 40.0);
+        let is_leader = leader_id == Some(b.bot_id.as_str());
+
+        // Main row: bro.name + solid Leader pill (if leader) + status dot & short label (group only).
+        let mut main_row = row![text(b.name.clone()).size(15.0).color(color(t.palette.text))]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+        if is_leader {
+            main_row = main_row.push(
+                container(
+                    text(Key::GroupLeaderBadge)
+                        .size(11.0)
+                        .color(color(t.palette.on_accent))
+                        .wrapping(Wrapping::None),
+                )
+                .padding(Padding::from([2.0, 7.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t_copy.palette.accent_strong).into()),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        let participant = if state.is_dm {
+            None
+        } else {
+            participant_for(state.protocol_status, &b.bot_id)
+        };
+
+        if let Some(p) = participant {
+            let (dot_rgb, text_rgb) = match state_tone(&p.state) {
+                ParticipantTone::Running => (t.status.done, t.status.done),
+                ParticipantTone::Blocked => (t.status.waiting, t.status.waiting),
+                ParticipantTone::Idle => (t.palette.text3, t.palette.text3),
+                ParticipantTone::Dormant => (t.palette.border2, t.palette.text3),
+            };
+            let dot = container(
+                Space::new()
+                    .width(Length::Fixed(7.0))
+                    .height(Length::Fixed(7.0)),
+            )
+            .style(move |_| container::Style {
+                background: Some(color(dot_rgb).into()),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+            let state_txt = text(state_label_key(&p.state))
+                .size(11.5)
+                .color(color(text_rgb))
+                .wrapping(Wrapping::None);
+            main_row = main_row.push(row![dot, state_txt].spacing(4).align_y(Alignment::Center));
+        }
+
+        // Sub row: left ownerName (if present), right monospace watermark + unread pill / synced.
+        let mut sub_row = row![].spacing(8).align_y(Alignment::Center).width(Fill);
+        if let Some(owner) = b.owner_name.as_deref() {
+            sub_row = sub_row.push(
+                text(owner.to_string())
+                    .size(12.0)
+                    .color(color(t.palette.text3))
+                    .width(Fill),
+            );
+        } else {
+            sub_row = sub_row.push(Space::new().width(Fill));
+        }
+
+        if let Some(p) = participant {
+            let wm = watermark_text(
+                p.head_seq,
+                p.read_seq,
+                crate::i18n::t(Key::GroupProtocolNoWatermark),
+            );
+            sub_row = sub_row.push(
+                text(wm)
+                    .size(12.0)
+                    .font(Font::MONOSPACE)
+                    .color(color(t.palette.text2))
+                    .wrapping(Wrapping::None),
+            );
+            if p.head_seq > 0 {
+                if p.unread_count > 0 {
+                    sub_row = sub_row.push(
+                        container(
+                            text(format!("+{}", p.unread_count))
+                                .size(11.0)
+                                .font(Font::MONOSPACE)
+                                .color(color(t.palette.on_accent))
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding(Padding::from([1.0, 6.0]))
+                        .style(move |_| container::Style {
+                            background: Some(color(t_copy.palette.accent).into()),
+                            border: Border {
+                                radius: 999.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        }),
+                    );
+                } else {
+                    sub_row = sub_row.push(
+                        text(Key::GroupProtocolSynced)
+                            .size(11.5)
+                            .color(color(t.palette.text3))
+                            .wrapping(Wrapping::None),
+                    );
+                }
+            }
+        }
+
+        let body = column![main_row, sub_row].spacing(3).width(Fill);
+
+        let mut row_el = row![face, body].spacing(12).align_y(Alignment::Center);
+
+        // Leader toggle button (creator/manager only, group rooms only).
+        if !state.is_dm && state.can_manage {
+            let (btn_label, next_leader) = if is_leader {
+                (crate::i18n::t(Key::GroupClearLeader).to_string(), None)
+            } else {
+                (
+                    crate::i18n::t(Key::GroupSetLeader).to_string(),
+                    Some(b.bot_id.clone()),
+                )
+            };
+            row_el = row_el.push(compact_action_btn(
+                t_copy,
+                btn_label,
+                !state.leader_busy,
+                Action::GroupLeaderSet {
+                    bot_id: next_leader,
+                },
+            ));
+        }
+
+        col = col.push(
+            container(row_el)
                 .width(Fill)
                 .padding(Padding::from([10.0, 0.0])),
         );
     }
+
     for u in &members.users {
         let name = u.name.clone().unwrap_or_else(|| u.user_id.clone());
         let face = avatar_at(t, &name, 40.0);
@@ -6728,7 +7019,7 @@ where
         );
     }
     settings_frame(
-        *t,
+        t_copy,
         Key::MembersTitle.into(),
         Some(Action::MembersClose),
         col.into(),

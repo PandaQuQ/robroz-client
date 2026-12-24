@@ -21,6 +21,7 @@ pub mod i18n;
 #[cfg(feature = "gui")]
 pub mod icons;
 pub mod process;
+pub mod protocol_status;
 pub mod runs;
 pub mod settings;
 pub mod theme;
