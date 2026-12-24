@@ -714,35 +714,35 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::FindInChatNoResults => "No matching messages",
         // PR4 copy  [approved, UI姐 review]
         Key::MembersTitle => "Members",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupLeaderBadge => "Leader",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupLeaderSummaryNone => "No group leader set",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupLeaderSummaryPrefix => "Unmentioned messages route to ",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupLeaderSummarySuffix => " by default",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupSetLeader => "Set leader",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupClearLeader => "Clear leader",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupProtocolRefresh => "Refresh",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupProtocolRetry => "Retry",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupProtocolNoWatermark => "No watermark",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupProtocolSynced => "Synced",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::GroupProtocolLoadError => "Failed to load protocol status",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::ParticipantStateRunning => "Running",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::ParticipantStateBlocked => "Blocked",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::ParticipantStateIdle => "Idle",
-        // Needs UI review.
+        // P1-3 copy  [approved, UI姐 review]
         Key::ParticipantStateDormant => "Dormant",
         // PR4 copy  [approved, UI姐 review]
         Key::SettingsTitle => "Settings",
