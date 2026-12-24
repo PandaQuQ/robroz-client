@@ -256,6 +256,7 @@ fn apply_metrics(ui: &MainWindow) {
     hm.set_row(h::ROW);
     hm.set_row_face_w(h::ROW_FACE_W);
     hm.set_row_avatar(h::ROW_AVATAR);
+    hm.set_group_stack(h::GROUP_STACK);
     hm.set_row_name(h::ROW_NAME);
     hm.set_row_time(h::ROW_TIME);
     hm.set_row_preview(h::ROW_PREVIEW);
@@ -921,19 +922,31 @@ fn apply_sessions(ui: &MainWindow, st: &State) {
     let q = st.home_query.trim().to_lowercase();
     let rows = api::session_rows(&st.groups, &st.unread);
     let scale = window_scale(ui);
+    let now = runs::now_unix();
     let model: Vec<SessionRow> = rows
         .into_iter()
         .filter(|(g, _)| q.is_empty() || g.name.to_lowercase().contains(&q))
         .map(|(g, n)| {
-            let (glyph, has_glyph) = row_glyph(st, &g, scale);
+            let (glyph, has_glyph, glyph_group) = row_glyph(st, &g, scale);
+            let (preview, prev_at) = st.previews.get(&g.id).cloned().unwrap_or((None, None));
+            let unread_at = st
+                .unread
+                .iter()
+                .find(|u| u.group_id == g.id)
+                .and_then(|u| u.last_activity_at.clone());
+            let time = prev_at
+                .or(unread_at)
+                .map(|iso| conversations::list_time_local(&iso, now))
+                .unwrap_or_default();
             SessionRow {
                 id: g.id.clone().into(),
                 name: g.name.clone().into(),
                 unread: n.min(99) as i32,
-                preview: SharedString::default(),
-                time: SharedString::default(),
+                preview: preview.unwrap_or_default().into(),
+                time: time.into(),
                 glyph,
                 has_glyph,
+                glyph_group,
                 initial: conversations::initial(&g.name).into(),
             }
         })
@@ -952,7 +965,7 @@ fn apply_sessions(ui: &MainWindow, st: &State) {
     ui.set_home_query(st.home_query.clone().into());
 }
 
-fn row_glyph(st: &State, g: &Group, scale: f32) -> (slint::Image, bool) {
+fn row_glyph(st: &State, g: &Group, scale: f32) -> (slint::Image, bool, bool) {
     if let Some(b) = avatars::dm_bro(&st.bros, &g.id) {
         return (
             avatars::glyph(
@@ -962,6 +975,7 @@ fn row_glyph(st: &State, g: &Group, scale: f32) -> (slint::Image, bool) {
                 scale,
             ),
             true,
+            false,
         );
     }
     if let Some((faces, _)) = st.group_faces.get(&g.id) {
@@ -969,10 +983,11 @@ fn row_glyph(st: &State, g: &Group, scale: f32) -> (slint::Image, bool) {
             return (
                 avatars::group_stack(faces, st.theme, tokens_for(st.theme).window, scale),
                 true,
+                true,
             );
         }
     }
-    (slint::Image::default(), false)
+    (slint::Image::default(), false, false)
 }
 
 fn apply_chat_chrome(ui: &MainWindow, st: &State) {
@@ -1106,14 +1121,24 @@ fn load_group_extras(
     conn: &api::Conn,
     groups: &[Group],
 ) {
-    for g in groups.iter().filter(|g| !g.dm) {
+    for g in groups {
         let conn = conn.clone();
         let id = g.id.clone();
+        let is_group = !g.dm;
         let weak = ui.as_weak();
         let state = state.clone();
         std::thread::spawn(move || {
-            let members = conn.group_members(&id).ok();
-            let schedules = conn.schedules(&id).ok();
+            let members = if is_group {
+                conn.group_members(&id).ok()
+            } else {
+                None
+            };
+            let schedules = if is_group {
+                conn.schedules(&id).ok()
+            } else {
+                None
+            };
+            let preview = conn.events(&id).ok().map(|ev| chat::last_preview(&ev));
             let _ = slint::invoke_from_event_loop(move || {
                 let ui = weak.unwrap();
                 let mut st = state.lock().unwrap();
@@ -1135,6 +1160,9 @@ fn load_group_extras(
                 if let Some(s) = schedules {
                     let on = s.iter().filter(|e| !e.paused).count() as u64;
                     st.routines_on.insert(id.clone(), on);
+                }
+                if let Some(p) = preview {
+                    st.previews.insert(id.clone(), p);
                 }
                 apply_sessions(&ui, &st);
                 apply_chat_chrome(&ui, &st);
@@ -1195,6 +1223,7 @@ struct State {
     unread: Vec<Unread>,
     home_query: String,
     group_faces: HashMap<String, (Vec<BroAvatar>, usize)>,
+    previews: HashMap<String, (Option<String>, Option<String>)>,
     routines_on: HashMap<String, u64>,
     member_count: HashMap<String, u64>,
     members: Option<GroupMembers>,
@@ -1278,7 +1307,10 @@ fn prepare_shot(ui: &MainWindow, state: &Arc<Mutex<State>>, shot: &str) {
             ui.set_mcp_available(true);
             if let Some(conn) = st.conn.clone() {
                 match conn.mcp_servers() {
-                    Ok(list) => st.mcp_book.load(list),
+                    Ok(list) => {
+                        st.mcp_book.load(list);
+                        st.mcp_book.note = None;
+                    }
                     Err(e) => {
                         st.mcp_book.loaded = true;
                         st.mcp_book.note = Some(e.0);
@@ -1581,8 +1613,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let mut st = state.lock().unwrap();
                 st.chat.clear();
                 st.chat_group = id.to_string();
+                st.chat_name = name.to_string();
+                st.chat_in_group = avatars::dm_bro(&st.bros, &st.chat_group).is_none();
                 st.group_editing = false;
                 st.group_note = None;
+                set_composer_hint(&ui, &st.chat_name, !st.chat_in_group);
+                ui.set_composer_draft("".into());
+                ui.set_composer_focused(false);
                 render_title(&ui, &st);
                 apply_chat_chrome(&ui, &st);
             }
@@ -1609,6 +1646,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             if st.chat_group != id {
                                 return;
                             }
+                            st.previews.insert(id.clone(), chat::last_preview(&events));
                             st.chat = items;
                             st.poll_fail_since = None;
                             st.chat_name = name.clone();
@@ -1616,6 +1654,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             set_composer_hint(&ui, &name, !st.chat_in_group);
                             ui.set_composer_draft("".into());
                             ui.set_composer_focused(false);
+                            apply_sessions(&ui, &st);
                             render_chat(&ui, &st);
                         }
                         Err(e) => {

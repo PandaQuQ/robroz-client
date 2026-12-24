@@ -12,7 +12,7 @@
 use robroz_contract::Event;
 use robroz_ui::cards::queue::QueueRow;
 use robroz_ui::cards::status as status_ui;
-use robroz_ui::cards::ApprovalCard;
+use robroz_ui::cards::{ApprovalCard, ChoiceCard};
 use robroz_ui::conversations;
 use robroz_ui::runs::{self, Block, Meta, RunSender, GROUP_SECS};
 
@@ -92,6 +92,73 @@ pub struct FeedRow {
 pub enum FeedEntry {
     Date { label: String, pad_top: f32 },
     Row(FeedRow),
+}
+
+/// Last-message preview text and ISO timestamp for the home session list.
+pub fn last_preview(events: &[(Event, bool)]) -> (Option<String>, Option<String>) {
+    let mut text: Option<String> = None;
+    let mut at: Option<String> = None;
+    for (event, _) in events.iter().rev() {
+        let (cand, ts): (Option<String>, Option<&str>) = match event {
+            Event::Message {
+                body, created_at, ..
+            } => {
+                let clipped = conversations::clip(body, conversations::PREVIEW_CHARS);
+                (
+                    (!clipped.is_empty()).then_some(clipped),
+                    Some(created_at.as_str()),
+                )
+            }
+            Event::Delivery {
+                summary,
+                created_at,
+                ..
+            } => {
+                let clipped = conversations::clip(summary, conversations::PREVIEW_CHARS);
+                (
+                    (!clipped.is_empty()).then_some(clipped),
+                    Some(created_at.as_str()),
+                )
+            }
+            Event::Status { updated_at, .. } => {
+                let clipped = StatusCard::from_event(event)
+                    .map(|c| conversations::clip(&c.status_line, conversations::PREVIEW_CHARS))
+                    .filter(|v| !v.is_empty());
+                (clipped, Some(updated_at.as_str()))
+            }
+            Event::Approval { created_at, .. } => {
+                let clipped = ApprovalCard::from_event(event)
+                    .map(|c| conversations::clip(&c.summary, conversations::PREVIEW_CHARS))
+                    .filter(|v| !v.is_empty());
+                (clipped, Some(created_at.as_str()))
+            }
+            Event::Choice { created_at, .. } => {
+                let clipped = ChoiceCard::from_event(event)
+                    .map(|c| conversations::clip(&c.prompt, conversations::PREVIEW_CHARS))
+                    .filter(|v| !v.is_empty());
+                (clipped, Some(created_at.as_str()))
+            }
+            Event::Queue { updated_at, .. } => {
+                let clipped = QueueRow::from_event(event)
+                    .map(|r| conversations::clip(&r.text(), conversations::PREVIEW_CHARS))
+                    .filter(|v| !v.is_empty());
+                (clipped, Some(updated_at.as_str()))
+            }
+            _ => (None, None),
+        };
+        if at.is_none() {
+            if let Some(ts) = ts.filter(|t| !t.is_empty()) {
+                at = Some(ts.to_string());
+            }
+        }
+        if text.is_none() && cand.is_some() {
+            text = cand;
+        }
+        if text.is_some() && at.is_some() {
+            break;
+        }
+    }
+    (text, at)
 }
 
 /// `events` is oldest first, each with whether a message is the user's own

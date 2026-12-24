@@ -548,6 +548,12 @@ impl Book {
         servers.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         self.servers = servers;
         self.loaded = true;
+        self.note = None;
+        if let Some(open_id) = &self.open {
+            if !self.servers.iter().any(|s| s.id == *open_id) {
+                self.open = None;
+            }
+        }
         if let Some(form) = &self.form {
             if let Some(id) = &form.id {
                 if !self.servers.iter().any(|s| s.id == *id) {
@@ -1409,5 +1415,15 @@ mod tests {
         // The approval sentence fits in two lines at a 390px panel.
         let line = "Approve the command to load its tools";
         assert_eq!(clamp_subtitle(line, narrow), line);
+    }
+    #[test]
+    fn load_clears_stale_open_and_note() {
+        let mut book = Book::default();
+        book.note = Some("temporary error".into());
+        book.open = Some("gone".into());
+        book.load(vec![server("s1", "Docs", true, Some(4))]);
+        assert!(book.loaded);
+        assert_eq!(book.note, None);
+        assert_eq!(book.open, None);
     }
 }

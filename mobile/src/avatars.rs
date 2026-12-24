@@ -13,7 +13,7 @@ use crate::chat::{ChatItem, Side};
 /// (the window's device-pixel ratio) so the bitmap matches the screen
 /// pixels 1:1 and is not scaled again by the Image element.
 pub fn glyph(a: BroAvatar, mode: Mode, size: f32, scale: f32) -> slint::Image {
-    let scale = scale.max(1.0);
+    let scale = scale.max(2.0);
     let px = (size * scale).round().max(1.0) as u32;
     let rgba = avatar::rasterize(a, mode == Mode::Dark, None, px);
     let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, px, px);
@@ -40,7 +40,7 @@ pub fn stack_at(
     if list.is_empty() {
         return (slint::Image::default(), 0.0);
     }
-    let scale = scale.max(1.0);
+    let scale = scale.max(2.0);
     let px = (size * scale).round() as u32;
     let step = ((size - overlap) * scale).round() as u32;
     let ring_w = tok::TITLE_RING * scale * (size / tok::TITLE_SIZE);

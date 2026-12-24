@@ -2838,7 +2838,13 @@ impl App {
                     }
                     Err(err) => self.mcp.note = Some(err.reason()),
                 }
-                return self.ensure_group_mcp_fetches();
+                let mut tasks = vec![self.ensure_group_mcp_fetches()];
+                if let Some(id) = self.mcp.open.clone() {
+                    if !self.mcp.tools.contains_key(&id) {
+                        tasks.push(self.fetch_mcp_tools(id));
+                    }
+                }
+                return Task::batch(tasks);
             }
             Message::McpSaved { result } => match result {
                 Ok(server) => {
