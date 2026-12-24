@@ -889,6 +889,16 @@ fn feed_entry_row(
                         ..ChatRow::default()
                     }
                 }
+                chat::ChatItem::Queue(q) => ChatRow {
+                    kind: 5,
+                    text: q.text().into(),
+                    queue_id: q.id.clone().into(),
+                    queue_can_remove: q.can_remove(),
+                    queue_task_id: q.jump_task_id().unwrap_or_default().into(),
+                    pad_top: row.pad_top,
+                    time: row.time.into(),
+                    ..ChatRow::default()
+                },
             }
         }
     }
@@ -1719,9 +1729,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let task_id = task_id.to_string();
             let bot_name = bot_name.to_string();
             ui.set_send_notice("".into());
-            ui.set_append_label(
-                robroz_ui::cards::queue::append_bar_label(&bot_name).into(),
-            );
+            ui.set_append_label(robroz_ui::cards::queue::append_bar_label(&bot_name).into());
             let mut st = state.lock().unwrap();
             st.append_target = Some((task_id, bot_name));
         }

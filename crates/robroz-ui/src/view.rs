@@ -1756,7 +1756,6 @@ pub fn reminder_row<'a>(t: &Skin, r: &'a Reminder, me: Option<&str>) -> Element<
         .into()
 }
 
-
 /// v0.3 (#227) single-line neutral capsule for a queued/dequeued/removed message.
 pub fn queue_row<'a>(t: &Skin, q: &'a QueueRow, removing: bool) -> Element<'a, Action> {
     let t = *t;
@@ -1768,11 +1767,11 @@ pub fn queue_row<'a>(t: &Skin, q: &'a QueueRow, removing: bool) -> Element<'a, A
         .spacing(t.metrics.dot_gap)
         .align_y(Alignment::Center);
     if q.can_remove() {
-        let mut undo = button(
-            text("撤销")
-                .size(t.type_.foot)
-                .color(color(if removing { t.palette.text3 } else { t.palette.text2 })),
-        )
+        let mut undo = button(text("撤销").size(t.type_.foot).color(color(if removing {
+            t.palette.text3
+        } else {
+            t.palette.text2
+        })))
         .padding(Padding::from([2.0, 8.0]))
         .style(move |_, status| {
             let hovered =
@@ -5437,18 +5436,22 @@ pub fn composer<'a>(
     }
     if let Some(bot_name) = append_bot_name {
         let skin = *t;
-        let clear = button(text("×").size(skin.type_.foot).color(color(skin.palette.text2)))
-            .padding(Padding::from([1.0, 6.0]))
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: hovered.then(|| color(skin.palette.control_hover).into()),
-                    text_color: color(skin.palette.text2),
-                    border: Border::default().rounded(skin.radii.button),
-                    ..button::Style::default()
-                }
-            })
-            .on_press(Action::AppendClear);
+        let clear = button(
+            text("×")
+                .size(skin.type_.foot)
+                .color(color(skin.palette.text2)),
+        )
+        .padding(Padding::from([1.0, 6.0]))
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hovered.then(|| color(skin.palette.control_hover).into()),
+                text_color: color(skin.palette.text2),
+                border: Border::default().rounded(skin.radii.button),
+                ..button::Style::default()
+            }
+        })
+        .on_press(Action::AppendClear);
         let bar = container(
             row![
                 text(append_bar_label(bot_name))

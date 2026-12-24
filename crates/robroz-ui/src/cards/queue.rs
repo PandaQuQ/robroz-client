@@ -172,6 +172,9 @@ mod tests {
     #[test]
     fn append_bar_copy_matches_spec() {
         assert_eq!(append_bar_label("文档哥"), "追加到 文档哥 当前任务");
-        assert_eq!(APPEND_CLOSED_NOTICE, "该任务已结束，改为新消息发送或重新选择");
+        assert_eq!(
+            APPEND_CLOSED_NOTICE,
+            "该任务已结束，改为新消息发送或重新选择"
+        );
     }
 }

@@ -24,8 +24,8 @@ use robroz_contract::{
     McpTestResult, McpTool, McpTools, Memories, Memory, MemoryKind, MemorySource, MemoryStatus,
     Message, MessageKind, PatchBro, RenameBro, RenameGroup, ReviewRuleCreated, ReviewRules, Said,
     Say, ScheduleEntry, Schedules, Skill, Skills, Task, TaskState, Unread, Unreads, UpdateMemory,
-    UpdateSchedule, UpdateSkill, MCP_COMMAND_NOT_APPROVED,
-    SETTINGS_APPROVAL_BOT_ID, SETTINGS_APPROVAL_BOT_NAME,
+    UpdateSchedule, UpdateSkill, MCP_COMMAND_NOT_APPROVED, SETTINGS_APPROVAL_BOT_ID,
+    SETTINGS_APPROVAL_BOT_NAME,
 };
 use robroz_contract::{
     ApprovalForbidden, ApprovalForbiddenReason, Me, APPROVAL_FORBIDDEN, FORBIDDEN_NOT_BRO_OWNER,
@@ -468,7 +468,9 @@ impl ApiError {
             ApiError::InvalidAvatar => Note::Copy(Text::AvatarSaveFailed.into()),
             ApiError::MemoryRefused(_) => Note::Copy(self.reason()),
             ApiError::ApprovalSettled => Note::Settled,
-            ApiError::AppendTargetClosed => Note::Copy(robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.into()),
+            ApiError::AppendTargetClosed => {
+                Note::Copy(robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.into())
+            }
             ApiError::QueueItemNotQueued => Note::Settled,
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
@@ -3352,7 +3354,8 @@ mod tests {
 
     #[test]
     fn say_append_omits_field_when_none_and_serializes_when_some() {
-        let plain: serde_json::Value = serde_json::from_str(&bodies::say_append("hi", None)).unwrap();
+        let plain: serde_json::Value =
+            serde_json::from_str(&bodies::say_append("hi", None)).unwrap();
         assert_eq!(plain, serde_json::json!({ "body": "hi" }));
 
         let appended: serde_json::Value =
@@ -3373,6 +3376,9 @@ mod tests {
             coded_error(r#"{"code":"queue_item_not_queued"}"#),
             Some(ApiError::QueueItemNotQueued)
         ));
-        assert_eq!(paths::queue_remove("queue:m1"), "/api/queue/queue:m1/remove");
+        assert_eq!(
+            paths::queue_remove("queue:m1"),
+            "/api/queue/queue:m1/remove"
+        );
     }
 }

@@ -265,7 +265,8 @@ impl Previews {
         me: Option<&str>,
         owner_id: Option<&str>,
     ) -> Option<String> {
-        if matches!(event, Event::Queue { .. }) || crate::event_decode::is_ignored_v04_event(event) {
+        if matches!(event, Event::Queue { .. }) || crate::event_decode::is_ignored_v04_event(event)
+        {
             return None;
         }
         let at = change_time(event);

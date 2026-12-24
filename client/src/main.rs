@@ -4655,14 +4655,14 @@ impl App {
                 )
                 .map(Message::Ui),
             )
-                .width(Fill)
-                .center_x(Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: side,
-                    bottom: 0.0,
-                    left: side,
-                }),
+            .width(Fill)
+            .center_x(Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: side,
+                bottom: 0.0,
+                left: side,
+            }),
         );
         column![chrome, south].height(Fill).width(Fill).into()
     }
@@ -4793,7 +4793,17 @@ fn group_view<'a>(
     if group.sender.is_reminder() {
         return column(group.items.into_iter().map(|item| match item {
             FeedItem::Row(r) => item_view(
-                t, r, ui, empty, caps, bubble_max, card_w, true, in_group, me, removing_queue_ids,
+                t,
+                r,
+                ui,
+                empty,
+                caps,
+                bubble_max,
+                card_w,
+                true,
+                in_group,
+                me,
+                removing_queue_ids,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -4818,7 +4828,17 @@ fn group_view<'a>(
         let last = i + 1 == n;
         let body = match item {
             FeedItem::Row(r) => item_view(
-                t, r, ui, empty, caps, bubble_max, card_w, first, in_group, me, removing_queue_ids,
+                t,
+                r,
+                ui,
+                empty,
+                caps,
+                bubble_max,
+                card_w,
+                first,
+                in_group,
+                me,
+                removing_queue_ids,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
