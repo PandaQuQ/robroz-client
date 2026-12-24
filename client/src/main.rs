@@ -318,7 +318,7 @@ enum Message {
     SearchTested(Result<(bool, Option<String>), ApiError>),
 
     OpenReviewRules,
-    ReviewRulesLoaded(Result<Vec<ReviewRule>, ApiError>),
+    ReviewRulesLoaded(Result<(Vec<ReviewRule>, Vec<Event>), ApiError>),
     ReviewRuleProposed(Result<Event, ApiError>),
     /// 模型 page (sidebar, or 「去设置」 on a delivery).
     OpenModel,
@@ -1344,28 +1344,27 @@ impl App {
         let Some(card) = ApprovalCard::from_event_with(event, extras) else {
             return;
         };
-        let Some(pending) = self.review_rules.pending.as_ref() else {
-            return;
-        };
-        if pending.id != card.id {
+        if !self.review_rules.has_pending(&card.id) {
             return;
         }
         match card.state {
-            ApprovalState::Expired { at } => self.review_rules.expire_pending(at),
+            ApprovalState::Expired { at } => self.review_rules.expire_pending_id(&card.id, at),
             ApprovalState::Approved { .. } | ApprovalState::Denied { .. } => {
-                self.review_rules.finish_pending();
+                self.review_rules.finish_pending_id(&card.id);
             }
             ApprovalState::Pending | ApprovalState::NeedsOwner => {
-                if let Some(pending) = self.review_rules.pending.as_mut() {
-                    pending.state = card.state;
-                }
+                self.review_rules.set_pending_state(&card.id, card.state);
             }
         }
     }
 
     fn refresh_review_rules(&self) -> Task<Message> {
         Task::perform(
-            call(&self.api, |api| api.review_rules()),
+            call(&self.api, |api| {
+                let rules = api.review_rules()?;
+                let pending = api.pending_review_rules()?;
+                Ok((rules, pending))
+            }),
             Message::ReviewRulesLoaded,
         )
     }
@@ -2155,12 +2154,7 @@ impl App {
                 if !self.ui.entry(card.clone()).or_default().begin_action() {
                     return Task::none();
                 }
-                if self
-                    .review_rules
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.id == card)
-                {
+                if self.review_rules.has_pending(&card) {
                     self.review_rules.busy = true;
                 }
                 let id = card.clone();
@@ -2718,7 +2712,7 @@ impl App {
                 return self.refresh_review_rules();
             }
             Message::ReviewRulesLoaded(result) => match result {
-                Ok(rules) => self.review_rules.load(rules),
+                Ok((rules, pending)) => self.review_rules.load_with_pending(rules, pending),
                 Err(err) => self.review_rules.load_failed(&err.reason()),
             },
             Message::ReviewRuleProposed(result) => match result {
@@ -3410,24 +3404,15 @@ impl App {
                 match result {
                     Ok(reply) => {
                         ui.action_done(None);
-                        let in_page = self
-                            .review_rules
-                            .pending
-                            .as_ref()
-                            .is_some_and(|p| p.id == card);
+                        let in_page = self.review_rules.has_pending(&card);
                         if in_page {
                             match &reply {
                                 Some((event, extras)) => {
                                     self.sync_review_pending(event, extras.as_ref());
                                 }
-                                None => self.review_rules.finish_pending(),
+                                None => self.review_rules.finish_pending_id(&card),
                             }
-                            if self
-                                .review_rules
-                                .pending
-                                .as_ref()
-                                .is_some_and(|p| matches!(p.state, ApprovalState::Expired { .. }))
-                            {
+                            if self.review_rules.has_expired(&card) {
                                 return Task::none();
                             }
                             return self.refresh_review_rules();
@@ -3472,13 +3457,8 @@ impl App {
                         }
                     }
                     Err(err @ (ApiError::Conflict(_) | ApiError::ApprovalSettled)) => {
-                        if self
-                            .review_rules
-                            .pending
-                            .as_ref()
-                            .is_some_and(|p| p.id == card)
-                        {
-                            self.review_rules.answered_elsewhere();
+                        if self.review_rules.has_pending(&card) {
+                            self.review_rules.answered_elsewhere_id(&card);
                             return self.refresh_review_rules();
                         }
                         // Answered already (elsewhere), or expired: fetch the
@@ -3508,12 +3488,7 @@ impl App {
                         return self.poll();
                     }
                     Err(err) => {
-                        if self
-                            .review_rules
-                            .pending
-                            .as_ref()
-                            .is_some_and(|p| p.id == card)
-                        {
+                        if self.review_rules.has_pending(&card) {
                             self.review_rules.busy = false;
                             self.review_rules.note = Some(err.reason());
                         }

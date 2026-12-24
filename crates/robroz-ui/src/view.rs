@@ -6136,9 +6136,20 @@ pub fn review_rules_panel<'a>(
             body_col = body_col.push(inline_note(t, note));
         }
     }
-    let add_pending = page.pending.as_ref().filter(|p| p.is_add());
-    if let Some(pending) = add_pending {
-        body_col = body_col.push(rule_confirm_on_page(t, pending, !page.busy, can_decide));
+    let rules_slice = page.rules.as_deref().unwrap_or(&[]);
+    let matched_delete_ids: Vec<&str> = rules_slice
+        .iter()
+        .filter_map(|r| {
+            page.pending
+                .iter()
+                .find(|p| p.matches_delete_of(r))
+                .map(|p| p.id.as_str())
+        })
+        .collect();
+    for pending in &page.pending {
+        if pending.is_add() || !matched_delete_ids.contains(&pending.id.as_str()) {
+            body_col = body_col.push(rule_confirm_on_page(t, pending, !page.busy, can_decide));
+        }
     }
     match &page.rules {
         None => {
@@ -6148,7 +6159,7 @@ pub fn review_rules_panel<'a>(
                     .color(color(t.palette.text2)),
             );
         }
-        Some(rules) if rules.is_empty() && add_pending.is_none() => {
+        Some(rules) if rules.is_empty() && page.pending.is_empty() => {
             body_col = body_col.push(
                 text(review_rules::EMPTY)
                     .size(t.type_.body)
@@ -6157,7 +6168,7 @@ pub fn review_rules_panel<'a>(
         }
         Some(rules) => {
             for r in rules {
-                if let Some(pending) = page.pending.as_ref().filter(|p| p.is_delete_of(&r.id)) {
+                if let Some(pending) = page.pending.iter().find(|p| p.matches_delete_of(r)) {
                     body_col =
                         body_col.push(rule_confirm_on_page(t, pending, !page.busy, can_decide));
                     continue;
