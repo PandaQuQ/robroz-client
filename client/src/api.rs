@@ -145,6 +145,14 @@ pub mod paths {
     pub fn group_members(id: &str) -> String {
         format!("/api/groups/{id}/members")
     }
+    /// robroz#266: read group protocol watermarks and leader.
+    pub fn group_protocol_status(id: &str) -> String {
+        format!("/api/groups/{id}/protocol-status")
+    }
+    /// robroz#266: set or clear the group leader bot.
+    pub fn group_leader(id: &str) -> String {
+        format!("/api/groups/{id}/leader")
+    }
     /// robroz#195: find messages in a group.
     pub fn group_search(id: &str, q: &str, limit: usize) -> String {
         format!(
@@ -539,6 +547,17 @@ pub trait CardApi: Send + Sync {
     fn delete_group(&self, id: &str) -> Result<(), ApiError>;
     /// robroz#195: bros and users connected to the group.
     fn group_members(&self, id: &str) -> Result<GroupMembers, ApiError>;
+    /// robroz#266: group protocol watermarks and leader status.
+    fn group_protocol_status(
+        &self,
+        id: &str,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError>;
+    /// robroz#266: set or clear the group leader bot (`None` clears).
+    fn set_group_leader(
+        &self,
+        id: &str,
+        leader_bot_id: Option<&str>,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError>;
     /// robroz#195: search messages in the group, best match first.
     fn search_group(&self, id: &str, q: &str, limit: usize) -> Result<GroupSearch, ApiError>;
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
@@ -1161,6 +1180,25 @@ impl CardApi for HttpApi {
         decode(&self.get(&paths::group_members(id))?)
     }
 
+    fn group_protocol_status(
+        &self,
+        id: &str,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError> {
+        decode(&self.get(&paths::group_protocol_status(id))?)
+    }
+
+    fn set_group_leader(
+        &self,
+        id: &str,
+        leader_bot_id: Option<&str>,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError> {
+        let req = robroz_ui::protocol_status::SetGroupLeaderRequest {
+            leader_bot_id: leader_bot_id.map(str::to_string),
+        };
+        let body = serde_json::to_string(&req).expect("serialize SetGroupLeaderRequest");
+        decode(&self.patch(&paths::group_leader(id), body)?)
+    }
+
     fn search_group(&self, id: &str, q: &str, limit: usize) -> Result<GroupSearch, ApiError> {
         decode(&self.get(&paths::group_search(id, q, limit))?)
     }
@@ -1219,6 +1257,7 @@ pub struct FakeApi {
     schedules: Mutex<Vec<ScheduleEntry>>,
     unread: Mutex<Vec<Unread>>,
     bros: Mutex<Vec<Bro>>,
+    group_leaders: Mutex<std::collections::HashMap<String, Option<String>>>,
 }
 
 impl FakeApi {
@@ -1238,6 +1277,7 @@ impl FakeApi {
             schedules: Mutex::new(schedules),
             unread: Mutex::new(Vec::new()),
             bros: Mutex::new(Vec::new()),
+            group_leaders: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -2028,6 +2068,58 @@ impl CardApi for FakeApi {
         Ok(GroupSearch {
             results: Vec::new(),
         })
+    }
+
+    fn group_protocol_status(
+        &self,
+        id: &str,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError> {
+        let bros = self.bros.lock().expect("fake bros lock");
+        let leaders = self.group_leaders.lock().expect("fake leaders lock");
+        let leader = leaders
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| bros.first().map(|b| b.id.clone()));
+        let head_seq = 12u64;
+        let participants = bros
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, b)| {
+                let (state, unread) = match i {
+                    0 => ("running", 0u64),
+                    1 => ("blocked", 3u64),
+                    _ => ("idle", 0u64),
+                };
+                robroz_ui::protocol_status::ParticipantStatusRow {
+                    role: b.id.clone(),
+                    state: state.into(),
+                    read_seq: head_seq.saturating_sub(unread),
+                    head_seq,
+                    unread_count: unread,
+                    last_turn_seq: Some(head_seq.saturating_sub(unread)),
+                }
+            })
+            .collect();
+        Ok(robroz_ui::protocol_status::GroupProtocolStatusView {
+            group_id: id.to_string(),
+            leader_bot_id: leader,
+            head_seq,
+            participants,
+            compact: String::new(),
+        })
+    }
+
+    fn set_group_leader(
+        &self,
+        id: &str,
+        leader_bot_id: Option<&str>,
+    ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError> {
+        {
+            let mut leaders = self.group_leaders.lock().expect("fake leaders lock");
+            leaders.insert(id.to_string(), leader_bot_id.map(str::to_string));
+        }
+        self.group_protocol_status(id)
     }
 }
 
@@ -3413,5 +3505,45 @@ mod tests {
             paths::queue_remove("queue:m1"),
             "/api/queue/queue:m1/remove"
         );
+    }
+
+    #[test]
+    fn group_protocol_status_and_leader_paths_and_fake_api() {
+        assert_eq!(
+            paths::group_protocol_status("g-1"),
+            "/api/groups/g-1/protocol-status"
+        );
+        assert_eq!(paths::group_leader("g-1"), "/api/groups/g-1/leader");
+
+        let api = FakeApi::new(vec![]).with_chats(
+            vec![],
+            vec![
+                Bro {
+                    id: "bot-a".into(),
+                    name: "Alpha".into(),
+                    dm_group_id: None,
+                    avatar: None,
+                    owner_user_id: Some(FAKE_ME_ID.into()),
+                },
+                Bro {
+                    id: "bot-b".into(),
+                    name: "Beta".into(),
+                    dm_group_id: None,
+                    avatar: None,
+                    owner_user_id: Some(FAKE_ME_ID.into()),
+                },
+            ],
+        );
+        let init = api.group_protocol_status("g-1").expect("initial status");
+        assert_eq!(init.leader_bot_id.as_deref(), Some("bot-a"));
+        assert_eq!(init.participants.len(), 2);
+
+        let updated = api
+            .set_group_leader("g-1", Some("bot-b"))
+            .expect("set leader");
+        assert_eq!(updated.leader_bot_id.as_deref(), Some("bot-b"));
+
+        let cleared = api.set_group_leader("g-1", None).expect("clear leader");
+        assert_eq!(cleared.leader_bot_id, None);
     }
 }

@@ -457,6 +457,14 @@ enum Message {
         id: String,
         result: Result<robroz_contract::GroupMembers, ApiError>,
     },
+    GroupProtocolStatusLoaded {
+        id: String,
+        result: Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError>,
+    },
+    GroupLeaderUpdated {
+        id: String,
+        result: Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError>,
+    },
     GroupSearchLoaded(Result<robroz_contract::GroupSearch, ApiError>),
     GroupSchedulesLoaded {
         id: String,
@@ -630,6 +638,11 @@ struct App {
     find_hits: Vec<robroz_contract::GroupSearchHit>,
     find_busy: bool,
     members: Option<robroz_contract::GroupMembers>,
+    protocol_status: HashMap<String, robroz_ui::protocol_status::GroupProtocolStatusView>,
+    protocol_error: HashMap<String, String>,
+    protocol_busy: bool,
+    leader_busy: bool,
+    leader_note: Option<String>,
     routines_on: HashMap<String, u64>,
     member_count: HashMap<String, u64>,
     /// Local sign-out: connection form, no auto-retry.
@@ -833,6 +846,11 @@ impl App {
             find_hits: Vec::new(),
             find_busy: false,
             members: None,
+            protocol_status: HashMap::new(),
+            protocol_error: HashMap::new(),
+            protocol_busy: false,
+            leader_busy: false,
+            leader_note: None,
             routines_on: HashMap::new(),
             member_count: HashMap::new(),
             signed_out: false,
@@ -1011,6 +1029,22 @@ impl App {
         Task::perform(
             call(&self.api, move |api| api.group_members(&id)),
             move |result| Message::GroupMembersLoaded { id: gid, result },
+        )
+    }
+
+    fn is_dm_group(&self, id: &str) -> bool {
+        self.convs.get(id).map(|c| c.dm).unwrap_or(false)
+    }
+
+    fn load_group_protocol_status(&mut self, id: String) -> Task<Message> {
+        if self.is_dm_group(&id) {
+            return Task::none();
+        }
+        self.protocol_busy = true;
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.group_protocol_status(&id)),
+            move |result| Message::GroupProtocolStatusLoaded { id: gid, result },
         )
     }
 
@@ -2521,11 +2555,39 @@ impl App {
                 };
                 self.page = Page::Members;
                 self.narrow_open = true;
-                self.load_group_members(id)
+                self.leader_note = None;
+                let members_task = self.load_group_members(id.clone());
+                let proto_task = self.load_group_protocol_status(id);
+                Task::batch([members_task, proto_task])
             }
             Action::MembersClose => {
                 self.page = Page::GroupProfile;
+                self.leader_note = None;
                 Task::none()
+            }
+            Action::ProtocolStatusRefresh => {
+                let Some(id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                self.leader_note = None;
+                self.load_group_protocol_status(id)
+            }
+            Action::GroupLeaderSet { bot_id } => {
+                let Some(id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                if self.is_dm_group(&id) || self.leader_busy {
+                    return Task::none();
+                }
+                self.leader_busy = true;
+                self.leader_note = None;
+                let gid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.set_group_leader(&id, bot_id.as_deref())
+                    }),
+                    move |result| Message::GroupLeaderUpdated { id: gid, result },
+                )
             }
             Action::SelfMenuOpen => {
                 self.self_menu = true;
@@ -3016,6 +3078,31 @@ impl App {
             Message::GroupMembersLoaded { id, result } => {
                 if let Ok(members) = result {
                     self.apply_members(&id, members);
+                }
+            }
+            Message::GroupProtocolStatusLoaded { id, result } => {
+                self.protocol_busy = false;
+                match result {
+                    Ok(view) => {
+                        self.protocol_error.remove(&id);
+                        self.protocol_status.insert(id, view);
+                    }
+                    Err(err) => {
+                        self.protocol_error.insert(id, err.reason());
+                    }
+                }
+            }
+            Message::GroupLeaderUpdated { id, result } => {
+                self.leader_busy = false;
+                match result {
+                    Ok(view) => {
+                        self.leader_note = None;
+                        self.protocol_error.remove(&id);
+                        self.protocol_status.insert(id, view);
+                    }
+                    Err(err) => {
+                        self.leader_note = Some(err.reason());
+                    }
                 }
             }
             Message::GroupSearchLoaded(result) => {
@@ -4277,9 +4364,20 @@ impl App {
             .map(Message::Ui);
         }
         if self.page == Page::Members {
+            let id = self.selected.as_deref().unwrap_or("");
+            let is_dm = self.is_dm_group(id);
             return view::members_page(
                 t,
-                self.members.as_ref(),
+                view::MembersPageState {
+                    members: self.members.as_ref(),
+                    protocol_status: self.protocol_status.get(id),
+                    protocol_error: self.protocol_error.get(id).map(String::as_str),
+                    protocol_busy: self.protocol_busy,
+                    leader_busy: self.leader_busy,
+                    leader_note: self.leader_note.as_deref(),
+                    can_manage: self.can_manage(id),
+                    is_dm,
+                },
                 |id| self.avatar_of(id),
                 self.scale,
             )
