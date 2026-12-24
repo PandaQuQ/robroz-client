@@ -207,12 +207,14 @@ pub fn timer_phase(input: TimerInput) -> TimerPhase {
     }
 }
 
-/// 「12 秒」 / "12s", or 「1 分 12 秒」 / "1m 12s".
+/// 「12 秒」 / "12s", 「1 分 12 秒」 / "1m 12s", or 「2 小时 1 分」 / "2h 1m" once >= 60m.
 pub fn format_duration(secs: u64) -> String {
     if secs < 60 {
         Key::ProcessSecs.fill(&[&secs])
-    } else {
+    } else if secs < 3600 {
         Key::ProcessMins.fill(&[&(secs / 60), &(secs % 60)])
+    } else {
+        Key::ProcessHours.fill(&[&(secs / 3600), &((secs % 3600) / 60)])
     }
 }
 
@@ -326,6 +328,38 @@ mod tests {
         let _zh = scoped(Locale::Zh);
         assert_eq!(format_duration(12), "12 秒");
         assert_eq!(format_duration(72), "1 分 12 秒");
+        assert_eq!(format_duration(3599), "59 分 59 秒");
+    }
+
+    #[test]
+    fn format_duration_and_timer_phase_over_one_hour() {
+        let running = |secs: i64| {
+            timer_phase(TimerInput {
+                state: TaskState::Running,
+                live: true,
+                started_at: Some(1_000),
+                now: 1_000 + secs,
+                ..input()
+            })
+        };
+
+        let _en = scoped(Locale::En);
+        assert_eq!(format_duration(3_599), "59m 59s");
+        assert_eq!(format_duration(3_600), "1h 0m");
+        assert_eq!(format_duration(3_665), "1h 1m");
+        assert_eq!(format_duration(7_307), "2h 1m");
+        assert_eq!(running(3_600).line().as_deref(), Some("Working 1h 0m"));
+        assert_eq!(running(3_665).line().as_deref(), Some("Working 1h 1m"));
+        assert_eq!(running(7_307).line().as_deref(), Some("Working 2h 1m"));
+        drop(_en);
+
+        let _zh = scoped(Locale::Zh);
+        assert_eq!(format_duration(3_600), "1 小时 0 分");
+        assert_eq!(format_duration(3_665), "1 小时 1 分");
+        assert_eq!(format_duration(7_307), "2 小时 1 分");
+        assert_eq!(running(3_600).line().as_deref(), Some("处理中 1 小时 0 分"));
+        assert_eq!(running(3_665).line().as_deref(), Some("处理中 1 小时 1 分"));
+        assert_eq!(running(7_307).line().as_deref(), Some("处理中 2 小时 1 分"));
     }
 
     #[test]
