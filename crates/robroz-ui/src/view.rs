@@ -65,6 +65,30 @@ pub enum Action {
     ImageLightboxClose,
     /// Wave 2 P1-2: retry downloading a failed image attachment.
     ImageRetryLoad(String),
+    /// Wave 3 P2-1: update masked draft on an in-chat secret request card.
+    SecretDraftChanged(String, String),
+    /// Wave 3 P2-1: toggle plaintext reveal on an in-chat secret request card.
+    SecretToggleReveal(String),
+    /// Wave 3 P2-1: submit secret value for an in-chat secret request card.
+    SecretSubmit(String),
+    /// Wave 3 P2-1: cancel an in-chat secret request card.
+    SecretCancel(String),
+    /// Wave 3 P2-1: update a masked secret input on an in-chat MCP proposal card.
+    McpProposalSecretChanged(String, String, String),
+    /// Wave 3 P2-1: toggle explicit local stdio execution confirmation.
+    McpProposalToggleStdio(String, bool),
+    /// Wave 3 P2-1: accept and install an in-chat custom MCP proposal.
+    McpProposalAccept(String),
+    /// Wave 3 P2-1: dismiss an in-chat custom MCP proposal.
+    McpProposalDismiss(String),
+    /// Wave 3 P2-2: start voice clip recording from the composer.
+    VoiceStartRecord,
+    /// Wave 3 P2-2: stop recording and upload audio clip for transcription.
+    VoiceStopAndTranscribe,
+    /// Wave 3 P2-2: cancel active voice recording without uploading.
+    VoiceCancelRecord,
+    /// Wave 3 P2-2: toggle compact/expanded density on an approval card.
+    ApprovalToggleDensity(String),
     /// Wave 2 P1-1: open a group message's topic thread drawer.
     ThreadOpen {
         root_message_id: String,
@@ -8491,4 +8515,541 @@ pub fn settings_sub_page_with<'a, M: 'a>(
     ui: fn(Action) -> M,
 ) -> Element<'a, M> {
     settings_frame(*t, title, Some(back), body, ui, trailing)
+}
+
+// ===========================================================================
+// Wave 3 (contract-v0.4.6): P2-1 Secret & MCP Proposal Cards + P2-2 Voice & Compact Approval
+// ===========================================================================
+
+/// Wave 3 P2-1: In-chat secret request card (`SecretRequestCard`).
+/// - Pending: sunken card (10px radius, 1px border), title + target badge,
+///   description + privacy hint, masked input + reveal toggle, Cancel + Submit securely.
+/// - Submitted: collapsed single-line `✓ Saved (····{last4})` (never shows plaintext).
+/// - Cancelled / Expired: muted collapsed single-line.
+pub fn secret_request_card<'a>(
+    t: &Skin,
+    card: &'a robroz_contract::SecretRequestCard,
+    form: &'a crate::cards::v046::SecretRequestFormState,
+) -> Element<'a, Action> {
+    use robroz_contract::{SecretRequestStatus, SecretRequestTarget};
+
+    let bg = color(t.palette.sunken);
+    let surf = color(t.palette.surface);
+    let bd = color(t.palette.border);
+    let ink = color(t.palette.text);
+    let muted = color(t.palette.text2);
+    let ok = color(t.status.done);
+    let err_col = color(t.status.blocked);
+    let on_accent = color(t.palette.on_accent);
+
+    let card_style = move |_: &iced::Theme| container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: bd,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    };
+
+    match card.status {
+        SecretRequestStatus::Submitted => {
+            let last4 = card.key_last4.as_deref().unwrap_or("••••");
+            let label = Key::SecretSavedMask.fill(&[&last4]);
+            return container(
+                row![
+                    text(format!("✓ {label}")).size(13).color(ok),
+                    text(&card.label).size(12).color(muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_style)
+            .into();
+        }
+        SecretRequestStatus::Cancelled | SecretRequestStatus::Expired => {
+            return container(
+                row![
+                    text(crate::i18n::t(Key::ViewRenameCancel))
+                        .size(13)
+                        .color(muted),
+                    text(&card.label).size(12).color(muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_style)
+            .into();
+        }
+        SecretRequestStatus::Pending => {}
+    }
+
+    let (target_kind_label, target_key) = match &card.target {
+        SecretRequestTarget::McpServerSecret { secret_name, .. } => ("MCP", secret_name.as_str()),
+        SecretRequestTarget::EnvSecret { env_name } => ("ENV", env_name.as_str()),
+    };
+
+    let id_input = card.id.clone();
+    let id_reveal = card.id.clone();
+    let id_cancel = card.id.clone();
+    let id_submit = card.id.clone();
+
+    let header = row![
+        text(&card.label).size(14).color(ink),
+        container(
+            text(format!("{target_kind_label} / {target_key}"))
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(muted)
+        )
+        .padding([2, 6])
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(surf)),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut body = column![header].spacing(8);
+    if let Some(desc) = card.description.as_deref().filter(|d| !d.trim().is_empty()) {
+        body = body.push(text(desc).size(13).color(ink));
+    }
+    body = body.push(
+        text(crate::i18n::t(Key::SecretPrivateHint))
+            .size(11)
+            .color(muted),
+    );
+
+    let secret_input = text_input("••••••••", &form.draft)
+        .secure(!form.revealed)
+        .on_input(move |v| Action::SecretDraftChanged(id_input.clone(), v))
+        .size(13)
+        .padding([8, 10])
+        .width(Length::Fill);
+
+    let reveal_btn = button(
+        text(if form.revealed { "◉" } else { "○" })
+            .size(13)
+            .color(muted),
+    )
+    .padding([6, 10])
+    .on_press(Action::SecretToggleReveal(id_reveal));
+
+    body = body.push(
+        row![secret_input, reveal_btn]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    );
+
+    if let Some(err) = form.error.as_deref() {
+        body = body.push(text(err).size(12).color(err_col));
+    }
+
+    let cancel_btn = button(
+        text(crate::i18n::t(Key::ViewRenameCancel))
+            .size(13)
+            .color(muted),
+    )
+    .padding([7, 12])
+    .on_press_maybe((!form.submitting).then_some(Action::SecretCancel(id_cancel)));
+
+    let submit_btn = button(
+        text(crate::i18n::t(Key::SecretSubmit))
+            .size(13)
+            .color(on_accent),
+    )
+    .padding([7, 14])
+    .on_press_maybe(form.can_submit().then_some(Action::SecretSubmit(id_submit)));
+
+    body = body.push(
+        row![cancel_btn, submit_btn]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    );
+
+    container(body)
+        .padding([12, 14])
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
+/// Wave 3 P2-1: In-chat custom MCP proposal card (`McpProposalCard`).
+pub fn mcp_proposal_card<'a>(
+    t: &Skin,
+    card: &'a robroz_contract::McpProposalCard,
+    form: &'a crate::cards::v046::McpProposalFormState,
+) -> Element<'a, Action> {
+    use robroz_contract::McpProposalStatus;
+
+    let bg = color(t.palette.sunken);
+    let surf = color(t.palette.surface);
+    let bd = color(t.palette.border);
+    let ink = color(t.palette.text);
+    let muted = color(t.palette.text2);
+    let ok = color(t.status.done);
+    let err_col = color(t.status.blocked);
+    let on_accent = color(t.palette.on_accent);
+
+    let card_style = move |_: &iced::Theme| container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: bd,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    };
+
+    match card.status {
+        McpProposalStatus::Installed => {
+            return container(
+                text(format!(
+                    "✓ {} — {}",
+                    card.name,
+                    crate::i18n::t(Key::McpProposalAccept)
+                ))
+                .size(13)
+                .color(ok),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_style)
+            .into();
+        }
+        McpProposalStatus::Dismissed | McpProposalStatus::Expired => {
+            return container(
+                text(format!(
+                    "{} — {}",
+                    card.name,
+                    crate::i18n::t(Key::McpProposalDismiss)
+                ))
+                .size(13)
+                .color(muted),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_style)
+            .into();
+        }
+        McpProposalStatus::Pending => {}
+    }
+
+    let is_stdio = card.transport.eq_ignore_ascii_case("stdio");
+    let badge_text = if is_stdio { "stdio" } else { "HTTP" };
+
+    let header = row![
+        text(&card.name).size(14).color(ink),
+        container(text(badge_text).size(11).font(Font::MONOSPACE).color(muted))
+            .padding([2, 6])
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(Background::Color(surf)),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut body = column![header].spacing(8);
+    if let Some(summary) = card.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        body = body.push(text(summary).size(13).color(ink));
+    }
+
+    let endpoint_preview = if is_stdio {
+        let cmd = card.command.as_deref().unwrap_or("");
+        let args = card.args.as_ref().map(|v| v.join(" ")).unwrap_or_default();
+        if args.is_empty() {
+            cmd.to_string()
+        } else {
+            format!("{cmd} {args}")
+        }
+    } else {
+        card.url.clone().unwrap_or_default()
+    };
+    if !endpoint_preview.is_empty() {
+        body = body.push(
+            container(
+                text(endpoint_preview)
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(ink),
+            )
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(Background::Color(surf)),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+
+    for spec in &card.secret_specs {
+        let val = form
+            .secrets
+            .get(&spec.name)
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let card_id = card.id.clone();
+        let spec_name = spec.name.clone();
+        let label = if spec.required {
+            format!("{} *", spec.name)
+        } else {
+            spec.name.clone()
+        };
+        body = body.push(
+            column![
+                text(label).size(11).font(Font::MONOSPACE).color(muted),
+                text_input("••••••••", val)
+                    .secure(true)
+                    .on_input(move |v| {
+                        Action::McpProposalSecretChanged(card_id.clone(), spec_name.clone(), v)
+                    })
+                    .size(13)
+                    .padding([6, 8])
+                    .width(Length::Fill),
+            ]
+            .spacing(4),
+        );
+    }
+
+    if is_stdio {
+        let card_id = card.id.clone();
+        body = body.push(
+            iced::widget::checkbox(form.approve_stdio_command)
+                .label(crate::i18n::t(Key::McpProposalStdioConfirm))
+                .on_toggle(move |checked| Action::McpProposalToggleStdio(card_id.clone(), checked))
+                .size(16)
+                .text_size(12),
+        );
+    }
+
+    if let Some(err) = form.error.as_deref() {
+        body = body.push(text(err).size(12).color(err_col));
+    }
+
+    let id_dismiss = card.id.clone();
+    let id_accept = card.id.clone();
+    let dismiss_btn = button(
+        text(crate::i18n::t(Key::McpProposalDismiss))
+            .size(13)
+            .color(muted),
+    )
+    .padding([7, 12])
+    .on_press_maybe((!form.submitting).then_some(Action::McpProposalDismiss(id_dismiss)));
+    let accept_btn = button(
+        text(crate::i18n::t(Key::McpProposalAccept))
+            .size(13)
+            .color(on_accent),
+    )
+    .padding([7, 14])
+    .on_press_maybe(
+        form.can_accept(card)
+            .then_some(Action::McpProposalAccept(id_accept)),
+    );
+
+    body = body.push(
+        row![dismiss_btn, accept_btn]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    );
+
+    container(body)
+        .padding([12, 14])
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
+/// Wave 3 P2-2: Composer voice input controls.
+pub fn voice_composer_controls<'a>(
+    t: &Skin,
+    voice: &'a crate::cards::v046::VoiceRecorderState,
+) -> Element<'a, Action> {
+    use crate::cards::v046::{format_voice_timer, VoicePhase};
+
+    let bg = color(t.palette.sunken);
+    let bd = color(t.palette.border);
+    let ink = color(t.palette.text);
+    let muted = color(t.palette.text2);
+    let err_col = color(t.status.blocked);
+    let on_accent = color(t.palette.on_accent);
+
+    let main_ctrl: Element<'a, Action> = match voice.phase {
+        VoicePhase::Idle => button(text("🎤").size(15).color(ink))
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .on_press(Action::VoiceStartRecord)
+            .into(),
+        VoicePhase::Recording { elapsed_ms } => {
+            let timer = format_voice_timer(elapsed_ms);
+            let label = Key::VoiceRecording.fill(&[&timer]);
+            container(
+                row![
+                    text("●").size(12).color(err_col),
+                    text(label).size(12).font(Font::MONOSPACE).color(ink),
+                    button(
+                        text(crate::i18n::t(Key::ViewRenameCancel))
+                            .size(12)
+                            .color(muted)
+                    )
+                    .padding([4, 8])
+                    .on_press(Action::VoiceCancelRecord),
+                    button(
+                        text(crate::i18n::t(Key::ConversationsSend))
+                            .size(12)
+                            .color(on_accent)
+                    )
+                    .padding([4, 10])
+                    .on_press(Action::VoiceStopAndTranscribe),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        }
+        VoicePhase::Transcribing => container(
+            text(crate::i18n::t(Key::VoiceTranscribing))
+                .size(12)
+                .color(muted),
+        )
+        .padding([6, 10])
+        .into(),
+    };
+
+    if let Some(err) = voice.error.as_deref() {
+        column![main_ctrl, text(err).size(11).color(err_col)]
+            .spacing(4)
+            .into()
+    } else {
+        main_ctrl
+    }
+}
+
+/// Wave 3 P2-2: Compact mobile approval card (`ApprovalCardDensity::Compact`)
+/// with 2-line layout + 44px-tall side-by-side Reject/Approve buttons and
+/// top-right `Details` / `Less` toggle.
+pub fn approval_card_compact<'a>(
+    t: &Skin,
+    card: &'a crate::cards::ApprovalCard,
+    density: robroz_contract::ApprovalCardDensity,
+) -> Element<'a, Action> {
+    use robroz_contract::ApprovalCardDensity;
+
+    let bg = color(t.palette.sunken);
+    let bd = color(t.palette.border);
+    let ink = color(t.palette.text);
+    let muted = color(t.palette.text2);
+    let err_col = color(t.status.blocked);
+    let on_accent = color(t.palette.on_accent);
+
+    let id_toggle = card.id.clone();
+    let toggle_label = match density {
+        ApprovalCardDensity::Compact => crate::i18n::t(Key::ApprovalExpand),
+        ApprovalCardDensity::Expanded => crate::i18n::t(Key::ApprovalCollapse),
+    };
+    let toggle_btn = button(text(toggle_label).size(12).color(muted))
+        .padding([4, 8])
+        .on_press(Action::ApprovalToggleDensity(id_toggle));
+
+    let action_label = crate::cards::status::action_kind_label(card.kind);
+    let top_row = row![
+        text(format!("{action_label} — {}", card.summary))
+            .size(13)
+            .color(ink)
+            .width(Length::Fill),
+        toggle_btn,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut col = column![top_row].spacing(8);
+
+    if density == ApprovalCardDensity::Expanded {
+        if let Some(path) = card.path.as_deref() {
+            col = col.push(text(path).size(12).font(Font::MONOSPACE).color(muted));
+        }
+        if let Some(reason) = card.reason.as_deref() {
+            col = col.push(text(reason).size(12).color(muted));
+        }
+    }
+
+    if matches!(card.state, crate::cards::ApprovalState::Pending) {
+        let id_reject = card.id.clone();
+        let id_approve = card.id.clone();
+        let reject_btn = button(
+            container(text(crate::i18n::t(Key::ViewDeny)).size(13).color(err_col))
+                .width(Length::Fill)
+                .height(Length::Fixed(44.0))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .width(Length::FillPortion(1))
+        .on_press(Action::Decide {
+            card: id_reject,
+            approve: false,
+        });
+
+        let approve_btn = button(
+            container(
+                text(crate::i18n::t(Key::ViewApprove))
+                    .size(13)
+                    .color(on_accent),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(44.0))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .width(Length::FillPortion(1))
+        .on_press(Action::Decide {
+            card: id_approve,
+            approve: true,
+        });
+
+        col = col.push(row![reject_btn, approve_btn].spacing(8));
+    }
+
+    container(col)
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }

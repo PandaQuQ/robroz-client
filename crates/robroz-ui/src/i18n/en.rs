@@ -1344,6 +1344,46 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostUnsupportedImageType => "Only PNG, JPEG, WebP, or GIF images are supported.",
         //   [approved, UI姐 review]
         Key::HostImageAttachmentNotFound => "Image attachment not found.",
+        // Needs UI review.
+        Key::HostSecretRequestNotFound => "Secret request not found.",
+        // Needs UI review.
+        Key::HostSecretRequestAlreadyAnswered => "This secret request was already answered.",
+        // Needs UI review.
+        Key::HostSecretValueRequired => "Enter a secret value.",
+        // Needs UI review.
+        Key::HostMcpProposalNotFound => "MCP server proposal not found.",
+        // Needs UI review.
+        Key::HostMcpProposalAlreadyAnswered => "This MCP server proposal was already answered.",
+        // Needs UI review.
+        Key::HostUnsupportedAudioType => "Unsupported audio format.",
+        // Needs UI review.
+        Key::HostAudioTooLarge => "Voice clip exceeds the 10 MB limit.",
+        // Needs UI review.
+        Key::HostAudioTooLong => "Voice clip exceeds the 5-minute limit.",
+        // Needs UI review.
+        Key::HostTranscriptionUnavailable => "Voice transcription is currently unavailable.",
+        //   [approved, UI姐 review]
+        Key::SecretSubmit => "Submit securely",
+        //   [approved, UI姐 review]
+        Key::SecretSavedMask => "Saved (····{0})",
+        //   [approved, UI姐 review]
+        Key::SecretPrivateHint => "Saved securely and never shown in chat",
+        //   [approved, UI姐 review]
+        Key::McpProposalAccept => "Enable server",
+        //   [approved, UI姐 review]
+        Key::McpProposalDismiss => "Dismiss",
+        //   [approved, UI姐 review]
+        Key::McpProposalStdioConfirm => "Allow running this local command",
+        //   [approved, UI姐 review]
+        Key::VoiceRecord => "Voice input",
+        //   [approved, UI姐 review]
+        Key::VoiceRecording => "Recording {0}",
+        //   [approved, UI姐 review]
+        Key::VoiceTranscribing => "Transcribing voice…",
+        //   [approved, UI姐 review]
+        Key::ApprovalExpand => "Details",
+        //   [approved, UI姐 review]
+        Key::ApprovalCollapse => "Less",
         // 话题  [approved, UI姐 review]
         Key::ThreadTitle => "Thread",
         // 回复话题  [approved, UI姐 review]
