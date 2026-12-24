@@ -1330,6 +1330,32 @@ export component MainWindow inherits Window {
                                                         font-size: 12px;
                                                         vertical-alignment: center;
                                                     }
+                                                    if row.can-append: Rectangle {
+                                                        horizontal-stretch: 1;
+                                                        height: 1px;
+                                                    }
+                                                    if row.can-append: Rectangle {
+                                                        min-height: 28px;
+                                                        border-radius: 8px;
+                                                        border-width: 1px;
+                                                        border-color: Brand.border;
+                                                        background: Brand.surface;
+                                                        HorizontalLayout {
+                                                            padding-left: 10px;
+                                                            padding-right: 10px;
+                                                            padding-top: 5px;
+                                                            padding-bottom: 5px;
+                                                            Text {
+                                                                text: "追加";
+                                                                color: Brand.ink;
+                                                                font-size: 12px;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                        TouchArea {
+                                                            clicked => { root.append-to-task(row.task-id, row.name); }
+                                                        }
+                                                    }
                                                 }
                                                 if row.expandable: TouchArea {
                                                     clicked => { root.toggle-process(row.task-id); }
@@ -1388,14 +1414,15 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     if row.queue-can-remove: Rectangle {
+                                        min-height: 28px;
                                         border-radius: 6px;
                                         border-width: 1px;
                                         border-color: Brand.border;
                                         HorizontalLayout {
-                                            padding-left: 8px;
-                                            padding-right: 8px;
-                                            padding-top: 2px;
-                                            padding-bottom: 2px;
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 5px;
+                                            padding-bottom: 5px;
                                             Text {
                                                 text: "撤销";
                                                 color: Brand.ink;
@@ -1542,8 +1569,8 @@ export component MainWindow inherits Window {
                         overflow: elide;
                     }
                     Rectangle {
-                        width: 24px;
-                        height: 24px;
+                        width: 28px;
+                        height: 28px;
                         Text {
                             text: "×";
                             color: Brand.muted;

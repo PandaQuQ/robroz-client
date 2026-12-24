@@ -4463,6 +4463,7 @@ impl App {
                         (bubble_max, card_w),
                         in_group,
                         me,
+                        &self.removing_queue_ids,
                     ));
                     prev_date = false;
                 }
@@ -4775,6 +4776,7 @@ fn sender_avatar(bros: &[Bro], sender: &model::Sender) -> BroAvatar {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn group_view<'a>(
     t: &Skin,
     group: robroz_ui::runs::Run<FeedItem<'a>, model::Sender>,
@@ -4785,12 +4787,13 @@ fn group_view<'a>(
     (bubble_max, card_w): (f32, f32),
     in_group: bool,
     me: Option<&str>,
+    removing_queue_ids: &std::collections::HashSet<String>,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
         return column(group.items.into_iter().map(|item| match item {
             FeedItem::Row(r) => item_view(
-                t, r, ui, empty, caps, bubble_max, card_w, true, in_group, me,
+                t, r, ui, empty, caps, bubble_max, card_w, true, in_group, me, removing_queue_ids,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -4815,7 +4818,7 @@ fn group_view<'a>(
         let last = i + 1 == n;
         let body = match item {
             FeedItem::Row(r) => item_view(
-                t, r, ui, empty, caps, bubble_max, card_w, first, in_group, me,
+                t, r, ui, empty, caps, bubble_max, card_w, first, in_group, me, removing_queue_ids,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -4887,6 +4890,7 @@ fn item_view<'a>(
     first: bool,
     in_group: bool,
     me: Option<&str>,
+    removing_queue_ids: &std::collections::HashSet<String>,
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -4930,7 +4934,7 @@ fn item_view<'a>(
         }
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
         Row::Reminder(r) => view::reminder_row(t, r, me).map(Message::Ui),
-        Row::Queue(q) => view::queue_row(t, q, false).map(Message::Ui),
+        Row::Queue(q) => view::queue_row(t, q, removing_queue_ids.contains(&q.id)).map(Message::Ui),
         Row::Card(c) => {
             let state = ui.get(c.id()).unwrap_or(empty);
             card(view::card(t, c, state, caps, card_w, in_group, true, me).map(Message::Ui))
