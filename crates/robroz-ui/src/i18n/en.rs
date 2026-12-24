@@ -1322,27 +1322,27 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::TasksRefresh => "Refresh",
         // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksOpenHint => "Open chat",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostSkillScriptNotFound => "Script not found.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostBadSkillScriptName => "Invalid script name (1-64 letters, digits, dots, underscores, or hyphens; cannot start with a dot or contain ..).",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostBadSkillScriptRuntime => "Runtime must be sh, python, or node.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostSkillScriptTooLarge => "Script content cannot exceed 64 KiB.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostSkillScriptsLimit => "A skill can have at most 16 scripts.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostThreadNotFound => "Thread not found.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostBadThreadRoot => "Cannot nest a thread inside a reply. Reply to the root message.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostTooManyImages => "You can attach up to 9 images per message.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostImageTooLarge => "Each image must be 10 MiB or smaller.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostUnsupportedImageType => "Only PNG, JPEG, WebP, or GIF images are supported.",
-        // Needs UI review.
+        //   [approved, UI姐 review]
         Key::HostImageAttachmentNotFound => "Image attachment not found.",
         // 话题  [approved, UI姐 review]
         Key::ThreadTitle => "Thread",
@@ -1356,5 +1356,17 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ThreadComposerPlaceholder => "Reply in thread…",
         // 还没有回复  [approved, UI姐 review]
         Key::ThreadEmpty => "No replies yet",
+        //   [approved, UI姐 review]
+        Key::ImageAdd => "Add images",
+        //   [approved, UI姐 review]
+        Key::ImageSelectedCount => "{0}/{1} images",
+        //   [approved, UI姐 review]
+        Key::ImageLimitExceeded => "You can attach up to {0} images",
+        //   [approved, UI姐 review]
+        Key::ImageLoadFailed => "Failed to load image",
+        //   [approved, UI姐 review]
+        Key::ImagePrev => "Previous",
+        //   [approved, UI姐 review]
+        Key::ImageNext => "Next",
     }
 }

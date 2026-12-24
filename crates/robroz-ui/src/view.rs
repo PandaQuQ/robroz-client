@@ -28,6 +28,7 @@ use crate::i18n::{host_text, Key};
 use crate::cards::model;
 use crate::cards::review_rules;
 
+use crate::cards::images::{self, ComposerImages, GridLayout, ImageLightbox};
 use crate::cards::routines::{self, Routines};
 use crate::cards::search;
 use crate::cards::secret;
@@ -47,6 +48,23 @@ use crate::widgets::{CheckBox, Rings, Toggle};
 /// What a click on a new card or the routines panel asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Wave 2 P1-2: open file picker to attach image(s) to the active composer.
+    ImagePick,
+    /// Wave 2 P1-2: remove one staged image from the composer draft strip.
+    ImageRemove(String),
+    /// Wave 2 P1-2: open the Lightbox preview at a specific image index.
+    ImageLightboxOpen {
+        images: Vec<robroz_contract::ImageAttachment>,
+        index: usize,
+    },
+    /// Wave 2 P1-2: step to previous image in Lightbox.
+    ImageLightboxPrev,
+    /// Wave 2 P1-2: step to next image in Lightbox.
+    ImageLightboxNext,
+    /// Wave 2 P1-2: close Lightbox modal.
+    ImageLightboxClose,
+    /// Wave 2 P1-2: retry downloading a failed image attachment.
+    ImageRetryLoad(String),
     /// Wave 2 P1-1: open a group message's topic thread drawer.
     ThreadOpen {
         root_message_id: String,
@@ -2861,6 +2879,339 @@ fn about_empty<'a>(t: &Skin, copy: &'static str) -> Element<'a, Action> {
 /// Wave 2 P1-1: thread entry below a group message bubble.
 /// - `reply_count == 0`: subtle `回复话题` button (`text3` -> hover `text2`).
 /// - `reply_count > 0`: single-line pill (`sunken` bg + `1px border` + `radius 8`, hover `border2`).
+
+/// Wave 2 P1-2: composer draft thumbnail strip (`56×56px`, `radius 8`, `6px` gap,
+/// top-right `×` remove, right-side `N/9` mono counter, inline error without clearing).
+pub fn composer_image_strip<'a>(t: &Skin, strip: &'a ComposerImages) -> Element<'a, Action> {
+    let mut col = column![].spacing(6.0).width(Fill);
+    if !strip.items.is_empty() {
+        let mut thumbs = row![].spacing(6.0).align_y(Alignment::Center);
+        for item in &strip.items {
+            let id = item.id.clone();
+            let bg = color(t.palette.sunken);
+            let bd = color(t.palette.border);
+            let preview: Element<'a, Action> = if let Some(bytes) = item.preview_bytes.as_ref() {
+                iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+                    .width(Length::Fixed(56.0))
+                    .height(Length::Fixed(56.0))
+                    .content_fit(iced::ContentFit::Cover)
+                    .into()
+            } else {
+                container(
+                    text("IMG")
+                        .size(t.type_.foot)
+                        .font(Font::MONOSPACE)
+                        .color(color(t.palette.text3)),
+                )
+                .width(Length::Fixed(56.0))
+                .height(Length::Fixed(56.0))
+                .center_x(Length::Fixed(56.0))
+                .center_y(Length::Fixed(56.0))
+                .into()
+            };
+            let rm_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.65);
+            let rm_btn = button(text("×").size(t.type_.foot).color(Color::WHITE))
+                .padding([1.0, 5.0])
+                .style(move |_: &IcedTheme, _| button::Style {
+                    background: Some(rm_bg.into()),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(Action::ImageRemove(id));
+
+            let tile = container(iced::widget::stack![
+                preview,
+                container(rm_btn)
+                    .width(Length::Fixed(56.0))
+                    .height(Length::Fixed(56.0))
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .padding(2.0),
+            ])
+            .width(Length::Fixed(56.0))
+            .height(Length::Fixed(56.0))
+            .style(move |_: &IcedTheme| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+            thumbs = thumbs.push(tile);
+        }
+        let strip_row = row![
+            scrollable(thumbs)
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(4).scroller_width(4),
+                ))
+                .width(Fill),
+            text(strip.counter_label())
+                .size(t.type_.foot)
+                .font(Font::MONOSPACE)
+                .color(color(t.palette.text3)),
+        ]
+        .spacing(8.0)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        col = col.push(strip_row);
+    }
+    if let Some(err) = strip.error.as_deref() {
+        col = col.push(inline_note(t, err));
+    }
+    col.into()
+}
+
+/// Wave 2 P1-2: multi-image message grid (1 / 2 / 3 / 4 / 5–9 + `+N` overflow,
+/// max width `360px`, `4px` gap, outer `radius 10px`, inner `radius 4px`, per-tile error retry).
+pub fn message_image_grid<'a>(
+    t: &Skin,
+    attachments: &'a [robroz_contract::ImageAttachment],
+    loaded: &'a std::collections::HashMap<String, Result<iced::widget::image::Handle, String>>,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let layout = images::grid_layout(attachments.len(), narrow);
+    let tile = |idx: usize, w: f32, h: f32, overflow: usize| -> Element<'a, Action> {
+        let att = &attachments[idx];
+        let bg = color(t.palette.sunken);
+        let bd = color(t.palette.border);
+        let inner: Element<'a, Action> = match loaded.get(&att.id) {
+            Some(Ok(handle)) => {
+                let img_el: Element<'a, Action> = iced::widget::image(handle.clone())
+                    .width(Length::Fixed(w))
+                    .height(Length::Fixed(h))
+                    .content_fit(iced::ContentFit::Cover)
+                    .into();
+                let content: Element<'a, Action> = if overflow > 0 {
+                    let scrim = Color::from_rgba(0.0, 0.0, 0.0, 0.55);
+                    iced::widget::stack![
+                        img_el,
+                        container(
+                            text(format!("+{overflow}"))
+                                .size(t.type_.list_title)
+                                .font(semibold())
+                                .color(Color::WHITE),
+                        )
+                        .width(Length::Fixed(w))
+                        .height(Length::Fixed(h))
+                        .center_x(Length::Fixed(w))
+                        .center_y(Length::Fixed(h))
+                        .style(move |_: &IcedTheme| container::Style {
+                            background: Some(scrim.into()),
+                            ..Default::default()
+                        }),
+                    ]
+                    .into()
+                } else {
+                    img_el
+                };
+                button(content)
+                    .padding(0)
+                    .style(|_: &IcedTheme, _| button::Style::default())
+                    .on_press(Action::ImageLightboxOpen {
+                        images: attachments.to_vec(),
+                        index: idx,
+                    })
+                    .into()
+            }
+            Some(Err(_)) => container(
+                column![
+                    text(images::load_failed())
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text3)),
+                    btn(
+                        t,
+                        tasks::REFRESH.into(),
+                        Look::Secondary,
+                        Leading::None,
+                        Some(Action::ImageRetryLoad(att.id.clone())),
+                    ),
+                ]
+                .spacing(4.0)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .center_x(Length::Fixed(w))
+            .center_y(Length::Fixed(h))
+            .into(),
+            None => container(text("…").size(t.type_.foot).color(color(t.palette.text3)))
+                .width(Length::Fixed(w))
+                .height(Length::Fixed(h))
+                .center_x(Length::Fixed(w))
+                .center_y(Length::Fixed(h))
+                .into(),
+        };
+        container(inner)
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .style(move |_: &IcedTheme| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+
+    let grid: Element<'a, Action> = match layout {
+        GridLayout::Single => {
+            let att = &attachments[0];
+            let (w, h) = match (att.width, att.height) {
+                (Some(aw), Some(ah)) if aw > 0 && ah > 0 => {
+                    let scale = (320.0 / aw as f32).min(360.0 / ah as f32).min(1.0);
+                    (
+                        (aw as f32 * scale).max(120.0),
+                        (ah as f32 * scale).max(120.0),
+                    )
+                }
+                _ => (280.0, 210.0),
+            };
+            tile(0, w, h, 0)
+        }
+        GridLayout::TwoCol => row![tile(0, 174.0, 174.0, 0), tile(1, 174.0, 174.0, 0)]
+            .spacing(4.0)
+            .into(),
+        GridLayout::ThreeAsymmetric => row![
+            tile(0, 232.0, 232.0, 0),
+            column![tile(1, 114.0, 114.0, 0), tile(2, 114.0, 114.0, 0)].spacing(4.0),
+        ]
+        .spacing(4.0)
+        .into(),
+        GridLayout::TwoByTwo => column![
+            row![tile(0, 174.0, 174.0, 0), tile(1, 174.0, 174.0, 0)].spacing(4.0),
+            row![tile(2, 174.0, 174.0, 0), tile(3, 174.0, 174.0, 0)].spacing(4.0),
+        ]
+        .spacing(4.0)
+        .into(),
+        GridLayout::ThreeColGrid { visible, overflow } => {
+            let mut rows_col = column![].spacing(4.0);
+            let mut i = 0;
+            while i < visible {
+                let mut r = row![].spacing(4.0);
+                for _ in 0..3 {
+                    if i >= visible {
+                        break;
+                    }
+                    let ov = if i + 1 == visible { overflow } else { 0 };
+                    r = r.push(tile(i, 114.0, 114.0, ov));
+                    i += 1;
+                }
+                rows_col = rows_col.push(r);
+            }
+            rows_col.into()
+        }
+    };
+
+    container(grid)
+        .max_width(360.0)
+        .style(|_: &IcedTheme| container::Style {
+            border: Border {
+                radius: 10.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Wave 2 P1-2: Lightbox full-screen preview modal with `current/total` mono counter,
+/// `×` close, `←`/`→` buttons, and dark translucent backdrop click-to-close.
+pub fn image_lightbox<'a>(
+    t: &Skin,
+    lb: &'a ImageLightbox,
+    loaded: &'a std::collections::HashMap<String, Result<iced::widget::image::Handle, String>>,
+) -> Element<'a, Action> {
+    let scrim = Color::from_rgba(0.0, 0.0, 0.0, 0.84);
+    let top_bar = row![
+        text(lb.counter_label())
+            .size(t.type_.body)
+            .font(Font::MONOSPACE)
+            .color(Color::WHITE),
+        Space::new().width(Fill),
+        btn(
+            t,
+            "×".to_string(),
+            Look::Secondary,
+            Leading::None,
+            Some(Action::ImageLightboxClose),
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let center_el: Element<'a, Action> = if let Some(att) = lb.current() {
+        match loaded.get(&att.id) {
+            Some(Ok(handle)) => iced::widget::image(handle.clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(iced::ContentFit::Contain)
+                .into(),
+            Some(Err(_)) => column![
+                text(images::load_failed())
+                    .size(t.type_.body)
+                    .color(Color::WHITE),
+                btn(
+                    t,
+                    tasks::REFRESH.into(),
+                    Look::Secondary,
+                    Leading::None,
+                    Some(Action::ImageRetryLoad(att.id.clone())),
+                ),
+            ]
+            .spacing(8.0)
+            .align_x(Alignment::Center)
+            .into(),
+            None => text("…").size(t.type_.body).color(Color::WHITE).into(),
+        }
+    } else {
+        Space::new().into()
+    };
+
+    let nav = row![
+        btn(
+            t,
+            format!("← {}", images::prev_label()),
+            Look::Secondary,
+            Leading::None,
+            lb.has_prev().then_some(Action::ImageLightboxPrev),
+        ),
+        container(center_el)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill),
+        btn(
+            t,
+            format!("{} →", images::next_label()),
+            Look::Secondary,
+            Leading::None,
+            lb.has_next().then_some(Action::ImageLightboxNext),
+        ),
+    ]
+    .spacing(12.0)
+    .align_y(Alignment::Center)
+    .width(Fill)
+    .height(Fill);
+
+    container(column![top_bar, nav].spacing(12.0).width(Fill).height(Fill))
+        .padding(20.0)
+        .width(Fill)
+        .height(Fill)
+        .style(move |_: &IcedTheme| container::Style {
+            background: Some(scrim.into()),
+            ..Default::default()
+        })
+        .into()
+}
+
 pub fn thread_entry<'a>(
     t: &Skin,
     root_message_id: &'a str,

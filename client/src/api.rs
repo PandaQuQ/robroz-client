@@ -157,6 +157,16 @@ pub mod paths {
         format!("/api/groups/{group_id}/threads")
     }
 
+    /// Wave 2 P1-2: upload an image attachment to a group.
+    pub fn group_images(group_id: &str) -> String {
+        format!("/api/groups/{group_id}/attachments/images")
+    }
+
+    /// Wave 2 P1-2: fetch one image attachment by id.
+    pub fn group_image(group_id: &str, attachment_id: &str) -> String {
+        format!("/api/groups/{group_id}/attachments/images/{attachment_id}")
+    }
+
     /// Wave 2 P1-1: root message + paginated replies for one thread.
     pub fn group_thread(
         group_id: &str,
@@ -276,6 +286,21 @@ pub mod bodies {
     /// `{"body":…}`.
     pub fn say(body: &str) -> String {
         say_append(body, None)
+    }
+
+    /// Wave 2 P1-2: `{"body":…,"imageIds":[…]}`.
+    pub fn say_with_images(
+        body: &str,
+        image_ids: &[String],
+        append_to_task_id: Option<&str>,
+    ) -> String {
+        serde_json::to_string(&Say {
+            append_to_task_id: append_to_task_id.map(str::to_string),
+            body: body.to_string(),
+            thread_root_id: None,
+            image_ids: (!image_ids.is_empty()).then(|| image_ids.to_vec()),
+        })
+        .expect("serialize say_with_images")
     }
 
     /// Wave 2 P1-1: `{"body":…,"threadRootId":…}`.
@@ -672,6 +697,23 @@ pub trait CardApi: Send + Sync {
         group_id: &str,
         root_message_id: &str,
         body: &str,
+    ) -> Result<Said, ApiError>;
+    /// Wave 2 P1-2: upload a raw image byte payload (`image/png|jpeg|webp|gif`).
+    fn upload_group_image(
+        &self,
+        group_id: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::ImageAttachment, ApiError>;
+    /// Wave 2 P1-2: download raw bytes for a group image attachment.
+    fn fetch_group_image(&self, group_id: &str, attachment_id: &str) -> Result<Vec<u8>, ApiError>;
+    /// Wave 2 P1-2: send a message with 1–9 attached image ids (body may be empty).
+    fn say_with_images(
+        &self,
+        group_id: &str,
+        body: &str,
+        image_ids: &[String],
+        append_to_task_id: Option<&str>,
     ) -> Result<Said, ApiError>;
     /// P0-2: list scripts attached to a skill.
     fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError>;
@@ -1181,6 +1223,52 @@ impl CardApi for HttpApi {
         decode(&self.post(
             &paths::say(group_id),
             Some(bodies::say_in_thread(body, root_message_id)),
+        )?)
+    }
+
+    fn upload_group_image(
+        &self,
+        group_id: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::ImageAttachment, ApiError> {
+        let path = paths::group_images(group_id);
+        let url = self.conn.url(&path);
+        let result = self
+            .conn
+            .post(&path)
+            .header("content-type", mime)
+            .send(bytes.as_slice());
+        decode(&self.finish("POST", &url, result)?)
+    }
+
+    fn fetch_group_image(&self, group_id: &str, attachment_id: &str) -> Result<Vec<u8>, ApiError> {
+        let path = paths::group_image(group_id, attachment_id);
+        let mut resp = self
+            .conn
+            .get(&path)
+            .call()
+            .map_err(|e| ApiError::Transport(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let msg = resp.body_mut().read_to_string().unwrap_or_default();
+            return Err(ApiError::Status(status, msg));
+        }
+        resp.body_mut()
+            .read_to_vec()
+            .map_err(|e| ApiError::Transport(e.to_string()))
+    }
+
+    fn say_with_images(
+        &self,
+        group_id: &str,
+        body: &str,
+        image_ids: &[String],
+        append_to_task_id: Option<&str>,
+    ) -> Result<Said, ApiError> {
+        decode(&self.post(
+            &paths::say(group_id),
+            Some(bodies::say_with_images(body, image_ids, append_to_task_id)),
         )?)
     }
 
@@ -1833,6 +1921,72 @@ impl CardApi for FakeApi {
             },
             task: None,
             appended_to_task_id: None,
+            queue_id: None,
+        })
+    }
+
+    fn upload_group_image(
+        &self,
+        group_id: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::ImageAttachment, ApiError> {
+        let id = format!("img-fake-{}", bytes.len());
+        Ok(robroz_contract::ImageAttachment {
+            id: id.clone(),
+            url: paths::group_image(group_id, &id),
+            mime: mime.to_string(),
+            size_bytes: bytes.len() as u64,
+            width: Some(640),
+            height: Some(480),
+            alt: None,
+            sha256: "fake-sha256".into(),
+        })
+    }
+
+    fn fetch_group_image(
+        &self,
+        _group_id: &str,
+        _attachment_id: &str,
+    ) -> Result<Vec<u8>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    fn say_with_images(
+        &self,
+        group_id: &str,
+        body: &str,
+        image_ids: &[String],
+        append_to_task_id: Option<&str>,
+    ) -> Result<Said, ApiError> {
+        let images = image_ids
+            .iter()
+            .map(|id| robroz_contract::ImageAttachment {
+                id: id.clone(),
+                url: paths::group_image(group_id, id),
+                mime: "image/png".into(),
+                size_bytes: 128,
+                width: Some(640),
+                height: Some(480),
+                alt: None,
+                sha256: "fake-sha256".into(),
+            })
+            .collect();
+        Ok(Said {
+            message: robroz_contract::Message {
+                id: format!("msg-img-{}", image_ids.len()),
+                kind: robroz_contract::MessageKind::Text,
+                body: body.to_string(),
+                created_at: "2026-12-24T20:55:00Z".into(),
+                author_user_id: None,
+                author_name: None,
+                thread_root_id: None,
+                thread_reply_count: None,
+                thread_last_reply_at: None,
+                images: Some(images),
+            },
+            task: None,
+            appended_to_task_id: append_to_task_id.map(str::to_string),
             queue_id: None,
         })
     }

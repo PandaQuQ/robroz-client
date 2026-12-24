@@ -651,6 +651,13 @@ pub enum Key {
     ThreadReplyCountMany,
     ThreadComposerPlaceholder,
     ThreadEmpty,
+    // Wave 2 P1-2: Grouped image attachments
+    ImageAdd,
+    ImageSelectedCount,
+    ImageLimitExceeded,
+    ImageLoadFailed,
+    ImagePrev,
+    ImageNext,
 }
 
 impl Key {
@@ -1296,5 +1303,11 @@ impl Key {
         Key::ThreadReplyCountMany,
         Key::ThreadComposerPlaceholder,
         Key::ThreadEmpty,
+        Key::ImageAdd,
+        Key::ImageSelectedCount,
+        Key::ImageLimitExceeded,
+        Key::ImageLoadFailed,
+        Key::ImagePrev,
+        Key::ImageNext,
     ];
 }

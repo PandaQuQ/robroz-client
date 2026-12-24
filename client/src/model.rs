@@ -343,6 +343,7 @@ pub enum Row {
         body: String,
         thread_reply_count: u32,
         thread_last_reply_at: Option<String>,
+        images: Vec<robroz_contract::ImageAttachment>,
     },
     Attachment {
         kind: MessageKind,
@@ -984,6 +985,7 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
             thread_root_id,
             thread_reply_count,
             thread_last_reply_at,
+            images,
             ..
         } => {
             // Wave 2 P1-1: thread replies never flatten into the main timeline.
@@ -996,6 +998,7 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
                     body: body.clone(),
                     thread_reply_count: thread_reply_count.unwrap_or(0),
                     thread_last_reply_at: thread_last_reply_at.clone(),
+                    images: images.clone().unwrap_or_default(),
                 },
                 MessageKind::Image | MessageKind::File => Row::Attachment {
                     kind: *kind,

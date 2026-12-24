@@ -43,6 +43,7 @@ use robroz_contract::{
 };
 use robroz_ui::avatar;
 use robroz_ui::cards::confirm::{self, ConfirmState, Fold};
+use robroz_ui::cards::images::{self, ComposerImages, DraftImage, ImageLightbox};
 use robroz_ui::cards::interact::{CardUi, Note};
 use robroz_ui::cards::mcp::{self, Book as McpBook};
 use robroz_ui::cards::memories::Book;
@@ -312,6 +313,18 @@ enum Page {
 enum Message {
     OpenRoutines,
     OpenTasks,
+    /// Wave 2 P1-2: image upload finished for composer draft strip.
+    ImageUploaded {
+        group_id: String,
+        name: String,
+        preview_bytes: Vec<u8>,
+        result: Result<robroz_contract::ImageAttachment, ApiError>,
+    },
+    /// Wave 2 P1-2: image bytes fetched for timeline/lightbox display.
+    ImageFetched {
+        attachment_id: String,
+        result: Result<Vec<u8>, ApiError>,
+    },
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -694,6 +707,12 @@ struct App {
     about_draft: iced::widget::text_editor::Content,
     /// 技能 page (robroz#71).
     skills: SkillBook,
+    /// Wave 2 P1-2: staged composer image drafts per conversation.
+    composer_images: HashMap<String, ComposerImages>,
+    /// Wave 2 P1-2: cached decoded images (or error message) keyed by attachment id.
+    image_cache: HashMap<String, Result<iced::widget::image::Handle, String>>,
+    /// Wave 2 P1-2: currently open Lightbox preview modal.
+    lightbox: Option<ImageLightbox>,
     /// Wave 2 P1-1: currently open group-chat topic thread drawer.
     thread: Option<ThreadDrawer>,
     tasks: TasksBook,
@@ -897,6 +916,9 @@ impl App {
             memories: Book::default(),
             about_draft: iced::widget::text_editor::Content::new(),
             skills: SkillBook::default(),
+            composer_images: HashMap::new(),
+            image_cache: HashMap::new(),
+            lightbox: None,
             thread: None,
             tasks: TasksBook::default(),
             pending_task_jump: None,
@@ -1323,8 +1345,20 @@ impl App {
             .append_target
             .get(&group)
             .map(|(task_id, _)| task_id.clone());
+        let image_ids = self
+            .composer_images
+            .get(&group)
+            .map(ComposerImages::ids)
+            .unwrap_or_default();
+        if let Some(strip) = self.composer_images.get_mut(&group) {
+            strip.clear();
+        }
         let job = call(&self.api, move |api| {
-            api.say_append(&g, &body, append_task_id.as_deref())
+            if !image_ids.is_empty() {
+                api.say_with_images(&g, &body, &image_ids, append_task_id.as_deref())
+            } else {
+                api.say_append(&g, &body, append_task_id.as_deref())
+            }
         });
         Task::perform(job, move |result| Message::Sent {
             group: group.clone(),
@@ -2343,6 +2377,98 @@ impl App {
                 Task::none()
             }
             Action::OpenChat { group } => self.open_chat(group),
+            Action::ImagePick => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let paths = pick_image_files();
+                if !paths.is_empty() {
+                    let mut tasks = Vec::new();
+                    let strip = self.composer_images.entry(group_id.clone()).or_default();
+                    for path in paths {
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let mime = match ext.as_str() {
+                            "png" => "image/png",
+                            "jpg" | "jpeg" => "image/jpeg",
+                            "webp" => "image/webp",
+                            "gif" => "image/gif",
+                            _ => "application/octet-stream",
+                        };
+                        let Ok(bytes) = std::fs::read(&path) else {
+                            continue;
+                        };
+                        if strip.validate_candidate(mime, bytes.len()).is_err() {
+                            break;
+                        }
+                        strip.uploading = true;
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image")
+                            .to_string();
+                        let gid = group_id.clone();
+                        let gid2 = group_id.clone();
+                        let preview = bytes.clone();
+                        let mime_s = mime.to_string();
+                        let job = call(&self.api, move |api| {
+                            api.upload_group_image(&gid, &mime_s, bytes)
+                        });
+                        tasks.push(Task::perform(job, move |result| Message::ImageUploaded {
+                            group_id: gid2,
+                            name,
+                            preview_bytes: preview,
+                            result,
+                        }));
+                    }
+                    return Task::batch(tasks);
+                }
+                return Task::none();
+            }
+            Action::ImageRemove(id) => {
+                if let Some(group_id) = self.selected.as_deref() {
+                    if let Some(strip) = self.composer_images.get_mut(group_id) {
+                        strip.remove(&id);
+                    }
+                }
+                return Task::none();
+            }
+            Action::ImageLightboxOpen { images, index } => {
+                self.lightbox = ImageLightbox::open(images, index);
+                return Task::none();
+            }
+            Action::ImageLightboxPrev => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.prev();
+                }
+                return Task::none();
+            }
+            Action::ImageLightboxNext => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.next();
+                }
+                return Task::none();
+            }
+            Action::ImageLightboxClose => {
+                self.lightbox = None;
+                return Task::none();
+            }
+            Action::ImageRetryLoad(attachment_id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                self.image_cache.remove(&attachment_id);
+                let gid = group_id;
+                let aid = attachment_id.clone();
+                let job = call(&self.api, move |api| api.fetch_group_image(&gid, &aid));
+                return Task::perform(job, move |result| Message::ImageFetched {
+                    attachment_id,
+                    result,
+                });
+            }
             Action::ThreadOpen { root_message_id } => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -2908,6 +3034,47 @@ impl App {
                 self.narrow_open = true;
                 return self.load_tasks();
             }
+            Message::ImageUploaded {
+                group_id,
+                name,
+                preview_bytes,
+                result,
+            } => {
+                let strip = self.composer_images.entry(group_id).or_default();
+                strip.uploading = false;
+                match result {
+                    Ok(att) => {
+                        let _ = strip.push(DraftImage {
+                            id: att.id,
+                            name,
+                            mime: att.mime,
+                            size_bytes: att.size_bytes as usize,
+                            preview_bytes: Some(preview_bytes),
+                        });
+                    }
+                    Err(e) => {
+                        strip.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::ImageFetched {
+                attachment_id,
+                result,
+            } => match result {
+                Ok(bytes) if !bytes.is_empty() => {
+                    self.image_cache.insert(
+                        attachment_id,
+                        Ok(iced::widget::image::Handle::from_bytes(bytes)),
+                    );
+                }
+                Ok(_) => {
+                    self.image_cache
+                        .insert(attachment_id, Err(images::load_failed().to_string()));
+                }
+                Err(e) => {
+                    self.image_cache.insert(attachment_id, Err(e.reason()));
+                }
+            },
             Message::ThreadLoaded {
                 group_id,
                 root_message_id,
@@ -4033,6 +4200,21 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let base = self.view_inner();
+        if let Some(lb) = &self.lightbox {
+            let t = self.skin();
+            return iced::widget::stack![
+                base,
+                view::image_lightbox(&t, lb, &self.image_cache).map(Message::Ui),
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into();
+        }
+        base
+    }
+
+    fn view_inner(&self) -> Element<'_, Message> {
         let t = self.skin();
         if let Some(g) = &self.gallery {
             return self.gallery_view(&t, g);
@@ -4838,6 +5020,8 @@ impl App {
                         in_group,
                         me,
                         &self.removing_queue_ids,
+                        &self.image_cache,
+                        self.narrow(),
                     ));
                     prev_date = false;
                 }
@@ -5014,6 +5198,40 @@ impl App {
                 );
             }
         }
+        if let Some(strip) = self.composer_images.get(id) {
+            if !strip.is_empty() || strip.error.is_some() {
+                south = south.push(
+                    container(view::composer_image_strip(t, strip).map(Message::Ui))
+                        .width(Fill)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: side,
+                            bottom: 4.0,
+                            left: side,
+                        }),
+                );
+            }
+        }
+        south = south.push(
+            container(
+                row![button(
+                    text(format!("+ {}", images::add_images()))
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text2)),
+                )
+                .padding([4.0, 8.0])
+                .style(|_: &iced::Theme, _| button::Style::default())
+                .on_press(Message::Ui(Action::ImagePick)),]
+                .spacing(6.0),
+            )
+            .width(Fill)
+            .padding(Padding {
+                top: 2.0,
+                right: side,
+                bottom: 2.0,
+                left: side,
+            }),
+        );
         south = south.push(
             container(
                 view::composer(
@@ -5178,6 +5396,8 @@ fn group_view<'a>(
     in_group: bool,
     me: Option<&str>,
     removing_queue_ids: &std::collections::HashSet<String>,
+    image_cache: &'a HashMap<String, Result<iced::widget::image::Handle, String>>,
+    narrow: bool,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
@@ -5194,6 +5414,8 @@ fn group_view<'a>(
                 in_group,
                 me,
                 removing_queue_ids,
+                image_cache,
+                narrow,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -5229,6 +5451,8 @@ fn group_view<'a>(
                 in_group,
                 me,
                 removing_queue_ids,
+                image_cache,
+                narrow,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -5301,6 +5525,8 @@ fn item_view<'a>(
     in_group: bool,
     me: Option<&str>,
     removing_queue_ids: &std::collections::HashSet<String>,
+    image_cache: &'a HashMap<String, Result<iced::widget::image::Handle, String>>,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -5319,8 +5545,22 @@ fn item_view<'a>(
             body,
             thread_reply_count,
             thread_last_reply_at,
+            images,
         } => {
-            let b = bubble(text(body).size(t.chat.mine_size).color(own_text).into());
+            let b: Element<'a, Message> = if images.is_empty() {
+                bubble(text(body).size(t.chat.mine_size).color(own_text).into())
+            } else {
+                let mut col = column![].spacing(6.0).align_x(Alignment::End);
+                col = col.push(
+                    view::message_image_grid(t, images, image_cache, narrow).map(Message::Ui),
+                );
+                if !body.trim().is_empty() {
+                    col = col.push(bubble(
+                        text(body).size(t.chat.mine_size).color(own_text).into(),
+                    ));
+                }
+                col.into()
+            };
             if in_group {
                 column![
                     b,
@@ -5713,6 +5953,59 @@ fn delivery_view<'a>(t: &Skin, card: &'a DeliveryCard, width: f32) -> Element<'a
         .width(Fill)
         .style(view::card_style(*t))
         .into()
+}
+
+/// Wave 2 P1-2: zero-dependency native image file picker for desktop platforms.
+fn pick_image_files() -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                r#"set fs to choose file of type {"public.png","public.jpeg","public.webp","com.compuserve.gif"} with multiple selections allowed"#,
+                "-e",
+                r#"set res to """#,
+                "-e",
+                "repeat with f in fs",
+                "-e",
+                "set res to res & POSIX path of f & linefeed",
+                "-e",
+                "end repeat",
+                "-e",
+                "return res",
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                return String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect();
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif",
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                return String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
