@@ -619,6 +619,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ProcessWorkedUnder1 => "用了不到 1 秒",
         Key::ProcessSecs => "{0} 秒",
         Key::ProcessMins => "{0} 分 {1} 秒",
+        Key::ProcessHours => "{0} 小时 {1} 分",
         Key::WorkingRowOne => "{0} 在处理…",
         Key::WorkingRowTwo => "{0} 和 {1} 在处理…",
         Key::WorkingRowMany => "{0} 和另外 {1} 个",

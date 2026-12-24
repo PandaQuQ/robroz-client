@@ -485,13 +485,13 @@ mod tests {
         let now = start + 2 * 60 * 60 + 5 * 60;
         {
             let _en = scoped(Locale::En);
-            assert_eq!(card.process_line(now).as_deref(), Some("Working 125m 0s"));
+            assert_eq!(card.process_line(now).as_deref(), Some("Working 2h 5m"));
             assert_ne!(card.process_line(now).as_deref(), Some("Working under 1s"));
         }
         let _zh = scoped(Locale::Zh);
         assert_eq!(
             card.process_line(now).as_deref(),
-            Some("处理中 125 分 0 秒")
+            Some("处理中 2 小时 5 分")
         );
         assert_ne!(card.process_line(now).as_deref(), Some("处理中不到 1 秒"));
     }
