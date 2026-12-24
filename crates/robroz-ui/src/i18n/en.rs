@@ -1276,5 +1276,25 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::Syncing => "Syncing…",
         // 连接太多了，稍后自动重试  [approved, UI姐 C3]
         Key::TooManyStreams => "Too many connections. Retrying shortly.",
+        // Needs UI review.
+        Key::TasksEntry => "Tasks",
+        // Needs UI review.
+        Key::TasksTitle => "All tasks",
+        // Needs UI review.
+        Key::TasksFilterAll => "All",
+        // Needs UI review.
+        Key::TasksFilterRunning => "Running",
+        // Needs UI review.
+        Key::TasksFilterBlocked => "Needs action",
+        // Needs UI review.
+        Key::TasksFilterQueued => "Queued",
+        // Needs UI review.
+        Key::TasksEmpty => "No active tasks right now",
+        // Needs UI review.
+        Key::TasksEmptyFilter => "No tasks match this filter",
+        // Needs UI review.
+        Key::TasksRefresh => "Refresh",
+        // Needs UI review.
+        Key::TasksOpenHint => "Open chat",
     }
 }

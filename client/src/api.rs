@@ -67,6 +67,24 @@ pub mod paths {
     pub fn skill(slug: &str) -> String {
         format!("/api/skills/{slug}")
     }
+    /// contract-v0.4.4 P0-3: cross-session task overview (`GET /api/tasks`).
+    pub fn tasks(status: Option<&str>, limit: Option<usize>, cursor: Option<&str>) -> String {
+        let mut params: Vec<String> = Vec::new();
+        if let Some(s) = status.filter(|s| !s.is_empty()) {
+            params.push(format!("status={s}"));
+        }
+        if let Some(n) = limit {
+            params.push(format!("limit={n}"));
+        }
+        if let Some(c) = cursor.filter(|c| !c.is_empty()) {
+            params.push(format!("cursor={c}"));
+        }
+        if params.is_empty() {
+            "/api/tasks".to_string()
+        } else {
+            format!("/api/tasks?{}", params.join("&"))
+        }
+    }
     /// robroz#71: enable (PUT) or disable (DELETE) a skill in a group.
     pub fn group_skill(group_id: &str, slug: &str) -> String {
         format!("/api/groups/{group_id}/skills/{slug}")
@@ -582,6 +600,13 @@ pub trait CardApi: Send + Sync {
     fn update_skill(&self, slug: &str, title: &str, instruction: &str) -> Result<Skill, ApiError>;
     /// 删除: soft delete; already gone is fine (204).
     fn forget_skill(&self, slug: &str) -> Result<(), ApiError>;
+    /// P0-3: cross-session task overview (`GET /api/tasks`).
+    fn list_tasks(
+        &self,
+        status: Option<&str>,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::CrossSessionTasks, ApiError>;
     /// Enable or disable a kept skill in this group.
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError>;
     /// Skills this group has turned on (robroz#75). Missing group is 404.
@@ -1037,6 +1062,15 @@ impl CardApi for HttpApi {
 
     fn forget_skill(&self, slug: &str) -> Result<(), ApiError> {
         self.delete(&paths::skill(slug)).map(|_| ())
+    }
+
+    fn list_tasks(
+        &self,
+        status: Option<&str>,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::CrossSessionTasks, ApiError> {
+        decode(&self.get(&paths::tasks(status, limit, cursor))?)
     }
 
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError> {
@@ -1606,6 +1640,78 @@ impl CardApi for FakeApi {
             .expect("fake skill enable lock")
             .retain(|(_, s)| s != slug);
         Ok(())
+    }
+
+    fn list_tasks(
+        &self,
+        status: Option<&str>,
+        limit: Option<usize>,
+        _cursor: Option<&str>,
+    ) -> Result<robroz_contract::CrossSessionTasks, ApiError> {
+        let allowed: Vec<&str> = status
+            .unwrap_or("queued,running,blocked")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let cap = limit.unwrap_or(50).min(200);
+        let tasks = vec![
+            robroz_contract::CrossSessionTask {
+                id: "task-demo-blocked".into(),
+                group_id: "g-demo".into(),
+                group_name: "Demo Room".into(),
+                is_dm: false,
+                assignee_bot_id: "bro-1".into(),
+                assignee_bot_name: "Bro".into(),
+                prompt: "Approve deployment".into(),
+                state: robroz_contract::TaskState::Blocked,
+                created_at: "2026-12-24T20:00:00Z".into(),
+                updated_at: "2026-12-24T20:02:00Z".into(),
+                deep_link: robroz_contract::task_deep_link("task-demo-blocked"),
+            },
+            robroz_contract::CrossSessionTask {
+                id: "task-demo-running".into(),
+                group_id: "g-demo".into(),
+                group_name: "Demo Room".into(),
+                is_dm: false,
+                assignee_bot_id: "bro-1".into(),
+                assignee_bot_name: "Bro".into(),
+                prompt: "Run integration tests".into(),
+                state: robroz_contract::TaskState::Running,
+                created_at: "2026-12-24T20:00:00Z".into(),
+                updated_at: "2026-12-24T20:01:00Z".into(),
+                deep_link: robroz_contract::task_deep_link("task-demo-running"),
+            },
+            robroz_contract::CrossSessionTask {
+                id: "task-demo-queued".into(),
+                group_id: "g-demo".into(),
+                group_name: "Demo Room".into(),
+                is_dm: false,
+                assignee_bot_id: "bro-1".into(),
+                assignee_bot_name: "Bro".into(),
+                prompt: "Publish release notes".into(),
+                state: robroz_contract::TaskState::Queued,
+                created_at: "2026-12-24T20:00:00Z".into(),
+                updated_at: "2026-12-24T20:00:30Z".into(),
+                deep_link: robroz_contract::task_deep_link("task-demo-queued"),
+            },
+        ]
+        .into_iter()
+        .filter(|t| {
+            let s = match t.state {
+                robroz_contract::TaskState::Queued => "queued",
+                robroz_contract::TaskState::Running => "running",
+                robroz_contract::TaskState::Blocked => "blocked",
+                robroz_contract::TaskState::Done => "done",
+            };
+            allowed.contains(&s)
+        })
+        .take(cap)
+        .collect();
+        Ok(robroz_contract::CrossSessionTasks {
+            tasks,
+            next_cursor: None,
+        })
     }
 
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError> {
@@ -3507,6 +3613,24 @@ mod tests {
         assert_eq!(
             paths::queue_remove("queue:m1"),
             "/api/queue/queue:m1/remove"
+        );
+    }
+
+    #[test]
+    fn global_tasks_paths_and_fake_api() {
+        assert_eq!(paths::tasks(None, None, None), "/api/tasks");
+        assert_eq!(
+            paths::tasks(Some("running,blocked"), Some(25), Some("cur1")),
+            "/api/tasks?status=running,blocked&limit=25&cursor=cur1"
+        );
+        let api = FakeApi::new(vec![]);
+        let all = api.list_tasks(None, None, None).unwrap();
+        assert_eq!(all.tasks.len(), 3);
+        let blocked = api.list_tasks(Some("blocked"), Some(10), None).unwrap();
+        assert_eq!(blocked.tasks.len(), 1);
+        assert_eq!(
+            blocked.tasks[0].deep_link,
+            "robroz://task/task-demo-blocked"
         );
     }
 

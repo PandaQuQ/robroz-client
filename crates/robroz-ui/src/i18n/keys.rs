@@ -611,6 +611,16 @@ pub enum Key {
     Reconnecting,
     Syncing,
     TooManyStreams,
+    TasksEntry,
+    TasksTitle,
+    TasksFilterAll,
+    TasksFilterRunning,
+    TasksFilterBlocked,
+    TasksFilterQueued,
+    TasksEmpty,
+    TasksEmptyFilter,
+    TasksRefresh,
+    TasksOpenHint,
 }
 
 impl Key {
@@ -1216,5 +1226,15 @@ impl Key {
         Key::Reconnecting,
         Key::Syncing,
         Key::TooManyStreams,
+        Key::TasksEntry,
+        Key::TasksTitle,
+        Key::TasksFilterAll,
+        Key::TasksFilterRunning,
+        Key::TasksFilterBlocked,
+        Key::TasksFilterQueued,
+        Key::TasksEmpty,
+        Key::TasksEmptyFilter,
+        Key::TasksRefresh,
+        Key::TasksOpenHint,
     ];
 }
