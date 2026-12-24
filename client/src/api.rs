@@ -152,6 +152,32 @@ pub mod paths {
         format!("/api/groups/{group_id}/say")
     }
 
+    /// Wave 2 P1-1: list threads in a group.
+    pub fn group_threads(group_id: &str) -> String {
+        format!("/api/groups/{group_id}/threads")
+    }
+
+    /// Wave 2 P1-1: root message + paginated replies for one thread.
+    pub fn group_thread(
+        group_id: &str,
+        root_message_id: &str,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> String {
+        let mut url = format!("/api/groups/{group_id}/threads/{root_message_id}");
+        let mut sep = '?';
+        if let Some(n) = limit {
+            url.push(sep);
+            url.push_str(&format!("limit={n}"));
+            sep = '&';
+        }
+        if let Some(c) = cursor.filter(|c| !c.is_empty()) {
+            url.push(sep);
+            url.push_str(&format!("cursor={c}"));
+        }
+        url
+    }
+
     pub fn queue_remove(id: &str) -> String {
         format!("/api/queue/{id}/remove")
     }
@@ -252,11 +278,24 @@ pub mod bodies {
         say_append(body, None)
     }
 
+    /// Wave 2 P1-1: `{"body":…,"threadRootId":…}`.
+    pub fn say_in_thread(body: &str, root_message_id: &str) -> String {
+        serde_json::to_string(&Say {
+            append_to_task_id: None,
+            body: body.to_string(),
+            thread_root_id: Some(root_message_id.to_string()),
+            image_ids: None,
+        })
+        .expect("serialize say_in_thread")
+    }
+
     /// `{"body":…,"appendToTaskId"?:…}`.
     pub fn say_append(body: &str, append_to_task_id: Option<&str>) -> String {
         serde_json::to_string(&Say {
             append_to_task_id: append_to_task_id.map(str::to_string),
             body: body.to_string(),
+            thread_root_id: None,
+            image_ids: None,
         })
         .expect("serialize say")
     }
@@ -615,6 +654,25 @@ pub trait CardApi: Send + Sync {
         limit: Option<usize>,
         cursor: Option<&str>,
     ) -> Result<robroz_contract::CrossSessionTasks, ApiError>;
+    /// Wave 2 P1-1: list active threads in a group.
+    #[allow(dead_code)]
+    fn list_group_threads(&self, group_id: &str)
+        -> Result<robroz_contract::GroupThreads, ApiError>;
+    /// Wave 2 P1-1: fetch root message + paginated replies for one thread.
+    fn get_thread_events(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::ThreadEvents, ApiError>;
+    /// Wave 2 P1-1: send a reply inside a group message's topic thread.
+    fn say_in_thread(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        body: &str,
+    ) -> Result<Said, ApiError>;
     /// P0-2: list scripts attached to a skill.
     fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError>;
     /// P0-2: create or replace one script on a skill.
@@ -1092,6 +1150,40 @@ impl CardApi for HttpApi {
         decode(&self.get(&paths::tasks(status, limit, cursor))?)
     }
 
+    fn list_group_threads(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::GroupThreads, ApiError> {
+        decode(&self.get(&paths::group_threads(group_id))?)
+    }
+
+    fn get_thread_events(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::ThreadEvents, ApiError> {
+        decode(&self.get(&paths::group_thread(
+            group_id,
+            root_message_id,
+            limit,
+            cursor,
+        ))?)
+    }
+
+    fn say_in_thread(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        body: &str,
+    ) -> Result<Said, ApiError> {
+        decode(&self.post(
+            &paths::say(group_id),
+            Some(bodies::say_in_thread(body, root_message_id)),
+        )?)
+    }
+
     fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError> {
         decode(&self.get(&paths::skill_scripts(slug))?)
     }
@@ -1496,6 +1588,10 @@ impl CardApi for FakeApi {
                 created_at: chrono::Utc::now().to_rfc3339(),
                 author_name: None,
                 author_user_id: None,
+                thread_root_id: None,
+                thread_reply_count: None,
+                thread_last_reply_at: None,
+                images: None,
             },
             task: route.map(|(bot, prompt)| Task {
                 id: format!("fake-task-{}", uuid_ish()),
@@ -1677,6 +1773,68 @@ impl CardApi for FakeApi {
             .expect("fake skill enable lock")
             .retain(|(_, s)| s != slug);
         Ok(())
+    }
+
+    fn list_group_threads(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::GroupThreads, ApiError> {
+        Ok(robroz_contract::GroupThreads {
+            group_id: group_id.to_string(),
+            threads: Vec::new(),
+        })
+    }
+
+    fn get_thread_events(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        _limit: Option<usize>,
+        _cursor: Option<&str>,
+    ) -> Result<robroz_contract::ThreadEvents, ApiError> {
+        Ok(robroz_contract::ThreadEvents {
+            group_id: group_id.to_string(),
+            root_message: robroz_contract::Message {
+                id: root_message_id.to_string(),
+                kind: robroz_contract::MessageKind::Text,
+                body: "Root message".into(),
+                created_at: "2026-12-24T20:30:00Z".into(),
+                author_user_id: None,
+                author_name: None,
+                thread_root_id: None,
+                thread_reply_count: Some(0),
+                thread_last_reply_at: None,
+                images: None,
+            },
+            events: Vec::new(),
+            reply_count: 0,
+            next_cursor: None,
+        })
+    }
+
+    fn say_in_thread(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        body: &str,
+    ) -> Result<Said, ApiError> {
+        Ok(Said {
+            message: robroz_contract::Message {
+                id: format!("msg-thread-{root_message_id}"),
+                kind: robroz_contract::MessageKind::Text,
+                body: body.to_string(),
+                created_at: "2026-12-24T20:35:00Z".into(),
+                author_user_id: None,
+                author_name: None,
+                thread_root_id: Some(root_message_id.to_string()),
+                thread_reply_count: None,
+                thread_last_reply_at: None,
+                images: None,
+            },
+            task: None,
+            appended_to_task_id: None,
+            queue_id: None,
+        })
     }
 
     fn list_tasks(

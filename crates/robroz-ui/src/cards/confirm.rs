@@ -294,6 +294,10 @@ mod tests {
             created_at: "2026-11-20T01:50:00.000Z".into(),
             author_name: None,
             author_user_id: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         };
         assert!(ConfirmCard::from_event(&msg).is_none());
     }

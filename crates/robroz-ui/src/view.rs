@@ -34,6 +34,7 @@ use crate::cards::secret;
 use crate::cards::skills::{self, Book as SkillBook};
 use crate::cards::status::{self, Dot};
 use crate::cards::tasks::{self, TaskFilter, TasksBook};
+use crate::cards::threads::{self, ThreadDrawer};
 use crate::cards::{
     split_call_summary, split_skill_script_summary, ApprovalCard, Card, ChoiceCard, DraftCard,
 };
@@ -46,6 +47,20 @@ use crate::widgets::{CheckBox, Rings, Toggle};
 /// What a click on a new card or the routines panel asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Wave 2 P1-1: open a group message's topic thread drawer.
+    ThreadOpen {
+        root_message_id: String,
+    },
+    /// Wave 2 P1-1: close the open thread drawer.
+    ThreadClose,
+    /// Wave 2 P1-1: retry loading the open thread.
+    ThreadRetry,
+    /// Wave 2 P1-1: edit the thread drawer's independent composer draft.
+    ThreadDraftChanged(String),
+    /// Wave 2 P1-1: send the thread drawer's reply.
+    ThreadSend,
+    /// Wave 2 P1-1: toggle expanding a long root message in the thread drawer.
+    ThreadToggleRootExpand,
     /// Wave 1 P0-3: open the global tasks drawer/page.
     TasksOpen,
     /// Wave 1 P0-3: switch the global tasks filter tab.
@@ -2842,6 +2857,263 @@ fn about_empty<'a>(t: &Skin, copy: &'static str) -> Element<'a, Action> {
 /// near-full note.
 
 /// Wave 1 P0-3: cross-session task overview drawer/panel (`GET /api/tasks`).
+
+/// Wave 2 P1-1: thread entry below a group message bubble.
+/// - `reply_count == 0`: subtle `回复话题` button (`text3` -> hover `text2`).
+/// - `reply_count > 0`: single-line pill (`sunken` bg + `1px border` + `radius 8`, hover `border2`).
+pub fn thread_entry<'a>(
+    t: &Skin,
+    root_message_id: &'a str,
+    reply_count: u32,
+    last_reply_at: Option<&'a str>,
+    unread: bool,
+) -> Element<'a, Action> {
+    let root_id = root_message_id.to_string();
+    if reply_count == 0 {
+        let fg = color(t.palette.text3);
+        let fg_hover = color(t.palette.text2);
+        return button(text(threads::REPLY_ACTION).size(t.type_.foot))
+            .padding([2.0, 6.0])
+            .style(move |_: &IcedTheme, status| button::Style {
+                background: None,
+                text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    fg_hover
+                } else {
+                    fg
+                },
+                ..Default::default()
+            })
+            .on_press(Action::ThreadOpen {
+                root_message_id: root_id,
+            })
+            .into();
+    }
+    let mut inner = row![].spacing(6.0).align_y(Alignment::Center);
+    if unread {
+        inner = inner.push(rgb_dot(t, t.palette.accent));
+    }
+    inner = inner.push(
+        text(threads::format_reply_count(reply_count))
+            .size(t.type_.foot)
+            .font(semibold())
+            .color(color(t.palette.accent)),
+    );
+    if let Some(ts) = last_reply_at {
+        inner = inner.push(text(ts).size(t.type_.foot).color(color(t.palette.text3)));
+    }
+    let bg = color(t.palette.sunken);
+    let bd = color(t.palette.border);
+    let bd_hover = color(t.palette.border2);
+    button(inner)
+        .padding([4.0, 8.0])
+        .style(move |_: &IcedTheme, status| button::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    bd_hover
+                } else {
+                    bd
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Action::ThreadOpen {
+            root_message_id: root_id,
+        })
+        .into()
+}
+
+/// Wave 2 P1-1: right-side thread drawer (wide >=960px) or full-width secondary page (narrow).
+pub fn thread_drawer<'a>(t: &Skin, drawer: &'a ThreadDrawer, narrow: bool) -> Element<'a, Action> {
+    let close_label = if narrow { "←" } else { "×" };
+    let header_bar = container(
+        row![
+            text(threads::TITLE)
+                .size(t.type_.body)
+                .font(bold())
+                .color(color(t.palette.text)),
+            text(threads::format_reply_count(drawer.reply_count))
+                .size(t.type_.foot)
+                .color(color(t.palette.text3)),
+            Space::new().width(Fill),
+            btn(
+                t,
+                close_label.to_string(),
+                Look::Secondary,
+                Leading::None,
+                Some(Action::ThreadClose),
+            ),
+        ]
+        .spacing(8.0)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .padding([10.0, 12.0])
+    .width(Fill);
+
+    let mut body = column![].spacing(10.0).width(Fill);
+
+    if let Some(root) = &drawer.root_message {
+        let lines: Vec<&str> = root.body.lines().collect();
+        let truncated = !drawer.root_expanded && lines.len() > 6;
+        let shown = if truncated {
+            format!(
+                "{}…",
+                lines[..6].join(
+                    "
+"
+                )
+            )
+        } else {
+            root.body.clone()
+        };
+        let mut root_col =
+            column![text(shown).size(t.type_.body).color(color(t.palette.text)),].spacing(6.0);
+        if truncated || (drawer.root_expanded && lines.len() > 6) {
+            let toggle = button(
+                text(if drawer.root_expanded { "▲" } else { "▼" })
+                    .size(t.type_.foot)
+                    .color(color(t.palette.accent)),
+            )
+            .padding([2.0, 4.0])
+            .style(|_: &IcedTheme, _| button::Style::default())
+            .on_press(Action::ThreadToggleRootExpand);
+            root_col = root_col.push(toggle);
+        }
+        let bg = color(t.palette.sunken);
+        let bd = color(t.palette.border);
+        body = body.push(container(root_col).padding([10.0, 12.0]).width(Fill).style(
+            move |_: &IcedTheme| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: bd,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            },
+        ));
+        body = body.push(rule(t));
+    }
+
+    if let Some(err) = drawer.error.as_deref() {
+        body = body.push(
+            row![
+                inline_note(t, err),
+                btn(
+                    t,
+                    tasks::REFRESH.into(),
+                    Look::Secondary,
+                    Leading::None,
+                    (!drawer.loading).then_some(Action::ThreadRetry),
+                ),
+            ]
+            .spacing(8.0)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    if drawer.events.is_empty() && !drawer.loading {
+        body = body.push(
+            container(
+                text(threads::EMPTY)
+                    .size(t.type_.empty_hint)
+                    .color(color(t.palette.text3)),
+            )
+            .padding([12.0, 4.0]),
+        );
+    } else {
+        for ev in &drawer.events {
+            if let robroz_contract::Event::Message {
+                body: text_body,
+                author_name,
+                ..
+            } = ev
+            {
+                let bg = color(t.palette.surface);
+                let bd = color(t.palette.border);
+                let mut msg_col = column![].spacing(4.0);
+                if let Some(name) = author_name.as_deref().filter(|n| !n.is_empty()) {
+                    msg_col = msg_col.push(
+                        text(name)
+                            .size(t.type_.foot)
+                            .font(semibold())
+                            .color(color(t.palette.text2)),
+                    );
+                }
+                msg_col = msg_col.push(
+                    text(text_body.as_str())
+                        .size(t.type_.body)
+                        .color(color(t.palette.text)),
+                );
+                body = body.push(container(msg_col).padding([8.0, 12.0]).width(Fill).style(
+                    move |_: &IcedTheme| container::Style {
+                        background: Some(bg.into()),
+                        border: Border {
+                            color: bd,
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+    }
+
+    let list = scrollable(container(body).padding([8.0, 12.0]).width(Fill))
+        .height(Fill)
+        .width(Fill);
+
+    let mut input = text_input(threads::COMPOSER_PLACEHOLDER.as_str(), &drawer.draft)
+        .size(t.type_.body)
+        .padding([8.0, 10.0]);
+    if !drawer.sending {
+        input = input
+            .on_input(Action::ThreadDraftChanged)
+            .on_submit(Action::ThreadSend);
+    }
+    let composer = container(
+        row![
+            input.width(Fill),
+            btn(
+                t,
+                "↑".to_string(),
+                Look::Primary,
+                Leading::None,
+                drawer.can_send().then_some(Action::ThreadSend),
+            ),
+        ]
+        .spacing(8.0)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .padding([8.0, 12.0])
+    .width(Fill);
+
+    let bg = color(t.palette.surface);
+    let bd = color(t.palette.border);
+    container(
+        column![header_bar, rule(t), list, rule(t), composer]
+            .height(Fill)
+            .width(Fill),
+    )
+    .height(Fill)
+    .width(Fill)
+    .style(move |_: &IcedTheme| container::Style {
+        background: Some(bg.into()),
+        border: Border {
+            color: bd,
+            width: if narrow { 0.0 } else { 1.0 },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'a, Action> {
     let mut root = column![].spacing(12.0).width(Fill);
     if titled {
@@ -2899,7 +3171,7 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
     .spacing(8.0)
     .align_y(Alignment::Center)
     .width(Fill);
-    root = root.push(filter_bar);
+    root = root.push(filter_bar.wrap());
 
     if let Some(err) = book.error.as_deref() {
         root = root.push(inline_note(t, err));
@@ -2977,6 +3249,7 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
             } else {
                 t.palette.border
             });
+            let bd_hover = color(t.palette.border2);
             let card_btn = button(row_content)
                 .padding([10.0, 12.0])
                 .width(Fill)
@@ -2991,7 +3264,7 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
                         ..Default::default()
                     };
                     if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        style.border.color = bd;
+                        style.border.color = if is_blocked { bd } else { bd_hover };
                     }
                     style
                 })

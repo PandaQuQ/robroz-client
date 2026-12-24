@@ -230,6 +230,10 @@ mod tests {
             created_at: "2026-10-07T19:00:00Z".into(),
             author_user_id: None,
             author_name: None,
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         };
         assert_eq!(Reminder::from_event(&msg), None);
     }

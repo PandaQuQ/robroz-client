@@ -287,6 +287,8 @@ impl Conn {
         let payload = serde_json::to_string(&Say {
             body: body.to_string(),
             append_to_task_id: append_to_task_id.map(str::to_string),
+            thread_root_id: None,
+            image_ids: None,
         })
         .expect("serialize say");
         match self.send(

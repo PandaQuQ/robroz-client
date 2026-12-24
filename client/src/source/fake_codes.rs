@@ -28,6 +28,10 @@ fn say(id: &str, body: &str, hm: &str) -> GroupEvent {
             created_at: ts(hm),
             author_user_id: Some(FAKE_ME_ID.into()),
             author_name: Some(FAKE_ME_NAME.into()),
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         },
         approval_extras: None,
     }

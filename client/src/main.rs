@@ -46,6 +46,7 @@ use robroz_ui::cards::confirm::{self, ConfirmState, Fold};
 use robroz_ui::cards::interact::{CardUi, Note};
 use robroz_ui::cards::mcp::{self, Book as McpBook};
 use robroz_ui::cards::memories::Book;
+use robroz_ui::cards::threads::ThreadDrawer;
 
 use robroz_ui::cards::model::{self as model_page, Current as ModelCurrent, Page as ModelPage};
 use robroz_ui::cards::review_rules::{self, Page as ReviewRulesPage, Rule as ReviewRule};
@@ -311,6 +312,18 @@ enum Page {
 enum Message {
     OpenRoutines,
     OpenTasks,
+    /// Wave 2 P1-1: thread root + replies loaded.
+    ThreadLoaded {
+        group_id: String,
+        root_message_id: String,
+        result: Result<robroz_contract::ThreadEvents, ApiError>,
+    },
+    /// Wave 2 P1-1: reply sent inside the open thread.
+    ThreadReplied {
+        group_id: String,
+        root_message_id: String,
+        result: Result<robroz_contract::Said, ApiError>,
+    },
     TasksLoaded(Result<robroz_contract::CrossSessionTasks, ApiError>),
     OpenMemories,
     OpenAbout,
@@ -681,6 +694,8 @@ struct App {
     about_draft: iced::widget::text_editor::Content,
     /// 技能 page (robroz#71).
     skills: SkillBook,
+    /// Wave 2 P1-1: currently open group-chat topic thread drawer.
+    thread: Option<ThreadDrawer>,
     tasks: TasksBook,
     pending_task_jump: Option<(String, String)>,
     /// MCP page (robroz#81).
@@ -882,6 +897,7 @@ impl App {
             memories: Book::default(),
             about_draft: iced::widget::text_editor::Content::new(),
             skills: SkillBook::default(),
+            thread: None,
             tasks: TasksBook::default(),
             pending_task_jump: None,
             mcp: McpBook::default(),
@@ -975,6 +991,9 @@ impl App {
 
     /// Open a chat: select it, drop its badge, tell the host it is read.
     fn open_chat(&mut self, group: String) -> Task<Message> {
+        if self.thread.as_ref().is_some_and(|d| d.group_id != group) {
+            self.thread = None;
+        }
         self.settings_return = false;
         if self.selected.as_deref() != Some(group.as_str()) {
             // A new subscription starts for this chat; poll fast until it is up.
@@ -2324,6 +2343,91 @@ impl App {
                 Task::none()
             }
             Action::OpenChat { group } => self.open_chat(group),
+            Action::ThreadOpen { root_message_id } => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                self.thread = Some(ThreadDrawer::open(
+                    group_id.clone(),
+                    root_message_id.clone(),
+                ));
+                let gid = group_id.clone();
+                let rid = root_message_id.clone();
+                let job = call(&self.api, move |api| {
+                    api.get_thread_events(
+                        &gid,
+                        &rid,
+                        Some(robroz_contract::THREAD_EVENTS_DEFAULT_LIMIT),
+                        None,
+                    )
+                });
+                return Task::perform(job, move |result| Message::ThreadLoaded {
+                    group_id,
+                    root_message_id,
+                    result,
+                });
+            }
+            Action::ThreadClose => {
+                self.thread = None;
+                return Task::none();
+            }
+            Action::ThreadToggleRootExpand => {
+                if let Some(d) = self.thread.as_mut() {
+                    d.root_expanded = !d.root_expanded;
+                }
+                return Task::none();
+            }
+            Action::ThreadDraftChanged(s) => {
+                if let Some(d) = self.thread.as_mut() {
+                    d.draft = s;
+                }
+                return Task::none();
+            }
+            Action::ThreadRetry => {
+                let Some(d) = self.thread.as_mut() else {
+                    return Task::none();
+                };
+                d.loading = true;
+                d.error = None;
+                let group_id = d.group_id.clone();
+                let root_message_id = d.root_message_id.clone();
+                let gid = group_id.clone();
+                let rid = root_message_id.clone();
+                let job = call(&self.api, move |api| {
+                    api.get_thread_events(
+                        &gid,
+                        &rid,
+                        Some(robroz_contract::THREAD_EVENTS_DEFAULT_LIMIT),
+                        None,
+                    )
+                });
+                return Task::perform(job, move |result| Message::ThreadLoaded {
+                    group_id,
+                    root_message_id,
+                    result,
+                });
+            }
+            Action::ThreadSend => {
+                let Some(d) = self.thread.as_mut() else {
+                    return Task::none();
+                };
+                if !d.can_send() {
+                    return Task::none();
+                }
+                let text = d.draft.trim().to_string();
+                d.sending = true;
+                d.error = None;
+                let group_id = d.group_id.clone();
+                let root_message_id = d.root_message_id.clone();
+                let gid = group_id.clone();
+                let rid = root_message_id.clone();
+                let job = call(&self.api, move |api| api.say_in_thread(&gid, &rid, &text));
+                return Task::perform(job, move |result| Message::ThreadReplied {
+                    group_id,
+                    root_message_id,
+                    result,
+                });
+            }
             Action::TasksOpen => return Task::done(Message::OpenTasks),
             Action::TasksFilter(filter) => {
                 self.tasks.filter = filter;
@@ -2803,6 +2907,34 @@ impl App {
                 self.page = Page::Tasks;
                 self.narrow_open = true;
                 return self.load_tasks();
+            }
+            Message::ThreadLoaded {
+                group_id,
+                root_message_id,
+                result,
+            } => {
+                if let Some(d) = self.thread.as_mut() {
+                    if d.group_id == group_id && d.root_message_id == root_message_id {
+                        match result {
+                            Ok(data) => d.loaded(data),
+                            Err(e) => d.failed(e.reason()),
+                        }
+                    }
+                }
+            }
+            Message::ThreadReplied {
+                group_id,
+                root_message_id,
+                result,
+            } => {
+                if let Some(d) = self.thread.as_mut() {
+                    if d.group_id == group_id && d.root_message_id == root_message_id {
+                        match result {
+                            Ok(said) => d.sent(said.message),
+                            Err(e) => d.failed(e.reason()),
+                        }
+                    }
+                }
             }
             Message::TasksLoaded(result) => match result {
                 Ok(page) => self.tasks.loaded(page),
@@ -3417,6 +3549,10 @@ impl App {
                             created_at: m.created_at,
                             author_name: None,
                             author_user_id: None,
+                            thread_root_id: None,
+                            thread_reply_count: None,
+                            thread_last_reply_at: None,
+                            images: None,
                         };
                         self.apply_event(group.clone(), &event);
                         // Pick up the new status card without waiting a tick.
@@ -4902,7 +5038,23 @@ impl App {
                 left: side,
             }),
         );
-        column![chrome, south].height(Fill).width(Fill).into()
+        let main_pane: Element<'_, Message> =
+            column![chrome, south].height(Fill).width(Fill).into();
+        if let Some(drawer) = self.thread.as_ref().filter(|d| d.group_id == *id) {
+            if self.width < 960.0 {
+                return view::thread_drawer(t, drawer, true).map(Message::Ui);
+            }
+            return row![
+                container(main_pane).width(Fill).height(Fill),
+                container(view::thread_drawer(t, drawer, false).map(Message::Ui))
+                    .width(Length::Fixed(360.0))
+                    .height(Fill),
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into();
+        }
+        main_pane
     }
 
     fn gallery_view<'a>(&'a self, t: &Skin, g: &'a Gallery) -> Element<'a, Message> {
@@ -5162,7 +5314,32 @@ fn item_view<'a>(
         container(e).width(Length::Fixed(card_w)).into()
     };
     match r {
-        Row::Text { body } => bubble(text(body).size(t.chat.mine_size).color(own_text).into()),
+        Row::Text {
+            id,
+            body,
+            thread_reply_count,
+            thread_last_reply_at,
+        } => {
+            let b = bubble(text(body).size(t.chat.mine_size).color(own_text).into());
+            if in_group {
+                column![
+                    b,
+                    view::thread_entry(
+                        t,
+                        id,
+                        *thread_reply_count,
+                        thread_last_reply_at.as_deref(),
+                        false,
+                    )
+                    .map(Message::Ui),
+                ]
+                .spacing(4.0)
+                .align_x(Alignment::End)
+                .into()
+            } else {
+                b
+            }
+        }
         Row::Attachment { kind, name } => bubble(
             row![
                 container(

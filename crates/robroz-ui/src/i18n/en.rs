@@ -1302,25 +1302,59 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::Syncing => "Syncing…",
         // 连接太多了，稍后自动重试  [approved, UI姐 C3]
         Key::TooManyStreams => "Too many connections. Retrying shortly.",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksEntry => "Tasks",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksTitle => "All tasks",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksFilterAll => "All",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksFilterRunning => "Running",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksFilterBlocked => "Needs action",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksFilterQueued => "Queued",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksEmpty => "No active tasks right now",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksEmptyFilter => "No tasks match this filter",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksRefresh => "Refresh",
-        // Needs UI review.
+        // P0-3 global tasks  [approved, UI姐 review]
         Key::TasksOpenHint => "Open chat",
+        // Needs UI review.
+        Key::HostSkillScriptNotFound => "Script not found.",
+        // Needs UI review.
+        Key::HostBadSkillScriptName => "Invalid script name (1-64 letters, digits, dots, underscores, or hyphens; cannot start with a dot or contain ..).",
+        // Needs UI review.
+        Key::HostBadSkillScriptRuntime => "Runtime must be sh, python, or node.",
+        // Needs UI review.
+        Key::HostSkillScriptTooLarge => "Script content cannot exceed 64 KiB.",
+        // Needs UI review.
+        Key::HostSkillScriptsLimit => "A skill can have at most 16 scripts.",
+        // Needs UI review.
+        Key::HostThreadNotFound => "Thread not found.",
+        // Needs UI review.
+        Key::HostBadThreadRoot => "Cannot nest a thread inside a reply. Reply to the root message.",
+        // Needs UI review.
+        Key::HostTooManyImages => "You can attach up to 9 images per message.",
+        // Needs UI review.
+        Key::HostImageTooLarge => "Each image must be 10 MiB or smaller.",
+        // Needs UI review.
+        Key::HostUnsupportedImageType => "Only PNG, JPEG, WebP, or GIF images are supported.",
+        // Needs UI review.
+        Key::HostImageAttachmentNotFound => "Image attachment not found.",
+        // 话题  [approved, UI姐 review]
+        Key::ThreadTitle => "Thread",
+        // 回复话题  [approved, UI姐 review]
+        Key::ThreadReplyAction => "Reply in thread",
+        // 1 条回复  [approved, UI姐 review]
+        Key::ThreadReplyCountOne => "1 reply",
+        // {0} 条回复  [approved, UI姐 review]
+        Key::ThreadReplyCountMany => "{0} replies",
+        // 回复此话题…  [approved, UI姐 review]
+        Key::ThreadComposerPlaceholder => "Reply in thread…",
+        // 还没有回复  [approved, UI姐 review]
+        Key::ThreadEmpty => "No replies yet",
     }
 }
