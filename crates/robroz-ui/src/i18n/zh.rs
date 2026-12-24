@@ -665,5 +665,15 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::Reconnecting => "正在重新连接",
         Key::Syncing => "同步中…",
         Key::TooManyStreams => "连接太多了，稍后自动重试",
+        Key::TasksEntry => "任务",
+        Key::TasksTitle => "全部任务",
+        Key::TasksFilterAll => "全部",
+        Key::TasksFilterRunning => "进行中",
+        Key::TasksFilterBlocked => "待处理",
+        Key::TasksFilterQueued => "排队中",
+        Key::TasksEmpty => "当前没有进行中的任务",
+        Key::TasksEmptyFilter => "当前筛选下没有任务",
+        Key::TasksRefresh => "刷新",
+        Key::TasksOpenHint => "跳转会话",
     }
 }

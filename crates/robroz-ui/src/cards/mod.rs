@@ -25,6 +25,7 @@ pub mod search;
 pub mod secret;
 pub mod skills;
 pub mod status;
+pub mod tasks;
 
 use robroz_contract::{ApprovalAction, ApprovalDecision, ChoiceOption, Event};
 

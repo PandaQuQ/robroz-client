@@ -33,6 +33,7 @@ use crate::cards::search;
 use crate::cards::secret;
 use crate::cards::skills::{self, Book as SkillBook};
 use crate::cards::status::{self, Dot};
+use crate::cards::tasks::{self, TaskFilter, TasksBook};
 use crate::cards::{
     split_call_summary, split_skill_script_summary, ApprovalCard, Card, ChoiceCard, DraftCard,
 };
@@ -45,6 +46,16 @@ use crate::widgets::{CheckBox, Rings, Toggle};
 /// What a click on a new card or the routines panel asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Wave 1 P0-3: open the global tasks drawer/page.
+    TasksOpen,
+    /// Wave 1 P0-3: switch the global tasks filter tab.
+    TasksFilter(TaskFilter),
+    /// Wave 1 P0-3: refresh `GET /api/tasks`.
+    TasksRefresh,
+    /// Wave 1 P0-3: follow a `robroz://task/{id}` deep link to its chat & card.
+    TaskOpenDeepLink {
+        deep_link: String,
+    },
     /// Single choice: send this option.
     Choose {
         card: String,
@@ -2829,6 +2840,175 @@ fn about_empty<'a>(t: &Skin, copy: &'static str) -> Element<'a, Action> {
 /// bar) and 「所有 bro 都记得」 (shared, one copy, a count). Design:
 /// robroz-design step4-about-me. `width` is the content width, to place the
 /// near-full note.
+
+/// Wave 1 P0-3: cross-session task overview drawer/panel (`GET /api/tasks`).
+pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'a, Action> {
+    let mut root = column![].spacing(12.0).width(Fill);
+    if titled {
+        root = root.push(
+            text(tasks::TITLE)
+                .size(t.type_.bot)
+                .font(bold())
+                .color(color(t.palette.text)),
+        );
+    }
+
+    let mut tabs = row![].spacing(4.0).align_y(Alignment::Center);
+    for tab in TaskFilter::ALL_TABS {
+        let active = book.filter == tab;
+        let count = book.count_for(tab);
+        let label = if count > 0 && tab != TaskFilter::All {
+            format!("{} ({count})", tab.label().as_str())
+        } else {
+            tab.label().as_str().to_string()
+        };
+        tabs = tabs.push(
+            button(text(label).size(t.type_.foot).font(if active {
+                semibold()
+            } else {
+                Font::DEFAULT
+            }))
+            .padding([5.0, 10.0])
+            .style(segment_button_style(*t, active))
+            .on_press(Action::TasksFilter(tab)),
+        );
+    }
+    let pill_bg = color(t.palette.sunken);
+    let pill_bd = color(t.palette.border);
+    let filter_bar = row![
+        container(tabs)
+            .padding(3.0)
+            .style(move |_: &IcedTheme| container::Style {
+                background: Some(pill_bg.into()),
+                border: Border {
+                    color: pill_bd,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            }),
+        Space::new().width(Fill),
+        btn(
+            t,
+            tasks::REFRESH.into(),
+            Look::Secondary,
+            Leading::None,
+            (!book.loading).then_some(Action::TasksRefresh),
+        ),
+    ]
+    .spacing(8.0)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    root = root.push(filter_bar);
+
+    if let Some(err) = book.error.as_deref() {
+        root = root.push(inline_note(t, err));
+    }
+
+    let shown = book.visible_tasks();
+    if shown.is_empty() {
+        let msg = if book.tasks.is_empty() {
+            tasks::EMPTY
+        } else {
+            tasks::EMPTY_FILTER
+        };
+        root = root.push(
+            container(
+                text(msg)
+                    .size(t.type_.empty_hint)
+                    .color(color(t.palette.text2)),
+            )
+            .padding([16.0, 4.0]),
+        );
+    } else {
+        let mut list = column![].spacing(8.0).width(Fill);
+        for task in shown {
+            let is_blocked = task.state == robroz_contract::TaskState::Blocked;
+            let dot = match task.state {
+                robroz_contract::TaskState::Blocked => Dot::Stuck,
+                robroz_contract::TaskState::Running => Dot::Waiting,
+                robroz_contract::TaskState::Queued => Dot::Void,
+                robroz_contract::TaskState::Done => Dot::Done,
+            };
+            let title = TasksBook::title_snippet(&task.prompt);
+            let row_content = row![
+                status_dot(t, dot),
+                column![
+                    text(title)
+                        .size(t.type_.body)
+                        .font(if is_blocked {
+                            semibold()
+                        } else {
+                            Font::DEFAULT
+                        })
+                        .color(color(t.palette.text)),
+                    row![
+                        text(task.group_name.as_str())
+                            .size(t.type_.foot)
+                            .color(color(if is_blocked {
+                                t.palette.accent
+                            } else {
+                                t.palette.text2
+                            })),
+                        text(task.assignee_bot_name.as_str())
+                            .size(t.type_.foot)
+                            .color(color(t.palette.text3)),
+                    ]
+                    .spacing(8.0)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(2.0)
+                .width(Fill),
+                text(tasks::OPEN_HINT)
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text3)),
+            ]
+            .spacing(10.0)
+            .align_y(Alignment::Center)
+            .width(Fill);
+
+            let bg = color(if is_blocked {
+                t.palette.sunken
+            } else {
+                t.palette.surface
+            });
+            let bd = color(if is_blocked {
+                t.palette.accent
+            } else {
+                t.palette.border
+            });
+            let card_btn = button(row_content)
+                .padding([10.0, 12.0])
+                .width(Fill)
+                .style(move |_: &IcedTheme, status| {
+                    let mut style = button::Style {
+                        background: Some(bg.into()),
+                        border: Border {
+                            color: bd,
+                            width: if is_blocked { 1.5 } else { 1.0 },
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    };
+                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        style.border.color = bd;
+                    }
+                    style
+                })
+                .on_press(Action::TaskOpenDeepLink {
+                    deep_link: task.deep_link.clone(),
+                });
+            list = list.push(card_btn);
+        }
+        root = root.push(list);
+    }
+
+    scrollable(container(root).padding([12.0, 16.0]).width(Fill))
+        .height(Fill)
+        .width(Fill)
+        .into()
+}
+
 pub fn about_panel<'a>(
     t: &Skin,
     book: &'a Book,
@@ -5070,6 +5250,7 @@ pub struct HomeList<'a> {
     pub me_name: Option<&'a str>,
     pub self_menu: bool,
     pub scale: f32,
+    pub active_tasks: usize,
 }
 
 fn translucent(rgb: crate::theme::Rgb, a: f32) -> Color {
@@ -5403,11 +5584,45 @@ pub fn group_menu_popover<'a>(t: &Skin, can_manage: bool, scale: f32) -> Element
 pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action> {
     use robroz_tokens::home as h;
     let mut rows = column![].spacing(0);
+    let mut tasks_btn_row = row![text(tasks::ENTRY)
+        .size(t.type_.body)
+        .font(semibold())
+        .color(color(t.palette.text)),]
+    .spacing(6.0)
+    .align_y(Alignment::Center);
+    if home.active_tasks > 0 {
+        let badge_bg = color(t.palette.accent);
+        let badge_fg = color(t.palette.on_accent);
+        tasks_btn_row = tasks_btn_row.push(
+            container(
+                text(home.active_tasks.to_string())
+                    .size(t.type_.foot)
+                    .font(semibold())
+                    .color(badge_fg),
+            )
+            .padding([1.0, 6.0])
+            .style(move |_: &IcedTheme| container::Style {
+                background: Some(badge_bg.into()),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+    }
+    let tasks_btn = button(tasks_btn_row)
+        .padding([6.0, 10.0])
+        .style(float_button_style(*t))
+        .on_press(Action::TasksOpen);
     rows = rows.push(
-        container(plus_button(t))
-            .width(Fill)
-            .align_x(Alignment::End)
-            .padding(8.0),
+        container(
+            row![tasks_btn, Space::new().width(Fill), plus_button(t)]
+                .align_y(Alignment::Center)
+                .width(Fill),
+        )
+        .width(Fill)
+        .padding(8.0),
     );
     let shown = home.list.matching(home.query);
     if home.list.is_empty() {

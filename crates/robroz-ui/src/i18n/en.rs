@@ -1059,31 +1059,31 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::SkillsLoading => "Loading",
         // 读不到  [approved, batch 2]
         Key::SkillsLoadFailed => "Couldn't load",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsHead => "Attached scripts",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsEmpty => "No attached scripts",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsAdd => "Add script",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsNamePlaceholder => "Filename, e.g. check.sh",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsContentPlaceholder => "Paste or write script content (max 64 KiB)",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsBadName => "Use 1–64 ASCII letters, digits, '.', '_', or '-' (no leading '.' or '..')",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsEmptyContent => "Script content can't be empty",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsTooLarge => "Script exceeds the 64 KiB limit",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsLimitReached => "A skill can have at most 16 scripts",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsDeleteAsk => "Delete this script?",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsCopiedSha => "SHA-256 copied",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::SkillsScriptsCopyShaHint => "Click to copy full SHA-256",
-        // Needs UI review.
+        // P0-2 skill scripts  [approved, UI姐 review]
         Key::ApprovalScriptCodeCollapsed => "Script code collapsed by default",
 
         // ---- Model settings page (cards/model.rs) ----
@@ -1302,5 +1302,25 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::Syncing => "Syncing…",
         // 连接太多了，稍后自动重试  [approved, UI姐 C3]
         Key::TooManyStreams => "Too many connections. Retrying shortly.",
+        // Needs UI review.
+        Key::TasksEntry => "Tasks",
+        // Needs UI review.
+        Key::TasksTitle => "All tasks",
+        // Needs UI review.
+        Key::TasksFilterAll => "All",
+        // Needs UI review.
+        Key::TasksFilterRunning => "Running",
+        // Needs UI review.
+        Key::TasksFilterBlocked => "Needs action",
+        // Needs UI review.
+        Key::TasksFilterQueued => "Queued",
+        // Needs UI review.
+        Key::TasksEmpty => "No active tasks right now",
+        // Needs UI review.
+        Key::TasksEmptyFilter => "No tasks match this filter",
+        // Needs UI review.
+        Key::TasksRefresh => "Refresh",
+        // Needs UI review.
+        Key::TasksOpenHint => "Open chat",
     }
 }

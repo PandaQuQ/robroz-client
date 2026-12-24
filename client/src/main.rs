@@ -53,6 +53,7 @@ use robroz_ui::cards::review_rules::{self, Page as ReviewRulesPage, Rule as Revi
 use robroz_ui::cards::routines::{RoutineRow, Routines};
 use robroz_ui::cards::search::{self as search_page, Current as SearchCurrent, Page as SearchPage};
 use robroz_ui::cards::skills::Book as SkillBook;
+use robroz_ui::cards::tasks::TasksBook;
 use robroz_ui::cards::{ApprovalCard, ApprovalExtras};
 use robroz_ui::cards::{ApprovalState, Card, ChoiceState, DraftState};
 use robroz_ui::conversations::Conversations;
@@ -276,6 +277,7 @@ struct Polled {
 enum Page {
     Group,
     Routines,
+    Tasks,
     Memories,
     /// 关于我: profile and what every bro remembers (v0.3).
     About,
@@ -308,6 +310,8 @@ enum Page {
 #[derive(Debug, Clone)]
 enum Message {
     OpenRoutines,
+    OpenTasks,
+    TasksLoaded(Result<robroz_contract::CrossSessionTasks, ApiError>),
     OpenMemories,
     OpenAbout,
     OpenSkills,
@@ -677,6 +681,8 @@ struct App {
     about_draft: iced::widget::text_editor::Content,
     /// 技能 page (robroz#71).
     skills: SkillBook,
+    tasks: TasksBook,
+    pending_task_jump: Option<(String, String)>,
     /// MCP page (robroz#81).
     mcp: McpBook,
     /// 联网搜索 page (robroz#76).
@@ -876,6 +882,8 @@ impl App {
             memories: Book::default(),
             about_draft: iced::widget::text_editor::Content::new(),
             skills: SkillBook::default(),
+            tasks: TasksBook::default(),
+            pending_task_jump: None,
             mcp: McpBook::default(),
             search: SearchPage::default(),
 
@@ -957,6 +965,12 @@ impl App {
 
     fn load_bros(&self) -> Task<Message> {
         Task::perform(call(&self.api, |api| api.bros()), Message::BrosLoaded)
+    }
+
+    fn load_tasks(&mut self) -> Task<Message> {
+        self.tasks.loading = true;
+        let job = call(&self.api, |api| api.list_tasks(None, Some(100), None));
+        Task::perform(job, Message::TasksLoaded)
     }
 
     /// Open a chat: select it, drop its badge, tell the host it is read.
@@ -2310,6 +2324,29 @@ impl App {
                 Task::none()
             }
             Action::OpenChat { group } => self.open_chat(group),
+            Action::TasksOpen => return Task::done(Message::OpenTasks),
+            Action::TasksFilter(filter) => {
+                self.tasks.filter = filter;
+                return Task::none();
+            }
+            Action::TasksRefresh => return self.load_tasks(),
+            Action::TaskOpenDeepLink { deep_link } => {
+                if let Some(task_id) = robroz_contract::parse_task_deep_link(&deep_link) {
+                    let task_id = task_id.to_string();
+                    if let Some(group_id) =
+                        self.tasks.find_by_id(&task_id).map(|t| t.group_id.clone())
+                    {
+                        let open = self.open_chat(group_id.clone());
+                        let already_loaded = self.feeds.contains_key(&group_id);
+                        if already_loaded {
+                            return Task::batch([open, Task::done(Message::JumpTo(task_id))]);
+                        }
+                        self.pending_task_jump = Some((group_id, task_id));
+                        return open;
+                    }
+                }
+                return Task::none();
+            }
             Action::BackToList => {
                 self.narrow_open = false;
                 self.settings_return = false;
@@ -2326,6 +2363,7 @@ impl App {
                         | Page::Model
                         | Page::Search
                         | Page::Mcp
+                        | Page::Tasks
                         | Page::Skills
                         | Page::Memories
                         | Page::About
@@ -2761,6 +2799,15 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::OpenTasks => {
+                self.page = Page::Tasks;
+                self.narrow_open = true;
+                return self.load_tasks();
+            }
+            Message::TasksLoaded(result) => match result {
+                Ok(page) => self.tasks.loaded(page),
+                Err(err) => self.tasks.failed(err.reason()),
+            },
             Message::OpenRoutines => {
                 self.page = Page::Routines;
                 self.narrow_open = true;
@@ -3491,6 +3538,22 @@ impl App {
                 match result {
                     Ok(groups) => {
                         let load = self.apply_loaded_groups(groups);
+                        let mut extra = vec![load];
+                        if !self.tasks.loading
+                            && self.tasks.tasks.is_empty()
+                            && self.tasks.error.is_none()
+                        {
+                            extra.push(self.load_tasks());
+                        }
+                        if let Some((gid, tid)) = self.pending_task_jump.clone() {
+                            if self.selected.as_deref() == Some(gid.as_str())
+                                && self.feeds.contains_key(&gid)
+                            {
+                                self.pending_task_jump = None;
+                                extra.push(Task::done(Message::JumpTo(tid)));
+                            }
+                        }
+                        let load = Task::batch(extra);
                         // `--fake` + `ROBROZ_PAGE=model`: then switch to the
                         // Model settings page (platform screenshots, see
                         // `.github/workflows/shots.yml`).
@@ -4322,6 +4385,7 @@ impl App {
                 me_name: self.me.as_ref().map(|m| m.name.as_str()),
                 self_menu: self.self_menu,
                 scale: self.scale,
+                active_tasks: self.tasks.active_badge_count(),
             },
         )
         .map(Message::Ui);
@@ -4479,6 +4543,15 @@ impl App {
                 self.settings_sub_back(),
                 view::about_panel(t, &self.memories, &self.about_draft, self.content_width(t))
                     .map(Message::Ui),
+                Message::Ui,
+            );
+        }
+        if self.page == Page::Tasks {
+            return view::settings_sub_page(
+                t,
+                robroz_ui::cards::tasks::TITLE.into(),
+                Action::BackToList,
+                view::tasks_panel(t, &self.tasks, false).map(Message::Ui),
                 Message::Ui,
             );
         }
