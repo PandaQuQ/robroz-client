@@ -85,6 +85,14 @@ pub mod paths {
             format!("/api/tasks?{}", params.join("&"))
         }
     }
+    /// contract-v0.4.4 P0-2: list scripts attached to a skill.
+    pub fn skill_scripts(slug: &str) -> String {
+        format!("/api/skills/{slug}/scripts")
+    }
+    /// contract-v0.4.4 P0-2: GET / PUT / DELETE one skill script.
+    pub fn skill_script(slug: &str, name: &str) -> String {
+        format!("/api/skills/{slug}/scripts/{name}")
+    }
     /// robroz#71: enable (PUT) or disable (DELETE) a skill in a group.
     pub fn group_skill(group_id: &str, slug: &str) -> String {
         format!("/api/groups/{group_id}/skills/{slug}")
@@ -607,6 +615,17 @@ pub trait CardApi: Send + Sync {
         limit: Option<usize>,
         cursor: Option<&str>,
     ) -> Result<robroz_contract::CrossSessionTasks, ApiError>;
+    /// P0-2: list scripts attached to a skill.
+    fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError>;
+    /// P0-2: create or replace one script on a skill.
+    fn upsert_skill_script(
+        &self,
+        slug: &str,
+        name: &str,
+        body: &robroz_contract::UpsertSkillScript,
+    ) -> Result<robroz_contract::SkillScript, ApiError>;
+    /// P0-2: delete one script from a skill (204; already gone is fine).
+    fn delete_skill_script(&self, slug: &str, name: &str) -> Result<(), ApiError>;
     /// Enable or disable a kept skill in this group.
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError>;
     /// Skills this group has turned on (robroz#75). Missing group is 404.
@@ -1071,6 +1090,24 @@ impl CardApi for HttpApi {
         cursor: Option<&str>,
     ) -> Result<robroz_contract::CrossSessionTasks, ApiError> {
         decode(&self.get(&paths::tasks(status, limit, cursor))?)
+    }
+
+    fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError> {
+        decode(&self.get(&paths::skill_scripts(slug))?)
+    }
+
+    fn upsert_skill_script(
+        &self,
+        slug: &str,
+        name: &str,
+        body: &robroz_contract::UpsertSkillScript,
+    ) -> Result<robroz_contract::SkillScript, ApiError> {
+        let payload = serde_json::to_string(body).expect("serialize skill script");
+        decode(&self.put_json(&paths::skill_script(slug, name), payload)?)
+    }
+
+    fn delete_skill_script(&self, slug: &str, name: &str) -> Result<(), ApiError> {
+        self.delete(&paths::skill_script(slug, name)).map(|_| ())
     }
 
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError> {
@@ -1712,6 +1749,65 @@ impl CardApi for FakeApi {
             tasks,
             next_cursor: None,
         })
+    }
+
+    fn list_skill_scripts(&self, slug: &str) -> Result<robroz_contract::SkillScripts, ApiError> {
+        let all = self.skills.lock().expect("fake skills lock");
+        let skill = all
+            .iter()
+            .find(|s| s.slug == slug || s.id == slug)
+            .ok_or_else(|| ApiError::NotFound("skill not found".into()))?;
+        Ok(robroz_contract::SkillScripts {
+            scripts: skill.scripts.clone().unwrap_or_default(),
+        })
+    }
+
+    fn upsert_skill_script(
+        &self,
+        slug: &str,
+        name: &str,
+        body: &robroz_contract::UpsertSkillScript,
+    ) -> Result<robroz_contract::SkillScript, ApiError> {
+        if !robroz_contract::validate_skill_script_name(name) {
+            return Err(ApiError::BadRequest("invalid script name".into()));
+        }
+        if body.content.len() > robroz_contract::SKILL_SCRIPT_MAX_BYTES {
+            return Err(ApiError::BadRequest("script too large".into()));
+        }
+        let mut all = self.skills.lock().expect("fake skills lock");
+        let skill = all
+            .iter_mut()
+            .find(|s| s.slug == slug || s.id == slug)
+            .ok_or_else(|| ApiError::NotFound("skill not found".into()))?;
+        let list = skill.scripts.get_or_insert_with(Vec::new);
+        let replacing = list.iter().any(|m| m.name == name);
+        if !replacing && list.len() >= robroz_contract::SKILL_SCRIPTS_PER_SKILL_MAX {
+            return Err(ApiError::Conflict("too many scripts".into()));
+        }
+        let meta = robroz_contract::SkillScriptMeta {
+            name: name.to_string(),
+            runtime: body.runtime.clone(),
+            sha256: format!("{:064x}", body.content.len()),
+            size_bytes: body.content.len() as u64,
+            updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        list.retain(|m| m.name != name);
+        list.push(meta.clone());
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(robroz_contract::SkillScript {
+            meta,
+            content: body.content.clone(),
+        })
+    }
+
+    fn delete_skill_script(&self, slug: &str, name: &str) -> Result<(), ApiError> {
+        let mut all = self.skills.lock().expect("fake skills lock");
+        if let Some(skill) = all.iter_mut().find(|s| s.slug == slug || s.id == slug) {
+            if let Some(list) = skill.scripts.as_mut() {
+                list.retain(|m| m.name != name);
+            }
+        }
+        Ok(())
     }
 
     fn set_skill_enabled(&self, group_id: &str, slug: &str, on: bool) -> Result<(), ApiError> {
@@ -3632,6 +3728,34 @@ mod tests {
             blocked.tasks[0].deep_link,
             "robroz://task/task-demo-blocked"
         );
+    }
+
+    #[test]
+    fn skill_scripts_paths_and_fake_api_crud() {
+        assert_eq!(paths::skill_scripts("deploy"), "/api/skills/deploy/scripts");
+        assert_eq!(
+            paths::skill_script("deploy", "check.sh"),
+            "/api/skills/deploy/scripts/check.sh"
+        );
+        let api = FakeApi::new(vec![]);
+        api.create_skill("user", "deploy", "Deploy", "Run deploy")
+            .unwrap();
+        let saved = api
+            .upsert_skill_script(
+                "deploy",
+                "check.sh",
+                &robroz_contract::UpsertSkillScript {
+                    runtime: robroz_contract::SkillScriptRuntime::Sh,
+                    content: "echo ok".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.meta.name, "check.sh");
+        assert_eq!(saved.meta.size_bytes, 7);
+        let listed = api.list_skill_scripts("deploy").unwrap();
+        assert_eq!(listed.scripts.len(), 1);
+        api.delete_skill_script("deploy", "check.sh").unwrap();
+        assert!(api.list_skill_scripts("deploy").unwrap().scripts.is_empty());
     }
 
     #[test]

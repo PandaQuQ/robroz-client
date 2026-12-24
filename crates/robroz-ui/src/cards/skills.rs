@@ -7,7 +7,9 @@ use crate::i18n::Key;
 use std::collections::{HashMap, HashSet};
 
 use robroz_contract::{
-    parse_skill_slug, MemoryScope, MemoryStatus, Skill, SKILL_INSTRUCTION_MAX, SKILL_TITLE_MAX,
+    parse_skill_slug, validate_skill_script_name, MemoryScope, MemoryStatus, Skill,
+    SkillScriptMeta, SkillScriptRuntime, SKILL_INSTRUCTION_MAX, SKILL_SCRIPTS_PER_SKILL_MAX,
+    SKILL_SCRIPT_MAX_BYTES, SKILL_TITLE_MAX,
 };
 
 use super::memories::{self, ALL_BROS, PICK_SCOPE};
@@ -43,6 +45,76 @@ pub const LOADING: Key = Key::SkillsLoading;
 pub const LOAD_FAILED: Key = Key::SkillsLoadFailed;
 /// Skill instructions show this many lines until opened.
 pub const INSTRUCTION_LINES: usize = 3;
+pub const SCRIPTS_HEAD: Key = Key::SkillsScriptsHead;
+pub const SCRIPTS_EMPTY: Key = Key::SkillsScriptsEmpty;
+pub const SCRIPTS_ADD: Key = Key::SkillsScriptsAdd;
+pub const SCRIPTS_NAME_PLACEHOLDER: Key = Key::SkillsScriptsNamePlaceholder;
+pub const SCRIPTS_CONTENT_PLACEHOLDER: Key = Key::SkillsScriptsContentPlaceholder;
+pub const SCRIPTS_BAD_NAME: Key = Key::SkillsScriptsBadName;
+pub const SCRIPTS_EMPTY_CONTENT: Key = Key::SkillsScriptsEmptyContent;
+pub const SCRIPTS_TOO_LARGE: Key = Key::SkillsScriptsTooLarge;
+pub const SCRIPTS_LIMIT_REACHED: Key = Key::SkillsScriptsLimitReached;
+pub const SCRIPTS_DELETE_ASK: Key = Key::SkillsScriptsDeleteAsk;
+pub const SCRIPTS_COPIED_SHA: Key = Key::SkillsScriptsCopiedSha;
+pub const SCRIPTS_COPY_SHA_HINT: Key = Key::SkillsScriptsCopyShaHint;
+
+/// First 8 hex chars of a SHA-256 digest for compact display.
+pub fn short_sha256(full: &str) -> &str {
+    let end = full
+        .char_indices()
+        .nth(8)
+        .map(|(i, _)| i)
+        .unwrap_or(full.len());
+    &full[..end]
+}
+
+/// Human-readable byte size for a skill script (`128 B`, `2.4 KB`).
+pub fn format_script_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    }
+}
+
+/// Draft form for attaching or replacing a script on one skill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSkillScript {
+    pub skill_slug: String,
+    pub name: String,
+    pub runtime: SkillScriptRuntime,
+    pub content: String,
+}
+
+impl NewSkillScript {
+    pub fn for_skill(skill_slug: impl Into<String>) -> Self {
+        Self {
+            skill_slug: skill_slug.into(),
+            name: String::new(),
+            runtime: SkillScriptRuntime::Sh,
+            content: String::new(),
+        }
+    }
+}
+
+pub fn script_name_problem(name: &str) -> Option<&'static str> {
+    let trimmed = name.trim();
+    if !validate_skill_script_name(trimmed) {
+        Some(SCRIPTS_BAD_NAME.as_str())
+    } else {
+        None
+    }
+}
+
+pub fn script_content_problem(content: &str) -> Option<&'static str> {
+    if content.trim().is_empty() {
+        Some(SCRIPTS_EMPTY_CONTENT.as_str())
+    } else if content.len() > SKILL_SCRIPT_MAX_BYTES {
+        Some(SCRIPTS_TOO_LARGE.as_str())
+    } else {
+        None
+    }
+}
 
 /// Inline failure: 「没保存：<reason>」.
 pub fn failed(reason: &str) -> String {
@@ -165,6 +237,12 @@ pub struct Book {
     pub add_note: Option<String>,
     /// The entry saved last, marked 已保存 until the next action.
     pub just_saved: Option<String>,
+    /// Two-step delete confirmation for a script: `(skill_slug, script_name)`.
+    pub confirm_delete_script: Option<(String, String)>,
+    /// Script whose full SHA-256 was just copied: `(skill_slug, script_name)`.
+    pub copied_sha256: Option<(String, String)>,
+    /// Inline add-script draft for one skill.
+    pub adding_script: Option<NewSkillScript>,
 }
 
 /// Why a title cannot be saved, or `None` when it can.
@@ -545,6 +623,113 @@ impl Book {
             self.editing = None;
         }
         self.open.remove(slug);
+        if self
+            .confirm_delete_script
+            .as_ref()
+            .is_some_and(|(s, _)| s == slug)
+        {
+            self.confirm_delete_script = None;
+        }
+        if self
+            .adding_script
+            .as_ref()
+            .is_some_and(|d| d.skill_slug == slug)
+        {
+            self.adding_script = None;
+        }
+    }
+
+    pub fn scripts_for(&self, slug: &str) -> &[SkillScriptMeta] {
+        self.skills
+            .iter()
+            .find(|s| s.slug == slug)
+            .and_then(|s| s.scripts.as_deref())
+            .unwrap_or(&[])
+    }
+
+    pub fn scripts_loaded(&mut self, slug: &str, mut scripts: Vec<SkillScriptMeta>) {
+        scripts.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Some(s) = self.skills.iter_mut().find(|s| s.slug == slug) {
+            s.scripts = Some(scripts);
+        }
+    }
+
+    pub fn ask_delete_script(&mut self, slug: &str, name: &str) {
+        self.confirm_delete_script = Some((slug.to_string(), name.to_string()));
+        self.confirm_delete = None;
+        self.copied_sha256 = None;
+    }
+
+    pub fn cancel_delete_script(&mut self) {
+        self.confirm_delete_script = None;
+    }
+
+    pub fn script_deleted(&mut self, slug: &str, name: &str) {
+        self.busy = false;
+        self.confirm_delete_script = None;
+        if let Some(s) = self.skills.iter_mut().find(|s| s.slug == slug) {
+            if let Some(list) = s.scripts.as_mut() {
+                list.retain(|item| item.name != name);
+            }
+        }
+    }
+
+    pub fn mark_sha_copied(&mut self, slug: &str, name: &str) {
+        self.copied_sha256 = Some((slug.to_string(), name.to_string()));
+    }
+
+    pub fn open_add_script(&mut self, slug: &str) {
+        self.adding_script = Some(NewSkillScript::for_skill(slug));
+        self.confirm_delete_script = None;
+        self.entry_note = None;
+    }
+
+    pub fn close_add_script(&mut self) {
+        self.adding_script = None;
+    }
+
+    pub fn script_problem(&self, draft: &NewSkillScript) -> Option<&'static str> {
+        let existing = self.scripts_for(&draft.skill_slug);
+        let trimmed = draft.name.trim();
+        let replacing = existing.iter().any(|m| m.name == trimmed);
+        if !replacing && existing.len() >= SKILL_SCRIPTS_PER_SKILL_MAX {
+            return Some(SCRIPTS_LIMIT_REACHED.as_str());
+        }
+        script_name_problem(&draft.name).or_else(|| script_content_problem(&draft.content))
+    }
+
+    pub fn can_save_script(&self) -> bool {
+        !self.busy
+            && self
+                .adding_script
+                .as_ref()
+                .is_some_and(|d| self.script_problem(d).is_none())
+    }
+
+    pub fn script_to_send(&mut self) -> Option<NewSkillScript> {
+        if !self.can_save_script() {
+            return None;
+        }
+        let d = self.adding_script.clone()?;
+        self.entry_note = None;
+        Some(NewSkillScript {
+            skill_slug: d.skill_slug,
+            name: d.name.trim().to_string(),
+            runtime: d.runtime,
+            content: d.content,
+        })
+    }
+
+    pub fn script_saved(&mut self, slug: &str, meta: SkillScriptMeta) {
+        self.busy = false;
+        self.adding_script = None;
+        self.just_saved = Some(slug.to_string());
+        if let Some(s) = self.skills.iter_mut().find(|s| s.slug == slug) {
+            let list = s.scripts.get_or_insert_with(Vec::new);
+            list.retain(|m| m.name != meta.name);
+            list.push(meta);
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+        }
     }
 
     pub fn open_add(&mut self) {
@@ -989,5 +1174,55 @@ mod tests {
         b.toggle_instruction("shared");
         b.deleted("shared");
         assert!(!b.open.contains("shared"));
+    }
+
+    #[test]
+    fn skill_scripts_short_sha_size_validation_and_confirm_delete() {
+        let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
+        assert_eq!(short_sha256("e3b0c44298fc1c14"), "e3b0c442");
+        assert_eq!(short_sha256("abc"), "abc");
+        assert_eq!(format_script_size(128), "128 B");
+        assert_eq!(format_script_size(2560), "2.5 KB");
+
+        let mut b = book();
+        b.open_add_script("shared");
+        assert!(!b.can_save_script());
+        {
+            let d = b.adding_script.as_mut().unwrap();
+            d.name = "../bad.sh".into();
+            d.content = "echo hi".into();
+        }
+        assert!(b
+            .script_problem(b.adding_script.as_ref().unwrap())
+            .is_some());
+        {
+            let d = b.adding_script.as_mut().unwrap();
+            d.name = "check.sh".into();
+            d.runtime = SkillScriptRuntime::Sh;
+        }
+        assert!(b.can_save_script());
+        let send = b.script_to_send().unwrap();
+        assert_eq!(send.name, "check.sh");
+        b.script_saved(
+            "shared",
+            SkillScriptMeta {
+                name: "check.sh".into(),
+                runtime: SkillScriptRuntime::Sh,
+                sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+                size_bytes: 7,
+                updated_at: "2026-12-24T20:00:00Z".into(),
+            },
+        );
+        assert_eq!(b.scripts_for("shared").len(), 1);
+        b.mark_sha_copied("shared", "check.sh");
+        assert_eq!(b.copied_sha256, Some(("shared".into(), "check.sh".into())));
+        b.ask_delete_script("shared", "check.sh");
+        assert_eq!(
+            b.confirm_delete_script,
+            Some(("shared".into(), "check.sh".into()))
+        );
+        b.script_deleted("shared", "check.sh");
+        assert!(b.scripts_for("shared").is_empty());
+        assert_eq!(b.confirm_delete_script, None);
     }
 }

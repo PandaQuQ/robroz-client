@@ -69,9 +69,9 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostGroupIsDm => "DMs can't be renamed or deleted",
         // 只有 stdio 服务器需要批准启动命令  [approved, batch 2]
         Key::HostStdioOnlyApprove => "Only stdio servers need their start command approved",
-        // Needs UI review.
+        // 地址里不能包含明文密钥，请改放到 MCP 密钥（secrets）的请求头里  [approved, UI姐 review]
         Key::HostMcpUrlHasSecret => "The URL cannot contain a plaintext secret; move it to an MCP secret header instead.",
-        // Needs UI review.
+        // 启动参数里不能包含明文密钥，请改放到 MCP 密钥（secrets）的环境变量里  [approved, UI姐 review]
         Key::HostMcpArgsHaveSecret => "Start arguments cannot contain a plaintext secret; move it to an MCP secret environment variable instead.",
         // 这个 bro 不存在  [approved, batch 2]
         Key::HostUnknownBro => "That bro doesn't exist",
@@ -919,19 +919,19 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::MemoriesSaved => "Saved",
         // 选一下谁能用这条  [approved, batch 2]
         Key::MemoriesPickScope => "Choose who can use this",
-        // Needs UI review.
+        // 全部  [approved, UI姐 review]
         Key::MemoriesFilterAll => "All",
-        // Needs UI review.
+        // 全局  [approved, UI姐 review]
         Key::MemoriesFilterGlobal => "Global",
-        // Needs UI review.
+        // 当前对话  [approved, UI姐 review]
         Key::MemoriesFilterConversation => "This chat",
-        // Needs UI review.
+        // 全局  [approved, UI姐 review]
         Key::MemoriesSourceGlobal => "Global",
-        // Needs UI review.
+        // 当前对话  [approved, UI姐 review]
         Key::MemoriesSourceConversation => "This chat",
-        // Needs UI review.
+        // 全局记忆，所有对话通用  [approved, UI姐 review]
         Key::MemoriesChosenGlobal => "Global memory for all chats",
-        // Needs UI review.
+        // 仅在当前对话生效  [approved, UI姐 review]
         Key::MemoriesChosenConversation => "Only in this chat",
         // 资料  [approved, batch 2]
         Key::MemoriesKindProfile => "Profile",
@@ -1059,6 +1059,32 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::SkillsLoading => "Loading",
         // 读不到  [approved, batch 2]
         Key::SkillsLoadFailed => "Couldn't load",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsHead => "Attached scripts",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsEmpty => "No attached scripts",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsAdd => "Add script",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsNamePlaceholder => "Filename, e.g. check.sh",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsContentPlaceholder => "Paste or write script content (max 64 KiB)",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsBadName => "Use 1–64 ASCII letters, digits, '.', '_', or '-' (no leading '.' or '..')",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsEmptyContent => "Script content can't be empty",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsTooLarge => "Script exceeds the 64 KiB limit",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsLimitReached => "A skill can have at most 16 scripts",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsDeleteAsk => "Delete this script?",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsCopiedSha => "SHA-256 copied",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::SkillsScriptsCopyShaHint => "Click to copy full SHA-256",
+        // P0-2 skill scripts  [approved, UI姐 review]
+        Key::ApprovalScriptCodeCollapsed => "Script code collapsed by default",
 
         // ---- Model settings page (cards/model.rs) ----
         // 模型  [approved, batch 2]

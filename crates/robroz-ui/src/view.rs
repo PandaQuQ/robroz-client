@@ -34,7 +34,9 @@ use crate::cards::secret;
 use crate::cards::skills::{self, Book as SkillBook};
 use crate::cards::status::{self, Dot};
 use crate::cards::tasks::{self, TaskFilter, TasksBook};
-use crate::cards::{split_call_summary, ApprovalCard, Card, ChoiceCard, DraftCard};
+use crate::cards::{
+    split_call_summary, split_skill_script_summary, ApprovalCard, Card, ChoiceCard, DraftCard,
+};
 use crate::conversations::{self, Conversation, Conversations};
 use robroz_contract::{McpSecretIn, McpServer};
 
@@ -297,6 +299,34 @@ pub enum Action {
         slug: String,
         group: String,
     },
+    /// Open the inline attach-script form on a kept skill.
+    SkillScriptAddOpen {
+        slug: String,
+    },
+    SkillScriptAddClose,
+    SkillScriptAddName {
+        text: String,
+    },
+    SkillScriptAddRuntime {
+        runtime: robroz_contract::SkillScriptRuntime,
+    },
+    SkillScriptAddContent {
+        text: String,
+    },
+    SkillScriptAddSave,
+    /// Copy a skill script's full SHA-256 to the clipboard.
+    SkillScriptCopySha {
+        slug: String,
+        name: String,
+        sha256: String,
+    },
+    /// Two-step delete confirmation for an attached skill script.
+    SkillScriptDeleteAsk {
+        slug: String,
+        name: String,
+    },
+    SkillScriptDeleteCancel,
+    SkillScriptDeleteConfirm,
     /// MCP page: open the 加一台 form.
     McpAddOpen,
     McpFormClose,
@@ -854,6 +884,59 @@ fn body<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
 /// argument tail clipped to one line with "…". Other actions stay as
 /// ordinary body text.
 fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element<'a, Action> {
+    if let Some(sp) = split_skill_script_summary(&card.summary, card.path.as_deref()) {
+        let mut meta = row![
+            text(sp.skill_slug)
+                .size(t.type_.foot)
+                .color(color(t.palette.accent)),
+            text(sp.script_name)
+                .font(Font::MONOSPACE)
+                .size(t.type_.mono)
+                .color(color(t.palette.text)),
+        ]
+        .spacing(t.metrics.dot_gap + 2.0)
+        .align_y(Alignment::Center);
+        if let Some(rt) = sp.runtime {
+            meta = meta.push(
+                container(
+                    text(rt)
+                        .font(Font::MONOSPACE)
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text2)),
+                )
+                .padding([1.0, 6.0])
+                .style({
+                    let bg = color(t.palette.sunken);
+                    let bd = color(t.palette.border);
+                    move |_: &iced::Theme| container::Style {
+                        background: Some(bg.into()),
+                        border: iced::Border {
+                            color: bd,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            );
+        }
+        let mut col = column![
+            meta.wrap(),
+            text(host_text(sp.headline).into_owned())
+                .size(t.type_.body)
+                .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
+                .color(color(t.palette.text)),
+        ]
+        .spacing(4.0);
+        if sp.has_collapsed_code {
+            col = col.push(
+                text(Key::ApprovalScriptCodeCollapsed)
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text3)),
+            );
+        }
+        return col.into();
+    }
     let Some(parts) = split_call_summary(
         &card.summary,
         card.mcp_server.as_deref(),
@@ -3671,6 +3754,226 @@ pub fn skills_panel<'a>(
                 toggles = toggles.push(cell);
             }
             entry_col = entry_col.push(toggles.wrap());
+        }
+        if !pending && editing.is_none() && !asking {
+            let scripts = book.scripts_for(&skill.slug);
+            let adding_here = book
+                .adding_script
+                .as_ref()
+                .filter(|d| d.skill_slug == skill.slug);
+            let mut scripts_head = row![
+                text(skills::SCRIPTS_HEAD)
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text3)),
+                text(format!(
+                    "{}/{}",
+                    scripts.len(),
+                    robroz_contract::SKILL_SCRIPTS_PER_SKILL_MAX
+                ))
+                .font(Font::MONOSPACE)
+                .size(t.type_.foot)
+                .color(color(t.palette.text3)),
+                space::horizontal(),
+            ]
+            .spacing(m.dot_gap)
+            .align_y(Alignment::Center);
+            if adding_here.is_none() && scripts.len() < robroz_contract::SKILL_SCRIPTS_PER_SKILL_MAX
+            {
+                scripts_head = scripts_head.push(btn(
+                    t,
+                    skills::SCRIPTS_ADD.into(),
+                    Look::Secondary,
+                    Leading::None,
+                    (!busy).then(|| Action::SkillScriptAddOpen {
+                        slug: skill.slug.clone(),
+                    }),
+                ));
+            }
+            let mut scripts_box = column![scripts_head].spacing(6.0);
+            if scripts.is_empty() && adding_here.is_none() {
+                scripts_box = scripts_box.push(
+                    text(skills::SCRIPTS_EMPTY)
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text3)),
+                );
+            }
+            for sc in scripts {
+                let asking_sc = book
+                    .confirm_delete_script
+                    .as_ref()
+                    .is_some_and(|(s, n)| s == &skill.slug && n == &sc.name);
+                let copied_here = book
+                    .copied_sha256
+                    .as_ref()
+                    .is_some_and(|(s, n)| s == &skill.slug && n == &sc.name);
+                let sha_label = if copied_here {
+                    skills::SCRIPTS_COPIED_SHA.as_str().to_string()
+                } else {
+                    skills::short_sha256(&sc.sha256).to_string()
+                };
+                let sha_btn = btn(
+                    t,
+                    sha_label,
+                    if copied_here {
+                        Look::Selected
+                    } else {
+                        Look::Secondary
+                    },
+                    Leading::None,
+                    (!busy).then(|| Action::SkillScriptCopySha {
+                        slug: skill.slug.clone(),
+                        name: sc.name.clone(),
+                        sha256: sc.sha256.clone(),
+                    }),
+                );
+                let rt_badge = container(
+                    text(sc.runtime.to_string())
+                        .font(Font::MONOSPACE)
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text2)),
+                )
+                .padding([1.0, 6.0])
+                .style({
+                    let bg = color(t.palette.sunken);
+                    let bd = color(t.palette.border);
+                    move |_: &iced::Theme| container::Style {
+                        background: Some(bg.into()),
+                        border: iced::Border {
+                            color: bd,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                });
+                let mut sc_row = row![
+                    text(sc.name.as_str())
+                        .font(Font::MONOSPACE)
+                        .size(t.type_.mono)
+                        .color(color(t.palette.text)),
+                    rt_badge,
+                    text(skills::format_script_size(sc.size_bytes))
+                        .font(Font::MONOSPACE)
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text3)),
+                    sha_btn,
+                    space::horizontal(),
+                ]
+                .spacing(m.dot_gap + 2.0)
+                .align_y(Alignment::Center);
+                if asking_sc {
+                    sc_row = sc_row
+                        .push(
+                            text(skills::SCRIPTS_DELETE_ASK)
+                                .size(t.type_.foot)
+                                .color(color(t.palette.text2)),
+                        )
+                        .push(btn(
+                            t,
+                            skills::DELETE.into(),
+                            Look::Primary,
+                            Leading::None,
+                            (!busy).then_some(Action::SkillScriptDeleteConfirm),
+                        ))
+                        .push(btn(
+                            t,
+                            skills::CANCEL.into(),
+                            Look::Secondary,
+                            Leading::None,
+                            (!busy).then_some(Action::SkillScriptDeleteCancel),
+                        ));
+                } else {
+                    sc_row = sc_row.push(btn(
+                        t,
+                        skills::DELETE.into(),
+                        Look::Secondary,
+                        Leading::None,
+                        (!busy).then(|| Action::SkillScriptDeleteAsk {
+                            slug: skill.slug.clone(),
+                            name: sc.name.clone(),
+                        }),
+                    ));
+                }
+                scripts_box = scripts_box.push(sc_row.wrap());
+            }
+            if let Some(draft) = adding_here {
+                let mut name_in =
+                    text_input(skills::SCRIPTS_NAME_PLACEHOLDER.as_str(), &draft.name)
+                        .size(t.type_.body)
+                        .padding([8.0, 10.0]);
+                let mut content_in =
+                    text_input(skills::SCRIPTS_CONTENT_PLACEHOLDER.as_str(), &draft.content)
+                        .size(t.type_.mono)
+                        .padding([8.0, 10.0]);
+                if !busy {
+                    name_in = name_in.on_input(|text| Action::SkillScriptAddName { text });
+                    content_in = content_in
+                        .on_input(|text| Action::SkillScriptAddContent { text })
+                        .on_submit(Action::SkillScriptAddSave);
+                }
+                let mut rt_row = row![].spacing(m.dot_gap).align_y(Alignment::Center);
+                for rt in [
+                    robroz_contract::SkillScriptRuntime::Sh,
+                    robroz_contract::SkillScriptRuntime::Python,
+                    robroz_contract::SkillScriptRuntime::Node,
+                ] {
+                    let chosen = draft.runtime == rt;
+                    rt_row = rt_row.push(btn(
+                        t,
+                        rt.to_string(),
+                        if chosen {
+                            Look::Selected
+                        } else {
+                            Look::Secondary
+                        },
+                        Leading::None,
+                        (!busy).then(|| Action::SkillScriptAddRuntime { runtime: rt }),
+                    ));
+                }
+                let mut form = column![name_in, rt_row, content_in].spacing(6.0);
+                if let Some(problem) = book.script_problem(draft) {
+                    if !draft.name.is_empty() || !draft.content.is_empty() {
+                        form = form.push(
+                            text(problem)
+                                .size(t.type_.foot)
+                                .color(color(t.palette.text3)),
+                        );
+                    }
+                }
+                form = form.push(
+                    row![
+                        btn(
+                            t,
+                            skills::SAVE.into(),
+                            Look::Primary,
+                            Leading::None,
+                            book.can_save_script().then_some(Action::SkillScriptAddSave),
+                        ),
+                        btn(
+                            t,
+                            skills::CANCEL.into(),
+                            Look::Secondary,
+                            Leading::None,
+                            (!busy).then_some(Action::SkillScriptAddClose),
+                        ),
+                    ]
+                    .spacing(t.controls.button_gap),
+                );
+                let bg = color(t.palette.sunken);
+                let bd = color(t.palette.border);
+                scripts_box = scripts_box.push(container(form).padding(10.0).style(
+                    move |_: &iced::Theme| container::Style {
+                        background: Some(bg.into()),
+                        border: iced::Border {
+                            color: bd,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..Default::default()
+                    },
+                ));
+            }
+            entry_col = entry_col.push(scripts_box);
         }
         if let Some(note) = book.note_for(&skill.slug) {
             entry_col = entry_col.push(inline_note(t, note));
