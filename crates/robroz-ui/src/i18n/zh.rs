@@ -692,5 +692,11 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ThreadReplyCountMany => "{0} 条回复",
         Key::ThreadComposerPlaceholder => "回复此话题…",
         Key::ThreadEmpty => "还没有回复",
+        Key::ImageAdd => "添加图片",
+        Key::ImageSelectedCount => "已选 {0}/{1} 张",
+        Key::ImageLimitExceeded => "最多附带 {0} 张图片",
+        Key::ImageLoadFailed => "图片加载失败",
+        Key::ImagePrev => "上一张",
+        Key::ImageNext => "下一张",
     }
 }
