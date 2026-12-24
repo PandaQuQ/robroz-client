@@ -307,6 +307,58 @@ impl ApprovalCard {
 /// Host `call` summary split so the view can set `{server}.{tool}` in
 /// monospace and clip the argument tail to one line. The wording is the
 /// host's; the client does not write a new sentence.
+/// Parsed metadata for a skill-script approval card so the UI can show
+/// only the skill name, script name, runtime, and operation summary while
+/// keeping any multi-line script code collapsed by default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillScriptApprovalParts<'a> {
+    pub skill_slug: &'a str,
+    pub script_name: &'a str,
+    pub runtime: Option<&'a str>,
+    pub headline: &'a str,
+    pub has_collapsed_code: bool,
+}
+
+/// Detect a skill-script approval from its `path` (`/control/skills/<slug>/<name>`
+/// or `skills/<slug>/<name>`) and split its summary so any code body stays collapsed.
+pub fn split_skill_script_summary<'a>(
+    summary: &'a str,
+    path: Option<&'a str>,
+) -> Option<SkillScriptApprovalParts<'a>> {
+    let raw_path = path?.trim();
+    let tail = raw_path
+        .strip_prefix("/control/skills/")
+        .or_else(|| raw_path.strip_prefix("control/skills/"))
+        .or_else(|| raw_path.strip_prefix("skills/"))?;
+    let (skill_slug, script_name) = tail.split_once('/')?;
+    if skill_slug.is_empty() || script_name.is_empty() || script_name.contains('/') {
+        return None;
+    }
+    let runtime = if script_name.ends_with(".sh") {
+        Some("sh")
+    } else if script_name.ends_with(".py") {
+        Some("python")
+    } else if script_name.ends_with(".js")
+        || script_name.ends_with(".mjs")
+        || script_name.ends_with(".cjs")
+    {
+        Some("node")
+    } else {
+        None
+    };
+    let (headline, has_collapsed_code) = match summary.split_once('\n') {
+        Some((first, rest)) => (first.trim(), !rest.trim().is_empty()),
+        None => (summary.trim(), false),
+    };
+    Some(SkillScriptApprovalParts {
+        skill_slug,
+        script_name,
+        runtime,
+        headline,
+        has_collapsed_code,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallSummaryParts<'a> {
     pub prefix: &'a str,
