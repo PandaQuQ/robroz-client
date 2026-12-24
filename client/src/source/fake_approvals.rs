@@ -48,6 +48,9 @@ fn approval(
     GroupEvent {
         group_id: group.into(),
         event: Event::Approval {
+            status: None,
+            expired_at: None,
+            expire_cause: None,
             reason_code: expired.then_some(robroz_contract::ApprovalReasonCode::Expired),
             id: id.into(),
             bot_id: bot.0.into(),

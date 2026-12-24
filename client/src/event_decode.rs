@@ -24,6 +24,13 @@ pub fn parse_event_str(body: &str) -> Result<(Event, Option<ApprovalExtras>), se
     parse_event(serde_json::from_str(body)?)
 }
 
+/// Contract v0.4 `queue` and `handoff` events have no card yet (the UI design
+/// is not signed off). They decode, and the feed, the list preview and the
+/// list order skip them, so nothing is drawn or moved.
+pub fn is_ignored_v04_event(event: &Event) -> bool {
+    matches!(event, Event::Queue { .. } | Event::Handoff { .. })
+}
+
 /// Settings-page rule cards must not appear in any chat, stream or unread.
 pub fn is_settings_approval(event: &Event) -> bool {
     matches!(
@@ -244,5 +251,32 @@ mod tests {
             panic!("not status");
         };
         assert_eq!(started_at, None);
+    }
+}
+
+#[cfg(test)]
+mod v04_tests {
+    use super::*;
+
+    const BODY: &str = r#"{"events":[
+        {"type":"message","id":"m1","kind":"text","body":"一","createdAt":"2026-12-07T10:00:00.000Z"},
+        {"type":"queue","id":"queue:m2","botId":"b1","botName":"Ada","messageId":"m2","state":"queued","position":2,"createdAt":"2026-12-07T10:00:01.000Z","updatedAt":"2026-12-07T10:00:01.000Z"},
+        {"type":"handoff","id":"handoff:t1","via":"router","toBotId":"b2","toBotName":"Bob","taskId":"t1","state":"running","entryCount":1,"createdAt":"2026-12-07T10:00:02.000Z","updatedAt":"2026-12-07T10:00:02.000Z"},
+        {"type":"message","id":"m3","kind":"text","body":"三","createdAt":"2026-12-07T10:00:03.000Z"}
+    ]}"#;
+
+    #[test]
+    fn v04_queue_and_handoff_decode_and_are_marked_ignored() {
+        let raw: serde_json::Value = serde_json::from_str(BODY).unwrap();
+        let events = raw["events"].as_array().unwrap();
+        let decoded: Vec<Event> = events
+            .iter()
+            .map(|v| parse_event(v.clone()).expect("decodes").0)
+            .collect();
+        assert_eq!(decoded.len(), 4, "v0.4 queue/handoff are known types now");
+        assert!(matches!(decoded[1], Event::Queue { .. }));
+        assert!(matches!(decoded[2], Event::Handoff { .. }));
+        let ignored: Vec<bool> = decoded.iter().map(is_ignored_v04_event).collect();
+        assert_eq!(ignored, [false, true, true, false]);
     }
 }

@@ -5671,8 +5671,8 @@ dependencies = [
 
 [[package]]
 name = "robroz-contract"
-version = "0.1.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5681,7 +5681,7 @@ dependencies = [
 [[package]]
 name = "robroz-host"
 version = "0.2.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "axum",
  "chrono",
@@ -5705,8 +5705,8 @@ dependencies = [
 
 [[package]]
 name = "robroz-mcp"
-version = "0.1.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "http",
  "rmcp",
@@ -5732,8 +5732,8 @@ dependencies = [
 
 [[package]]
 name = "robroz-model"
-version = "0.1.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "serde_json",
  "ureq",
@@ -5741,16 +5741,16 @@ dependencies = [
 
 [[package]]
 name = "robroz-policy"
-version = "0.1.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "robroz-runner"
-version = "0.1.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.3.1#dd74e0c7855fff50d6ff0e712cc1b1fec6579e03"
+version = "0.2.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.0#fba984fbc3b2dee803ca40c858bc8d844f3c04e1"
 dependencies = [
  "robroz-contract",
  "robroz-policy",

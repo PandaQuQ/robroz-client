@@ -861,4 +861,24 @@ mod tests {
         );
         assert!(!can_manage(Some(&member), &group(false, None)));
     }
+
+    #[test]
+    fn v04_queue_and_handoff_decode_and_draw_nothing() {
+        let body = r#"{"events":[
+            {"type":"message","id":"m1","kind":"text","body":"一","createdAt":"2026-12-07T10:00:00.000Z"},
+            {"type":"queue","id":"queue:m2","botId":"b1","botName":"Ada","messageId":"m2","state":"queued","position":2,"createdAt":"2026-12-07T10:00:01.000Z","updatedAt":"2026-12-07T10:00:01.000Z"},
+            {"type":"handoff","id":"handoff:t1","via":"router","toBotId":"b2","toBotName":"Bob","taskId":"t1","state":"running","entryCount":1,"createdAt":"2026-12-07T10:00:02.000Z","updatedAt":"2026-12-07T10:00:02.000Z"},
+            {"type":"message","id":"m3","kind":"text","body":"三","createdAt":"2026-12-07T10:00:03.000Z","from":"bro"}
+        ]}"#;
+        let events = decode_events_body(body).unwrap();
+        assert_eq!(events.len(), 4, "v0.4 types decode, nothing skipped");
+        assert!(matches!(events[1].0, Event::Queue { .. }));
+        assert!(matches!(events[2].0, Event::Handoff { .. }));
+        assert!(!events[3].1, "sides stay paired");
+        let items = crate::chat::build(&events);
+        assert_eq!(items.len(), 2, "only the two messages are drawn");
+        assert!(items
+            .iter()
+            .all(|i| matches!(i, crate::chat::ChatItem::Text { .. })));
+    }
 }
