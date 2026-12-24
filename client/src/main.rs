@@ -354,6 +354,15 @@ enum Message {
         slug: String,
         result: Result<(), ApiError>,
     },
+    SkillScriptSaved {
+        slug: String,
+        result: Result<robroz_contract::SkillScript, ApiError>,
+    },
+    SkillScriptDeleted {
+        slug: String,
+        name: String,
+        result: Result<(), ApiError>,
+    },
     /// 保存 / 不用 from the 技能 page, answered on the entry's confirm card.
     SkillDecided {
         slug: String,
@@ -1933,6 +1942,62 @@ impl App {
                 });
             }
             Action::SkillToggleInstruction { slug } => book.toggle_instruction(&slug),
+            Action::SkillScriptAddOpen { slug } => book.open_add_script(&slug),
+            Action::SkillScriptAddClose => book.close_add_script(),
+            Action::SkillScriptAddName { text } => {
+                if let Some(d) = book.adding_script.as_mut() {
+                    d.name = text;
+                }
+            }
+            Action::SkillScriptAddRuntime { runtime } => {
+                if let Some(d) = book.adding_script.as_mut() {
+                    d.runtime = runtime;
+                }
+            }
+            Action::SkillScriptAddContent { text } => {
+                if let Some(d) = book.adding_script.as_mut() {
+                    d.content = text;
+                }
+            }
+            Action::SkillScriptAddSave => {
+                let Some(draft) = book.script_to_send() else {
+                    return Task::none();
+                };
+                book.busy = true;
+                let slug = draft.skill_slug.clone();
+                let name = draft.name.clone();
+                let body = robroz_contract::UpsertSkillScript {
+                    runtime: draft.runtime,
+                    content: draft.content,
+                };
+                let s = slug.clone();
+                let job = call(&self.api, move |api| {
+                    api.upsert_skill_script(&s, &name, &body)
+                });
+                return Task::perform(job, move |result| Message::SkillScriptSaved {
+                    slug: slug.clone(),
+                    result,
+                });
+            }
+            Action::SkillScriptCopySha { slug, name, sha256 } => {
+                book.mark_sha_copied(&slug, &name);
+                return iced::clipboard::write(sha256);
+            }
+            Action::SkillScriptDeleteAsk { slug, name } => book.ask_delete_script(&slug, &name),
+            Action::SkillScriptDeleteCancel => book.cancel_delete_script(),
+            Action::SkillScriptDeleteConfirm => {
+                let Some((slug, name)) = book.confirm_delete_script.clone() else {
+                    return Task::none();
+                };
+                book.busy = true;
+                let (s, n) = (slug.clone(), name.clone());
+                let job = call(&self.api, move |api| api.delete_skill_script(&s, &n));
+                return Task::perform(job, move |result| Message::SkillScriptDeleted {
+                    slug: slug.clone(),
+                    name: name.clone(),
+                    result,
+                });
+            }
             Action::SkillToggleGroup { slug, group } => {
                 let Some(on) = book.toggle_to_send(&slug, &group) else {
                     return Task::none();
@@ -2097,7 +2162,17 @@ impl App {
             | Action::SkillDeleteCancel
             | Action::SkillDecide { .. }
             | Action::SkillToggleInstruction { .. }
-            | Action::SkillToggleGroup { .. } => self.on_skill_action(action),
+            | Action::SkillToggleGroup { .. }
+            | Action::SkillScriptAddOpen { .. }
+            | Action::SkillScriptAddClose
+            | Action::SkillScriptAddName { .. }
+            | Action::SkillScriptAddRuntime { .. }
+            | Action::SkillScriptAddContent { .. }
+            | Action::SkillScriptAddSave
+            | Action::SkillScriptCopySha { .. }
+            | Action::SkillScriptDeleteAsk { .. }
+            | Action::SkillScriptDeleteCancel
+            | Action::SkillScriptDeleteConfirm => self.on_skill_action(action),
             Action::McpAddOpen
             | Action::McpFormClose
             | Action::McpFormName { .. }
@@ -2879,6 +2954,14 @@ impl App {
             },
             Message::SkillForgot { slug, result } => match result {
                 Ok(()) | Err(ApiError::NotFound(_)) => self.skills.deleted(&slug),
+                Err(err) => self.skills.entry_failed(&slug, &err.reason()),
+            },
+            Message::SkillScriptSaved { slug, result } => match result {
+                Ok(script) => self.skills.script_saved(&slug, script.meta),
+                Err(err) => self.skills.entry_failed(&slug, &err.reason()),
+            },
+            Message::SkillScriptDeleted { slug, name, result } => match result {
+                Ok(()) | Err(ApiError::NotFound(_)) => self.skills.script_deleted(&slug, &name),
                 Err(err) => self.skills.entry_failed(&slug, &err.reason()),
             },
             Message::SkillToggled {
