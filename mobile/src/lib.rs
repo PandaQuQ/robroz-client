@@ -256,6 +256,7 @@ fn apply_metrics(ui: &MainWindow) {
     hm.set_row(h::ROW);
     hm.set_row_face_w(h::ROW_FACE_W);
     hm.set_row_avatar(h::ROW_AVATAR);
+    hm.set_group_stack(h::GROUP_STACK);
     hm.set_row_name(h::ROW_NAME);
     hm.set_row_time(h::ROW_TIME);
     hm.set_row_preview(h::ROW_PREVIEW);
