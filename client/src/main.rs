@@ -325,6 +325,39 @@ enum Message {
         attachment_id: String,
         result: Result<Vec<u8>, ApiError>,
     },
+    /// Wave 3 P2-1: group secret request cards loaded.
+    SecretRequestsLoaded {
+        group_id: String,
+        result: Result<robroz_contract::SecretRequests, ApiError>,
+    },
+    /// Wave 3 P2-1: secret request card submitted or cancelled.
+    SecretRequestUpdated {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::SecretRequestCard, ApiError>,
+    },
+    /// Wave 3 P2-1: group custom MCP proposal cards loaded.
+    McpProposalsLoaded {
+        group_id: String,
+        result: Result<robroz_contract::McpProposals, ApiError>,
+    },
+    /// Wave 3 P2-1: custom MCP proposal accepted.
+    McpProposalAccepted {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::AcceptMcpProposalResponse, ApiError>,
+    },
+    /// Wave 3 P2-1: custom MCP proposal dismissed.
+    McpProposalDismissed {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::McpProposalCard, ApiError>,
+    },
+    /// Wave 3 P2-2: voice clip transcription finished.
+    VoiceTranscribed {
+        group_id: String,
+        result: Result<robroz_contract::VoiceTranscript, ApiError>,
+    },
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -713,6 +746,18 @@ struct App {
     image_cache: HashMap<String, Result<iced::widget::image::Handle, String>>,
     /// Wave 2 P1-2: currently open Lightbox preview modal.
     lightbox: Option<ImageLightbox>,
+    /// Wave 3 P2-1: active secret request cards per group.
+    secret_requests: HashMap<String, Vec<robroz_contract::SecretRequestCard>>,
+    /// Wave 3 P2-1: per-card local form state (never persisted; cleared on submit).
+    secret_forms: HashMap<String, robroz_ui::cards::v046::SecretRequestFormState>,
+    /// Wave 3 P2-1: active custom MCP proposal cards per group.
+    mcp_proposals: HashMap<String, Vec<robroz_contract::McpProposalCard>>,
+    /// Wave 3 P2-1: per-proposal form state.
+    mcp_proposal_forms: HashMap<String, robroz_ui::cards::v046::McpProposalFormState>,
+    /// Wave 3 P2-2: composer voice recorder state.
+    voice_recorder: robroz_ui::cards::v046::VoiceRecorderState,
+    /// Wave 3 P2-2: mobile compact approval card density overrides.
+    approval_density: robroz_ui::cards::v046::ApprovalDensityState,
     /// Wave 2 P1-1: currently open group-chat topic thread drawer.
     thread: Option<ThreadDrawer>,
     tasks: TasksBook,
@@ -919,6 +964,12 @@ impl App {
             composer_images: HashMap::new(),
             image_cache: HashMap::new(),
             lightbox: None,
+            secret_requests: HashMap::new(),
+            secret_forms: HashMap::new(),
+            mcp_proposals: HashMap::new(),
+            mcp_proposal_forms: HashMap::new(),
+            voice_recorder: robroz_ui::cards::v046::VoiceRecorderState::default(),
+            approval_density: robroz_ui::cards::v046::ApprovalDensityState::default(),
             thread: None,
             tasks: TasksBook::default(),
             pending_task_jump: None,
@@ -1117,6 +1168,28 @@ impl App {
         Task::perform(
             call(&self.api, move |api| api.schedules(&id)),
             move |result| Message::GroupSchedulesLoaded { id: gid, result },
+        )
+    }
+
+    fn load_group_secret_requests(&self, id: String) -> Task<Message> {
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.list_secret_requests(&id)),
+            move |result| Message::SecretRequestsLoaded {
+                group_id: gid,
+                result,
+            },
+        )
+    }
+
+    fn load_group_mcp_proposals(&self, id: String) -> Task<Message> {
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.list_mcp_proposals(&id)),
+            move |result| Message::McpProposalsLoaded {
+                group_id: gid,
+                result,
+            },
         )
     }
 
@@ -2456,6 +2529,185 @@ impl App {
                 self.lightbox = None;
                 return Task::none();
             }
+            Action::SecretDraftChanged(id, val) => {
+                let form = self.secret_forms.entry(id).or_default();
+                form.draft = val;
+                form.error = None;
+                return Task::none();
+            }
+            Action::SecretToggleReveal(id) => {
+                let form = self.secret_forms.entry(id).or_default();
+                form.revealed = !form.revealed;
+                return Task::none();
+            }
+            Action::SecretSubmit(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let form = self.secret_forms.entry(id.clone()).or_default();
+                if !form.can_submit() {
+                    return Task::none();
+                }
+                let value = form.draft.trim().to_string();
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| api.submit_secret_request(&id, &value)),
+                    move |result| Message::SecretRequestUpdated {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                );
+            }
+            Action::SecretCancel(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let form = self.secret_forms.entry(id.clone()).or_default();
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| api.cancel_secret_request(&id)),
+                    move |result| Message::SecretRequestUpdated {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                );
+            }
+            Action::McpProposalSecretChanged(id, name, val) => {
+                let form = self.mcp_proposal_forms.entry(id).or_default();
+                form.secrets.insert(name, val);
+                form.error = None;
+                return Task::none();
+            }
+            Action::McpProposalToggleStdio(id, approved) => {
+                let form = self.mcp_proposal_forms.entry(id).or_default();
+                form.approve_stdio_command = approved;
+                form.error = None;
+                return Task::none();
+            }
+            Action::McpProposalAccept(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let card_opt = self
+                    .mcp_proposals
+                    .get(&group_id)
+                    .and_then(|list| list.iter().find(|c| c.id == id))
+                    .cloned();
+                let Some(card) = card_opt else {
+                    return Task::none();
+                };
+                let form = self.mcp_proposal_forms.entry(id.clone()).or_default();
+                if !form.can_accept(&card) {
+                    return Task::none();
+                }
+                let secrets: Vec<robroz_contract::McpSecretInput> = card
+                    .secret_specs
+                    .iter()
+                    .filter_map(|spec| {
+                        let v = form.secrets.get(&spec.name).map(|s| s.trim()).unwrap_or("");
+                        if v.is_empty() {
+                            None
+                        } else {
+                            Some(robroz_contract::McpSecretInput {
+                                name: spec.name.clone(),
+                                placement: Some(spec.placement),
+                                key: Some(Some(v.to_string())),
+                            })
+                        }
+                    })
+                    .collect();
+                let is_stdio = card.transport.eq_ignore_ascii_case("stdio");
+                let body = robroz_contract::AcceptMcpProposalBody {
+                    secrets: (!secrets.is_empty()).then_some(secrets),
+                    attach_to_group: Some(true),
+                    approve_stdio_command: is_stdio.then_some(form.approve_stdio_command),
+                };
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| api.accept_mcp_proposal(&id, &body)),
+                    move |result| Message::McpProposalAccepted {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                );
+            }
+            Action::McpProposalDismiss(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let form = self.mcp_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| api.dismiss_mcp_proposal(&id)),
+                    move |result| Message::McpProposalDismissed {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                );
+            }
+            Action::VoiceStartRecord => {
+                self.voice_recorder.phase =
+                    robroz_ui::cards::v046::VoicePhase::Recording { elapsed_ms: 0 };
+                self.voice_recorder.error = None;
+                return Task::none();
+            }
+            Action::VoiceCancelRecord => {
+                self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                self.voice_recorder.error = None;
+                return Task::none();
+            }
+            Action::VoiceStopAndTranscribe => {
+                let Some(group_id) = self.selected.clone() else {
+                    self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                    return Task::none();
+                };
+                let Some(path) = pick_voice_file() else {
+                    self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                    return Task::none();
+                };
+                let mime = voice_mime_for_path(&path).to_string();
+                let bytes = match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                        self.voice_recorder.error = Some(e.to_string());
+                        return Task::none();
+                    }
+                };
+                if let Err(code) =
+                    robroz_ui::cards::v046::validate_voice_clip(&mime, bytes.len(), None)
+                {
+                    self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                    self.voice_recorder.error =
+                        Some(robroz_ui::i18n::host_text(code.code()).into_owned());
+                    return Task::none();
+                }
+                self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Transcribing;
+                self.voice_recorder.error = None;
+                let gid = group_id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| {
+                        api.transcribe_voice(&gid, &mime, None, bytes)
+                    }),
+                    move |result| Message::VoiceTranscribed { group_id, result },
+                );
+            }
+            Action::ApprovalToggleDensity(card_id) => {
+                self.approval_density.toggle(&card_id, self.width);
+                return Task::none();
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -3033,6 +3285,98 @@ impl App {
                 self.page = Page::Tasks;
                 self.narrow_open = true;
                 return self.load_tasks();
+            }
+            Message::SecretRequestsLoaded { group_id, result } => {
+                if let Ok(list) = result {
+                    self.secret_requests.insert(group_id, list.requests);
+                }
+            }
+            Message::SecretRequestUpdated {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.secret_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(updated) => {
+                        form.clear_secret();
+                        let list = self.secret_requests.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == updated.id) {
+                            *slot = updated;
+                        } else {
+                            list.push(updated);
+                        }
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::McpProposalsLoaded { group_id, result } => {
+                if let Ok(list) = result {
+                    self.mcp_proposals.insert(group_id, list.proposals);
+                }
+            }
+            Message::McpProposalAccepted {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.mcp_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(resp) => {
+                        form.clear_secrets();
+                        let list = self.mcp_proposals.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == resp.proposal.id) {
+                            *slot = resp.proposal;
+                        } else {
+                            list.push(resp.proposal);
+                        }
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::McpProposalDismissed {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.mcp_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(updated) => {
+                        form.clear_secrets();
+                        let list = self.mcp_proposals.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == updated.id) {
+                            *slot = updated;
+                        } else {
+                            list.push(updated);
+                        }
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::VoiceTranscribed { group_id, result } => {
+                self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
+                match result {
+                    Ok(tr) => {
+                        self.voice_recorder.error = None;
+                        let existing = self.drafts.get(&group_id).map(|d| d.as_str()).unwrap_or("");
+                        let merged =
+                            robroz_ui::cards::v046::append_transcript_to_draft(existing, &tr.text);
+                        self.drafts.insert(group_id, merged);
+                    }
+                    Err(e) => {
+                        // Preserve existing composer draft on voice error.
+                        self.voice_recorder.error = Some(e.reason());
+                    }
+                }
             }
             Message::ImageUploaded {
                 group_id,
@@ -4630,6 +4974,8 @@ impl App {
         for g in self.groups.iter().filter(|g| !g.dm) {
             tasks.push(self.load_group_members(g.id.clone()));
             tasks.push(self.load_group_schedules(g.id.clone()));
+            tasks.push(self.load_group_secret_requests(g.id.clone()));
+            tasks.push(self.load_group_mcp_proposals(g.id.clone()));
         }
         let wanted = std::env::var("ROBROZ_OPEN")
             .ok()
@@ -5022,6 +5368,8 @@ impl App {
                         &self.removing_queue_ids,
                         &self.image_cache,
                         self.narrow(),
+                        &self.approval_density,
+                        self.width < 640.0,
                     ));
                     prev_date = false;
                 }
@@ -5212,17 +5560,59 @@ impl App {
                 );
             }
         }
+        if let Some(cards) = self.secret_requests.get(id) {
+            static EMPTY_SECRET_FORM: std::sync::OnceLock<
+                robroz_ui::cards::v046::SecretRequestFormState,
+            > = std::sync::OnceLock::new();
+            let empty_form = EMPTY_SECRET_FORM.get_or_init(Default::default);
+            for sr in cards {
+                let form = self.secret_forms.get(&sr.id).unwrap_or(empty_form);
+                south = south.push(
+                    container(view::secret_request_card(t, sr, form).map(Message::Ui))
+                        .width(Fill)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: side,
+                            bottom: 4.0,
+                            left: side,
+                        }),
+                );
+            }
+        }
+        if let Some(props) = self.mcp_proposals.get(id) {
+            static EMPTY_MCP_FORM: std::sync::OnceLock<
+                robroz_ui::cards::v046::McpProposalFormState,
+            > = std::sync::OnceLock::new();
+            let empty_form = EMPTY_MCP_FORM.get_or_init(Default::default);
+            for mp in props {
+                let form = self.mcp_proposal_forms.get(&mp.id).unwrap_or(empty_form);
+                south = south.push(
+                    container(view::mcp_proposal_card(t, mp, form).map(Message::Ui))
+                        .width(Fill)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: side,
+                            bottom: 4.0,
+                            left: side,
+                        }),
+                );
+            }
+        }
         south = south.push(
             container(
-                row![button(
-                    text(format!("+ {}", images::add_images()))
-                        .size(t.type_.foot)
-                        .color(color(t.palette.text2)),
-                )
-                .padding([4.0, 8.0])
-                .style(|_: &iced::Theme, _| button::Style::default())
-                .on_press(Message::Ui(Action::ImagePick)),]
-                .spacing(6.0),
+                row![
+                    button(
+                        text(format!("+ {}", images::add_images()))
+                            .size(t.type_.foot)
+                            .color(color(t.palette.text2)),
+                    )
+                    .padding([4.0, 8.0])
+                    .style(|_: &iced::Theme, _| button::Style::default())
+                    .on_press(Message::Ui(Action::ImagePick)),
+                    view::voice_composer_controls(t, &self.voice_recorder).map(Message::Ui),
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::Center),
             )
             .width(Fill)
             .padding(Padding {
@@ -5398,6 +5788,8 @@ fn group_view<'a>(
     removing_queue_ids: &std::collections::HashSet<String>,
     image_cache: &'a HashMap<String, Result<iced::widget::image::Handle, String>>,
     narrow: bool,
+    approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
+    compact_viewport: bool,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
@@ -5416,6 +5808,8 @@ fn group_view<'a>(
                 removing_queue_ids,
                 image_cache,
                 narrow,
+                approval_density,
+                compact_viewport,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -5453,6 +5847,8 @@ fn group_view<'a>(
                 removing_queue_ids,
                 image_cache,
                 narrow,
+                approval_density,
+                compact_viewport,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -5527,6 +5923,8 @@ fn item_view<'a>(
     removing_queue_ids: &std::collections::HashSet<String>,
     image_cache: &'a HashMap<String, Result<iced::widget::image::Handle, String>>,
     narrow: bool,
+    approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
+    compact_viewport: bool,
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -5610,6 +6008,10 @@ fn item_view<'a>(
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
         Row::Reminder(r) => view::reminder_row(t, r, me).map(Message::Ui),
         Row::Queue(q) => view::queue_row(t, q, removing_queue_ids.contains(&q.id)).map(Message::Ui),
+        Row::Card(Card::Approval(a)) if compact_viewport => {
+            let density = approval_density.density_for(&a.id, 375.0);
+            card(view::approval_card_compact(t, a, density).map(Message::Ui))
+        }
         Row::Card(c) => {
             let state = ui.get(c.id()).unwrap_or(empty);
             card(view::card(t, c, state, caps, card_w, in_group, true, me).map(Message::Ui))
@@ -5953,6 +6355,63 @@ fn delivery_view<'a>(t: &Skin, card: &'a DeliveryCard, width: f32) -> Element<'a
         .width(Fill)
         .style(view::card_style(*t))
         .into()
+}
+
+/// Wave 3 P2-2: infer allowed voice MIME type from file extension.
+fn voice_mime_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("webm") => "audio/webm",
+        Some("ogg") | Some("oga") | Some("opus") => "audio/ogg",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") | Some("m4a") => "audio/mp4",
+        Some("wav") => "audio/wav",
+        Some("aac") => "audio/aac",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Wave 3 P2-2: zero-dependency native audio clip picker for desktop voice transcription.
+fn pick_voice_file() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose file of type {"public.audio","public.mpeg-4-audio","com.microsoft.waveform-audio","public.mp3"})"#,
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(std::path::PathBuf::from(s));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--file-filter=Audio | *.webm *.ogg *.opus *.mp3 *.m4a *.mp4 *.wav *.aac",
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(std::path::PathBuf::from(s));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Wave 2 P1-2: zero-dependency native image file picker for desktop platforms.

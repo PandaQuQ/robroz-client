@@ -215,6 +215,34 @@ pub mod paths {
     pub fn group_leader(id: &str) -> String {
         format!("/api/groups/{id}/leader")
     }
+    /// Wave 3 P2-1: list or create secret request cards for a group.
+    pub fn group_secret_requests(id: &str) -> String {
+        format!("/api/groups/{id}/secret-requests")
+    }
+    /// Wave 3 P2-1: submit a secret value (owner-only, single-use).
+    pub fn secret_request_submit(id: &str) -> String {
+        format!("/api/secret-requests/{id}/submit")
+    }
+    /// Wave 3 P2-1: cancel a pending secret request card.
+    pub fn secret_request_cancel(id: &str) -> String {
+        format!("/api/secret-requests/{id}/cancel")
+    }
+    /// Wave 3 P2-1: list or create custom MCP proposal cards for a group.
+    pub fn group_mcp_proposals(id: &str) -> String {
+        format!("/api/groups/{id}/mcp-proposals")
+    }
+    /// Wave 3 P2-1: accept a custom MCP proposal card.
+    pub fn mcp_proposal_accept(id: &str) -> String {
+        format!("/api/mcp-proposals/{id}/accept")
+    }
+    /// Wave 3 P2-1: dismiss a custom MCP proposal card.
+    pub fn mcp_proposal_dismiss(id: &str) -> String {
+        format!("/api/mcp-proposals/{id}/dismiss")
+    }
+    /// Wave 3 P2-2: upload a voice clip for transcription.
+    pub fn group_voice_transcribe(id: &str) -> String {
+        format!("/api/groups/{id}/voice/transcribe")
+    }
     /// robroz#195: find messages in a group.
     pub fn group_search(id: &str, q: &str, limit: usize) -> String {
         format!(
@@ -650,6 +678,41 @@ pub trait CardApi: Send + Sync {
     ) -> Result<robroz_ui::protocol_status::GroupProtocolStatusView, ApiError>;
     /// robroz#195: search messages in the group, best match first.
     fn search_group(&self, id: &str, q: &str, limit: usize) -> Result<GroupSearch, ApiError>;
+    /// Wave 3 P2-1: list secret request cards in a group.
+    fn list_secret_requests(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::SecretRequests, ApiError>;
+    /// Wave 3 P2-1: submit a secret value (never echoed back).
+    fn submit_secret_request(
+        &self,
+        id: &str,
+        value: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError>;
+    /// Wave 3 P2-1: cancel a pending secret request card.
+    fn cancel_secret_request(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError>;
+    /// Wave 3 P2-1: list custom MCP proposal cards in a group.
+    fn list_mcp_proposals(&self, group_id: &str)
+        -> Result<robroz_contract::McpProposals, ApiError>;
+    /// Wave 3 P2-1: accept a custom MCP proposal card.
+    fn accept_mcp_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptMcpProposalBody,
+    ) -> Result<robroz_contract::AcceptMcpProposalResponse, ApiError>;
+    /// Wave 3 P2-1: dismiss a custom MCP proposal card.
+    fn dismiss_mcp_proposal(&self, id: &str) -> Result<robroz_contract::McpProposalCard, ApiError>;
+    /// Wave 3 P2-2: upload raw audio bytes for transcription.
+    fn transcribe_voice(
+        &self,
+        group_id: &str,
+        mime: &str,
+        duration_ms: Option<u32>,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::VoiceTranscript, ApiError>;
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
     /// The person writes one down; the host keeps it at once.
@@ -1453,6 +1516,72 @@ impl CardApi for HttpApi {
     fn search_group(&self, id: &str, q: &str, limit: usize) -> Result<GroupSearch, ApiError> {
         decode(&self.get(&paths::group_search(id, q, limit))?)
     }
+
+    fn list_secret_requests(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::SecretRequests, ApiError> {
+        decode(&self.get(&paths::group_secret_requests(group_id))?)
+    }
+
+    fn submit_secret_request(
+        &self,
+        id: &str,
+        value: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError> {
+        let req = robroz_contract::SubmitSecretRequestBody {
+            value: value.to_string(),
+        };
+        let body = serde_json::to_string(&req).expect("serialize SubmitSecretRequestBody");
+        decode(&self.post(&paths::secret_request_submit(id), Some(body))?)
+    }
+
+    fn cancel_secret_request(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError> {
+        decode(&self.post(&paths::secret_request_cancel(id), None)?)
+    }
+
+    fn list_mcp_proposals(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::McpProposals, ApiError> {
+        decode(&self.get(&paths::group_mcp_proposals(group_id))?)
+    }
+
+    fn accept_mcp_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptMcpProposalBody,
+    ) -> Result<robroz_contract::AcceptMcpProposalResponse, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize AcceptMcpProposalBody");
+        decode(&self.post(&paths::mcp_proposal_accept(id), Some(raw))?)
+    }
+
+    fn dismiss_mcp_proposal(&self, id: &str) -> Result<robroz_contract::McpProposalCard, ApiError> {
+        decode(&self.post(&paths::mcp_proposal_dismiss(id), None)?)
+    }
+
+    fn transcribe_voice(
+        &self,
+        group_id: &str,
+        mime: &str,
+        duration_ms: Option<u32>,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::VoiceTranscript, ApiError> {
+        let mut path = paths::group_voice_transcribe(group_id);
+        if let Some(ms) = duration_ms {
+            path.push_str(&format!("?durationMs={ms}"));
+        }
+        let url = self.conn.url(&path);
+        let result = self
+            .conn
+            .post(&path)
+            .header("content-type", mime)
+            .send(bytes.as_slice());
+        decode(&self.finish("POST", &url, result)?)
+    }
 }
 
 /// The host's refusals for a memory write (robroz#247), for `--fake`: one
@@ -1509,6 +1638,8 @@ pub struct FakeApi {
     unread: Mutex<Vec<Unread>>,
     bros: Mutex<Vec<Bro>>,
     group_leaders: Mutex<std::collections::HashMap<String, Option<String>>>,
+    secret_requests: Mutex<Vec<robroz_contract::SecretRequestCard>>,
+    mcp_proposals: Mutex<Vec<robroz_contract::McpProposalCard>>,
 }
 
 impl FakeApi {
@@ -1529,7 +1660,26 @@ impl FakeApi {
             unread: Mutex::new(Vec::new()),
             bros: Mutex::new(Vec::new()),
             group_leaders: Mutex::new(std::collections::HashMap::new()),
+            secret_requests: Mutex::new(Vec::new()),
+            mcp_proposals: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Seed Wave 3 secret request cards for `--fake` and unit tests.
+    #[allow(dead_code)]
+    pub fn with_secret_requests(self, cards: Vec<robroz_contract::SecretRequestCard>) -> Self {
+        *self
+            .secret_requests
+            .lock()
+            .expect("fake secret_requests lock") = cards;
+        self
+    }
+
+    /// Seed Wave 3 custom MCP proposal cards for `--fake` and unit tests.
+    #[allow(dead_code)]
+    pub fn with_mcp_proposals(self, cards: Vec<robroz_contract::McpProposalCard>) -> Self {
+        *self.mcp_proposals.lock().expect("fake mcp_proposals lock") = cards;
+        self
     }
 
     /// Seed unread counts and DMs for the fake chats.
@@ -1902,7 +2052,7 @@ impl CardApi for FakeApi {
 
     fn say_in_thread(
         &self,
-        group_id: &str,
+        _group_id: &str,
         root_message_id: &str,
         body: &str,
     ) -> Result<Said, ApiError> {
@@ -2635,6 +2785,174 @@ impl CardApi for FakeApi {
             leaders.insert(id.to_string(), leader_bot_id.map(str::to_string));
         }
         self.group_protocol_status(id)
+    }
+
+    fn list_secret_requests(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::SecretRequests, ApiError> {
+        let requests = self
+            .secret_requests
+            .lock()
+            .expect("fake secret_requests lock")
+            .iter()
+            .filter(|c| c.group_id == group_id)
+            .cloned()
+            .collect();
+        Ok(robroz_contract::SecretRequests { requests })
+    }
+
+    fn submit_secret_request(
+        &self,
+        id: &str,
+        value: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::BadRequest("secret_value_required".into()));
+        }
+        let mut guard = self
+            .secret_requests
+            .lock()
+            .expect("fake secret_requests lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("secret_request_not_found".into()))?;
+        if card.status != robroz_contract::SecretRequestStatus::Pending {
+            return Err(ApiError::Conflict("secret_request_already_answered".into()));
+        }
+        let chars: Vec<char> = trimmed.chars().collect();
+        let last4: String = chars.iter().rev().take(4).rev().collect();
+        card.status = robroz_contract::SecretRequestStatus::Submitted;
+        card.key_last4 = Some(last4);
+        card.answered_at = Some("2026-12-24T21:10:00Z".into());
+        Ok(card.clone())
+    }
+
+    fn cancel_secret_request(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::SecretRequestCard, ApiError> {
+        let mut guard = self
+            .secret_requests
+            .lock()
+            .expect("fake secret_requests lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("secret_request_not_found".into()))?;
+        if card.status != robroz_contract::SecretRequestStatus::Pending {
+            return Err(ApiError::Conflict("secret_request_already_answered".into()));
+        }
+        card.status = robroz_contract::SecretRequestStatus::Cancelled;
+        card.answered_at = Some("2026-12-24T21:10:00Z".into());
+        Ok(card.clone())
+    }
+
+    fn list_mcp_proposals(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::McpProposals, ApiError> {
+        let proposals = self
+            .mcp_proposals
+            .lock()
+            .expect("fake mcp_proposals lock")
+            .iter()
+            .filter(|c| c.group_id == group_id)
+            .cloned()
+            .collect();
+        Ok(robroz_contract::McpProposals { proposals })
+    }
+
+    fn accept_mcp_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptMcpProposalBody,
+    ) -> Result<robroz_contract::AcceptMcpProposalResponse, ApiError> {
+        let mut guard = self.mcp_proposals.lock().expect("fake mcp_proposals lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("mcp_proposal_not_found".into()))?;
+        if card.status != robroz_contract::McpProposalStatus::Pending {
+            return Err(ApiError::Conflict("mcp_proposal_already_answered".into()));
+        }
+        if card.transport.eq_ignore_ascii_case("stdio") && body.approve_stdio_command != Some(true)
+        {
+            return Err(ApiError::BadRequest("command_not_approved".into()));
+        }
+        let server_id = format!("mcp-{}", card.id);
+        card.status = robroz_contract::McpProposalStatus::Installed;
+        card.server_id = Some(server_id.clone());
+        card.answered_at = Some("2026-12-24T21:10:00Z".into());
+        let is_stdio = card.transport.eq_ignore_ascii_case("stdio");
+        let server = McpServer {
+            id: server_id,
+            name: card.name.clone(),
+            transport: card.transport.clone(),
+            command: card.command.clone(),
+            args: card.args.clone(),
+            url: card.url.clone(),
+            enabled: true,
+            secrets: Vec::new(),
+            tool_count: None,
+            created_at: card.created_at.clone(),
+            updated_at: "2026-12-24T21:10:00Z".into(),
+            command_approved: if is_stdio { Some(true) } else { None },
+            command_approved_at: if is_stdio {
+                Some("2026-12-24T21:10:00Z".into())
+            } else {
+                None
+            },
+        };
+        Ok(robroz_contract::AcceptMcpProposalResponse {
+            proposal: card.clone(),
+            server,
+        })
+    }
+
+    fn dismiss_mcp_proposal(&self, id: &str) -> Result<robroz_contract::McpProposalCard, ApiError> {
+        let mut guard = self.mcp_proposals.lock().expect("fake mcp_proposals lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("mcp_proposal_not_found".into()))?;
+        if card.status != robroz_contract::McpProposalStatus::Pending {
+            return Err(ApiError::Conflict("mcp_proposal_already_answered".into()));
+        }
+        card.status = robroz_contract::McpProposalStatus::Dismissed;
+        card.answered_at = Some("2026-12-24T21:10:00Z".into());
+        Ok(card.clone())
+    }
+
+    fn transcribe_voice(
+        &self,
+        _group_id: &str,
+        mime: &str,
+        duration_ms: Option<u32>,
+        bytes: Vec<u8>,
+    ) -> Result<robroz_contract::VoiceTranscript, ApiError> {
+        if !robroz_contract::is_allowed_voice_mime(mime) {
+            return Err(ApiError::Status(415, "unsupported_audio_type".into()));
+        }
+        if bytes.len() > robroz_contract::VOICE_ATTACHMENT_MAX_BYTES {
+            return Err(ApiError::Status(413, "audio_too_large".into()));
+        }
+        if let Some(ms) = duration_ms {
+            if ms > robroz_contract::VOICE_DURATION_MAX_MS {
+                return Err(ApiError::Status(413, "audio_too_long".into()));
+            }
+        }
+        Ok(robroz_contract::VoiceTranscript {
+            id: "vt-fake-1".into(),
+            text: "Test voice transcript".into(),
+            mime: mime.to_string(),
+            size_bytes: bytes.len() as u64,
+            duration_ms,
+            language: Some("en".into()),
+            sha256: "0".repeat(64),
+        })
     }
 }
 
@@ -4108,5 +4426,111 @@ mod tests {
 
         let cleared = api.set_group_leader("g-1", None).expect("clear leader");
         assert_eq!(cleared.leader_bot_id, None);
+    }
+
+    #[test]
+    fn wave3_v046_paths_and_fake_api_round_trip() {
+        assert_eq!(
+            paths::group_secret_requests("g-1"),
+            "/api/groups/g-1/secret-requests"
+        );
+        assert_eq!(
+            paths::secret_request_submit("sr-1"),
+            "/api/secret-requests/sr-1/submit"
+        );
+        assert_eq!(
+            paths::secret_request_cancel("sr-1"),
+            "/api/secret-requests/sr-1/cancel"
+        );
+        assert_eq!(
+            paths::group_mcp_proposals("g-1"),
+            "/api/groups/g-1/mcp-proposals"
+        );
+        assert_eq!(
+            paths::mcp_proposal_accept("mp-1"),
+            "/api/mcp-proposals/mp-1/accept"
+        );
+        assert_eq!(
+            paths::mcp_proposal_dismiss("mp-1"),
+            "/api/mcp-proposals/mp-1/dismiss"
+        );
+        assert_eq!(
+            paths::group_voice_transcribe("g-1"),
+            "/api/groups/g-1/voice/transcribe"
+        );
+
+        let sr = robroz_contract::SecretRequestCard {
+            id: "sr-1".into(),
+            group_id: "g-1".into(),
+            bot_id: "b-1".into(),
+            bot_name: "DocsBot".into(),
+            label: "API Key".into(),
+            description: None,
+            target: robroz_contract::SecretRequestTarget::EnvSecret {
+                env_name: "MY_API_KEY".into(),
+            },
+            status: robroz_contract::SecretRequestStatus::Pending,
+            owner_user_id: None,
+            owner_name: None,
+            key_last4: None,
+            created_at: "2026-12-24T21:00:00Z".into(),
+            answered_at: None,
+            expires_at: None,
+        };
+        let mp = robroz_contract::McpProposalCard {
+            id: "mp-1".into(),
+            group_id: "g-1".into(),
+            bot_id: "b-1".into(),
+            bot_name: "DocsBot".into(),
+            name: "LocalTool".into(),
+            transport: "stdio".into(),
+            command: Some("npx".into()),
+            args: Some(vec!["-y".into(), "demo-mcp".into()]),
+            url: None,
+            secret_specs: vec![],
+            summary: Some("Local MCP".into()),
+            status: robroz_contract::McpProposalStatus::Pending,
+            server_id: None,
+            owner_user_id: None,
+            owner_name: None,
+            created_at: "2026-12-24T21:00:00Z".into(),
+            answered_at: None,
+        };
+
+        let api = FakeApi::new(vec![])
+            .with_secret_requests(vec![sr])
+            .with_mcp_proposals(vec![mp]);
+
+        assert_eq!(api.list_secret_requests("g-1").unwrap().requests.len(), 1);
+        let done = api.submit_secret_request("sr-1", "sk-live-9f2a").unwrap();
+        assert_eq!(done.status, robroz_contract::SecretRequestStatus::Submitted);
+        assert_eq!(done.key_last4.as_deref(), Some("9f2a"));
+
+        // stdio proposal requires approve_stdio_command = Some(true)
+        assert!(api
+            .accept_mcp_proposal("mp-1", &robroz_contract::AcceptMcpProposalBody::default())
+            .is_err());
+        let accepted = api
+            .accept_mcp_proposal(
+                "mp-1",
+                &robroz_contract::AcceptMcpProposalBody {
+                    secrets: None,
+                    attach_to_group: Some(true),
+                    approve_stdio_command: Some(true),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            accepted.proposal.status,
+            robroz_contract::McpProposalStatus::Installed
+        );
+
+        let tr = api
+            .transcribe_voice("g-1", "audio/webm", Some(1200), vec![1, 2, 3, 4])
+            .unwrap();
+        assert_eq!(tr.text, "Test voice transcript");
+        assert!(api
+            .transcribe_voice("g-1", "text/plain", Some(1200), vec![1, 2, 3])
+            .is_err());
     }
 }
