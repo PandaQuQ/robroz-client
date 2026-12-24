@@ -22,10 +22,10 @@ use robroz_contract::{
     ApprovalDecision, Bro, BroAvatar, Bros, CreateBro, CreateMemory, CreateReviewRule, CreateSkill,
     Event, Group, GroupMembers, GroupSearch, McpCommandNotApproved, McpServer, McpServers,
     McpTestResult, McpTool, McpTools, Memories, Memory, MemoryKind, MemorySource, MemoryStatus,
-    Message, MessageKind, PatchBro, RenameBro, RenameGroup, ReviewRuleCreated, ReviewRules, Said,
-    Say, ScheduleEntry, Schedules, Skill, Skills, Task, TaskState, Unread, Unreads, UpdateMemory,
-    UpdateSchedule, UpdateSkill, MCP_COMMAND_NOT_APPROVED, SETTINGS_APPROVAL_BOT_ID,
-    SETTINGS_APPROVAL_BOT_NAME,
+    Message, MessageKind, PatchBro, PendingReviewRules, RenameBro, RenameGroup, ReviewRuleCreated,
+    ReviewRules, Said, Say, ScheduleEntry, Schedules, Skill, Skills, Task, TaskState, Unread,
+    Unreads, UpdateMemory, UpdateSchedule, UpdateSkill, MCP_COMMAND_NOT_APPROVED,
+    SETTINGS_APPROVAL_BOT_ID, SETTINGS_APPROVAL_BOT_NAME,
 };
 use robroz_contract::{
     ApprovalForbidden, ApprovalForbiddenReason, Me, APPROVAL_FORBIDDEN, FORBIDDEN_NOT_BRO_OWNER,
@@ -159,6 +159,7 @@ pub mod paths {
 
     /// GET confirmed rules; POST proposes an add (202 + approvalId).
     pub const REVIEW_RULES: &str = "/api/settings/review-rules";
+    pub const REVIEW_RULES_PENDING: &str = "/api/settings/review-rules/pending";
     /// DELETE proposes removing a confirmed rule (202 + approvalId).
     pub fn review_rule(id: &str) -> String {
         format!("/api/settings/review-rules/{id}")
@@ -585,6 +586,7 @@ pub trait CardApi: Send + Sync {
 
     /// Confirmed allow rules only.
     fn review_rules(&self) -> Result<Vec<review_rules::Rule>, ApiError>;
+    fn pending_review_rules(&self) -> Result<Vec<Event>, ApiError>;
     /// Propose adding a rule. Returns the pending approval id (202).
     fn propose_review_rule(&self, text: &str) -> Result<String, ApiError>;
     /// Propose deleting a confirmed rule. Returns the pending approval id (202).
@@ -610,6 +612,11 @@ fn decode_review_rules(body: &str) -> Result<Vec<review_rules::Rule>, ApiError> 
             created_at: r.created_at,
         })
         .collect())
+}
+
+fn decode_pending_review_rules(body: &str) -> Result<Vec<Event>, ApiError> {
+    let list: PendingReviewRules = decode(body)?;
+    Ok(list.approvals)
 }
 
 fn decode_approval_id(body: &str) -> Result<String, ApiError> {
@@ -1090,6 +1097,15 @@ impl CardApi for HttpApi {
 
     fn review_rules(&self) -> Result<Vec<review_rules::Rule>, ApiError> {
         decode_review_rules(&self.get(paths::REVIEW_RULES)?)
+    }
+
+    fn pending_review_rules(&self) -> Result<Vec<Event>, ApiError> {
+        match self.get(paths::REVIEW_RULES_PENDING) {
+            Ok(body) => decode_pending_review_rules(&body),
+            // Pre-v0.4.2 hosts do not expose `/pending`; keep the page working.
+            Err(ApiError::NotFound(_)) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
     }
 
     fn propose_review_rule(&self, text: &str) -> Result<String, ApiError> {
@@ -1806,6 +1822,18 @@ impl CardApi for FakeApi {
             .clone())
     }
 
+    fn pending_review_rules(&self) -> Result<Vec<Event>, ApiError> {
+        let pending = self
+            .pending_review
+            .lock()
+            .expect("fake pending review lock");
+        Ok(pending
+            .iter()
+            .filter(|p| !p.decided)
+            .map(|p| fake_review_event(&p.id, &p.text, p.delete_id.is_some(), &p.created_at, None))
+            .collect())
+    }
+
     fn propose_review_rule(&self, text: &str) -> Result<String, ApiError> {
         let text = text.trim();
         if text.is_empty() {
@@ -2303,6 +2331,10 @@ mod tests {
         assert_eq!(paths::SEARCH_TEST, "/api/settings/search/test");
 
         assert_eq!(paths::REVIEW_RULES, "/api/settings/review-rules");
+        assert_eq!(
+            paths::REVIEW_RULES_PENDING,
+            "/api/settings/review-rules/pending"
+        );
         assert_eq!(paths::review_rule("r1"), "/api/settings/review-rules/r1");
         assert_eq!(paths::approval("apr-1"), "/api/approvals/apr-1");
         assert_eq!(paths::MODEL_SETTINGS, "/api/settings/model");
@@ -2371,6 +2403,7 @@ mod tests {
         ));
         let rules = api.review_rules().unwrap();
         assert_eq!(rules.len(), 2);
+        assert!(api.pending_review_rules().unwrap().is_empty());
         assert!(rules.iter().any(|r| r.text == "允许合并 CI 全绿的 PR"));
         assert!(matches!(
             api.decide(&add_id, true),

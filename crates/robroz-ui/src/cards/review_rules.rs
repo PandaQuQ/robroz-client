@@ -147,8 +147,23 @@ impl Pending {
         matches!(&self.kind, PendingKind::Delete { rule_id: id } if id == rule_id)
     }
 
+    /// Matches a confirmed rule row for inline delete-confirm rendering.
+    /// When loaded on reopen from `GET /api/settings/review-rules/pending`,
+    /// `Event::Approval` carries the rule text in `summary` without `rule_id`,
+    /// so an empty `rule_id` falls back to exact text match.
+    pub fn matches_delete_of(&self, rule: &Rule) -> bool {
+        match &self.kind {
+            PendingKind::Delete { rule_id } if !rule_id.is_empty() => rule_id == &rule.id,
+            PendingKind::Delete { .. } => self.text == rule.text,
+            PendingKind::Add => false,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
-        matches!(self.state, super::ApprovalState::Pending)
+        matches!(
+            self.state,
+            super::ApprovalState::Pending | super::ApprovalState::NeedsOwner
+        )
     }
 }
 
@@ -159,8 +174,9 @@ pub struct Page {
     pub draft: String,
     pub busy: bool,
     pub note: Option<String>,
-    /// Confirm card shown on this page after a 202.
-    pub pending: Option<Pending>,
+    /// Unanswered rule confirm cards (from `GET /api/settings/review-rules/pending`
+    /// or after a 202 in this session), oldest first.
+    pub pending: Vec<Pending>,
     /// Stashed add/delete payload while the propose request is in flight.
     propose: Option<(PendingKind, String)>,
 }
@@ -171,17 +187,85 @@ impl Page {
         self.busy = false;
     }
 
-    /// Fresh open of the page: drop a leftover confirm card and notes.
+    /// Load confirmed rules and unanswered rule confirm cards together.
+    pub fn load_with_pending(&mut self, rules: Vec<Rule>, events: Vec<robroz_contract::Event>) {
+        self.rules = Some(rules);
+        self.load_pending(events);
+        self.busy = false;
+    }
+
+    /// Replace pending confirm cards with the host's unanswered rule cards,
+    /// preserving any known `rule_id` for cards already tracked in this session.
+    pub fn load_pending(&mut self, events: Vec<robroz_contract::Event>) {
+        let prev = std::mem::take(&mut self.pending);
+        for event in events {
+            let Some(card) = super::ApprovalCard::from_event(&event) else {
+                continue;
+            };
+            if !matches!(
+                card.state,
+                super::ApprovalState::Pending | super::ApprovalState::NeedsOwner
+            ) {
+                continue;
+            }
+            let kind = match card.kind {
+                super::ActionKind::RuleAdd => PendingKind::Add,
+                super::ActionKind::RuleDelete => {
+                    let known_rule_id = prev
+                        .iter()
+                        .find(|p| p.id == card.id)
+                        .and_then(|p| match &p.kind {
+                            PendingKind::Delete { rule_id } if !rule_id.is_empty() => {
+                                Some(rule_id.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    PendingKind::Delete {
+                        rule_id: known_rule_id,
+                    }
+                }
+                _ => continue,
+            };
+            if self.pending.iter().any(|p| p.id == card.id) {
+                continue;
+            }
+            self.pending.push(Pending {
+                id: card.id,
+                kind,
+                text: card.summary,
+                state: card.state,
+            });
+        }
+    }
+
+    pub fn has_pending(&self, id: &str) -> bool {
+        self.pending.iter().any(|p| p.id == id)
+    }
+
+    pub fn has_expired(&self, id: &str) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.id == id && matches!(p.state, super::ApprovalState::Expired { .. }))
+    }
+
+    pub fn set_pending_state(&mut self, id: &str, state: super::ApprovalState) {
+        if let Some(p) = self.pending.iter_mut().find(|p| p.id == id) {
+            p.state = state;
+        }
+    }
+
+    /// Fresh open of the page: drop leftover confirm cards and notes before fetch.
     pub fn reset_for_open(&mut self) {
         self.note = None;
-        self.pending = None;
+        self.pending.clear();
         self.propose = None;
         self.busy = true;
     }
 
     pub fn opened(&mut self, rules: Vec<Rule>) {
         self.note = None;
-        self.pending = None;
+        self.pending.clear();
         self.propose = None;
         self.load(rules);
     }
@@ -242,13 +326,21 @@ impl Page {
         self.propose = Some((PendingKind::Delete { rule_id }, text));
     }
 
+    fn upsert_pending(&mut self, item: Pending) {
+        if let Some(slot) = self.pending.iter_mut().find(|p| p.id == item.id) {
+            *slot = item;
+        } else {
+            self.pending.push(item);
+        }
+    }
+
     /// POST/DELETE returned 202: show the confirm card on this page.
     pub fn proposed(&mut self, approval_id: String) {
         self.busy = false;
         self.draft.clear();
         self.note = None;
         if let Some((kind, text)) = self.propose.take() {
-            self.pending = Some(Pending {
+            self.upsert_pending(Pending {
                 id: approval_id,
                 kind,
                 text,
@@ -278,7 +370,7 @@ impl Page {
                 }
             }
         };
-        self.pending = Some(Pending {
+        self.upsert_pending(Pending {
             id: card.id,
             kind,
             text: card.summary,
@@ -292,25 +384,48 @@ impl Page {
         self.note = Some(reason.to_string());
     }
 
-    /// Owner approved or denied here: drop the card (caller refreshes GET).
-    pub fn finish_pending(&mut self) {
+    /// Owner approved or denied a pending card here (caller refreshes GET).
+    pub fn finish_pending_id(&mut self, id: &str) {
         self.busy = false;
-        self.pending = None;
+        self.pending.retain(|p| p.id != id);
         self.note = None;
         self.propose = None;
+    }
+
+    /// Owner approved or denied here: drop all pending cards (caller refreshes GET).
+    pub fn finish_pending(&mut self) {
+        self.busy = false;
+        self.pending.clear();
+        self.note = None;
+        self.propose = None;
+    }
+
+    /// 409: a pending card was already answered elsewhere.
+    pub fn answered_elsewhere_id(&mut self, id: &str) {
+        self.busy = false;
+        self.pending.retain(|p| p.id != id);
+        self.propose = None;
+        self.note = Some(ALREADY_ANSWERED.into());
     }
 
     /// 409: already answered elsewhere.
     pub fn answered_elsewhere(&mut self) {
         self.busy = false;
-        self.pending = None;
+        self.pending.clear();
         self.propose = None;
         self.note = Some(ALREADY_ANSWERED.into());
     }
 
+    pub fn expire_pending_id(&mut self, id: &str, at: i64) {
+        self.busy = false;
+        if let Some(pending) = self.pending.iter_mut().find(|p| p.id == id) {
+            pending.state = super::ApprovalState::Expired { at };
+        }
+    }
+
     pub fn expire_pending(&mut self, at: i64) {
         self.busy = false;
-        if let Some(pending) = &mut self.pending {
+        for pending in &mut self.pending {
             pending.state = super::ApprovalState::Expired { at };
         }
     }
@@ -318,7 +433,7 @@ impl Page {
     /// Input and row actions are locked while a request is in flight or a
     /// confirm card is still waiting for an answer.
     pub fn locked(&self) -> bool {
-        self.busy || self.pending.as_ref().is_some_and(Pending::is_open)
+        self.busy || self.pending.iter().any(Pending::is_open)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -433,7 +548,7 @@ mod tests {
         page.proposed("apr-1".into());
         assert!(page.draft.is_empty());
         assert_eq!(page.note, None);
-        let pending = page.pending.as_ref().unwrap();
+        let pending = page.pending.first().unwrap();
         assert_eq!(pending.id, "apr-1");
         assert_eq!(pending.text, "允许发周报");
         assert!(pending.is_add());
@@ -441,7 +556,7 @@ mod tests {
         assert!(page.is_empty(), "unconfirmed rules stay off the list");
         assert!(page.locked());
         page.finish_pending();
-        assert!(page.pending.is_none());
+        assert!(page.pending.is_empty());
         assert!(!page.locked());
     }
 
@@ -453,7 +568,7 @@ mod tests {
         page.proposed("apr-del-r1".into());
         assert_eq!(page.rules.as_ref().unwrap().len(), 1);
         assert_eq!(page.note, None);
-        let pending = page.pending.as_ref().unwrap();
+        let pending = page.pending.first().unwrap();
         assert!(pending.is_delete_of("r1"));
         assert_eq!(pending.text, "允许发周报");
         assert!(page.locked());
@@ -466,7 +581,7 @@ mod tests {
         page.begin_add("允许发周报".into());
         page.proposed("apr-1".into());
         page.answered_elsewhere();
-        assert!(page.pending.is_none());
+        assert!(page.pending.is_empty());
         assert_eq!(page.note.as_deref(), Some(ALREADY_ANSWERED.as_str()));
         assert!(!page.locked());
     }
@@ -478,7 +593,7 @@ mod tests {
         page.begin_add("允许发周报".into());
         page.proposed("apr-1".into());
         page.expire_pending(1_795_164_480);
-        let pending = page.pending.as_ref().unwrap();
+        let pending = page.pending.first().unwrap();
         assert!(matches!(
             pending.state,
             crate::cards::ApprovalState::Expired { at: 1_795_164_480 }
@@ -505,5 +620,77 @@ mod tests {
         assert_eq!(too_long_note(3), "最多 200 字，还要删掉 3 字");
         assert_eq!(REVIEW_RULE_MAX, 200);
         assert_eq!(ALREADY_ANSWERED, "这张卡已经处理过了");
+    }
+
+    #[test]
+    fn load_with_pending_restores_add_and_delete_cards_on_reopen() {
+        use robroz_contract::{ApprovalAction, Event};
+        let add_ev = Event::Approval {
+            id: "21208437".into(),
+            bot_id: "__settings__".into(),
+            bot_name: "设置".into(),
+            action: ApprovalAction::RuleAdd,
+            summary: "允许合并 CI 全绿的 PR".into(),
+            path: None,
+            decision: None,
+            created_at: "2026-12-24T10:00:00Z".into(),
+            answered_at: None,
+            answered_by: None,
+            task_id: None,
+            mcp_server: None,
+            mcp_tool: None,
+            reason: None,
+            reason_code: None,
+            expires_at: None,
+            owner_user_id: None,
+            owner_name: None,
+            status: None,
+            expired_at: None,
+            expire_cause: None,
+        };
+        let del_ev = Event::Approval {
+            id: "21208438".into(),
+            bot_id: "__settings__".into(),
+            bot_name: "设置".into(),
+            action: ApprovalAction::RuleDelete,
+            summary: "允许发周报".into(),
+            path: None,
+            decision: None,
+            created_at: "2026-12-24T10:01:00Z".into(),
+            answered_at: None,
+            answered_by: None,
+            task_id: None,
+            mcp_server: None,
+            mcp_tool: None,
+            reason: None,
+            reason_code: None,
+            expires_at: None,
+            owner_user_id: None,
+            owner_name: None,
+            status: None,
+            expired_at: None,
+            expire_cause: None,
+        };
+        let mut page = Page::default();
+        page.reset_for_open();
+        let existing = rule("r1", "允许发周报", "2026-11-20T08:00:00Z");
+        page.load_with_pending(vec![existing.clone()], vec![add_ev, del_ev]);
+        assert!(!page.busy);
+        assert_eq!(page.pending.len(), 2);
+        assert_eq!(page.pending[0].id, "21208437");
+        assert!(page.pending[0].is_add());
+        assert!(page.pending[0].is_open());
+        assert_eq!(page.pending[1].id, "21208438");
+        assert!(page.pending[1].matches_delete_of(&existing));
+        assert!(page.locked());
+
+        page.finish_pending_id("21208437");
+        assert_eq!(page.pending.len(), 1);
+        assert_eq!(page.pending[0].id, "21208438");
+        assert!(page.locked());
+
+        page.finish_pending_id("21208438");
+        assert!(page.pending.is_empty());
+        assert!(!page.locked());
     }
 }
