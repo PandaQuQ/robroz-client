@@ -18,6 +18,7 @@ pub mod memories;
 pub mod model;
 pub mod review_rules;
 
+pub mod queue;
 pub mod reminder;
 pub mod routines;
 pub mod search;

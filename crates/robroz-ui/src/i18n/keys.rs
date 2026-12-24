@@ -86,6 +86,8 @@ pub enum Key {
     HostTitleTooLong,
     HostInstructionTooLong,
     HostMemoryTooLong,
+    HostProfileMemoryFull,
+    HostProfileScopeKind,
     HostSummaryOneLine,
     HostRuleOneLine,
     HostCommandInvalid,

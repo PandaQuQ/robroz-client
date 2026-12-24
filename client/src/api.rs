@@ -24,8 +24,8 @@ use robroz_contract::{
     McpTestResult, McpTool, McpTools, Memories, Memory, MemoryKind, MemorySource, MemoryStatus,
     Message, MessageKind, PatchBro, RenameBro, RenameGroup, ReviewRuleCreated, ReviewRules, Said,
     Say, ScheduleEntry, Schedules, Skill, Skills, Task, TaskState, Unread, Unreads, UpdateMemory,
-    UpdateSchedule, UpdateSkill, GROUP_SEARCH_DEFAULT_LIMIT, MCP_COMMAND_NOT_APPROVED,
-    SETTINGS_APPROVAL_BOT_ID, SETTINGS_APPROVAL_BOT_NAME,
+    UpdateSchedule, UpdateSkill, MCP_COMMAND_NOT_APPROVED, SETTINGS_APPROVAL_BOT_ID,
+    SETTINGS_APPROVAL_BOT_NAME,
 };
 use robroz_contract::{
     ApprovalForbidden, ApprovalForbiddenReason, Me, APPROVAL_FORBIDDEN, FORBIDDEN_NOT_BRO_OWNER,
@@ -125,6 +125,10 @@ pub mod paths {
     pub fn say(group_id: &str) -> String {
         format!("/api/groups/{group_id}/say")
     }
+
+    pub fn queue_remove(id: &str) -> String {
+        format!("/api/queue/{id}/remove")
+    }
     /// robroz#32: approve or deny an approval card, once.
     pub fn approval(id: &str) -> String {
         format!("/api/approvals/{id}")
@@ -210,8 +214,13 @@ pub mod bodies {
 
     /// `{"body":…}`.
     pub fn say(body: &str) -> String {
+        say_append(body, None)
+    }
+
+    /// `{"body":…,"appendToTaskId"?:…}`.
+    pub fn say_append(body: &str, append_to_task_id: Option<&str>) -> String {
         serde_json::to_string(&Say {
-            append_to_task_id: None,
+            append_to_task_id: append_to_task_id.map(str::to_string),
             body: body.to_string(),
         })
         .expect("serialize say")
@@ -280,6 +289,10 @@ pub enum ApiError {
     },
     /// 401 `token_rejected`.
     TokenRejected,
+    /// 409 `append_target_closed` on `POST /api/groups/{id}/say` with `appendToTaskId`.
+    AppendTargetClosed,
+    /// 409 `queue_item_not_queued` on `POST /api/queue/{id}/remove`.
+    QueueItemNotQueued,
     /// 400 `invalid_avatar` (robroz#194): shape or color out of range.
     InvalidAvatar,
     /// 400 `profile_memory_full`, `profile_scope_kind` or `memory_too_long`
@@ -315,6 +328,8 @@ fn coded_error(body: &str) -> Option<ApiError> {
         }
         FORBIDDEN_NOT_BRO_OWNER => ApiError::NotBroOwner { owner },
         "token_rejected" => ApiError::TokenRejected,
+        "append_target_closed" => ApiError::AppendTargetClosed,
+        "queue_item_not_queued" => ApiError::QueueItemNotQueued,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -398,7 +413,9 @@ impl ApiError {
             | ApiError::NotBroOwner { .. }
             | ApiError::InvalidAvatar
             | ApiError::MemoryRefused(_)
-            | ApiError::ApprovalSettled => ConnError::classify(&self.reason()),
+            | ApiError::ApprovalSettled
+            | ApiError::AppendTargetClosed
+            | ApiError::QueueItemNotQueued => ConnError::classify(&self.reason()),
         }
     }
 
@@ -415,6 +432,10 @@ impl ApiError {
                 Text::BroOnlyOwner.fill(&[&owner_label(owner.as_deref())])
             }
             ApiError::TokenRejected => Text::ClientTokenRejected.into(),
+            ApiError::AppendTargetClosed => {
+                robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.to_string()
+            }
+            ApiError::QueueItemNotQueued => String::new(),
             ApiError::InvalidAvatar => Text::AvatarSaveFailed.into(),
             // The 记忆 page's own words; the 关于我 page uses its copy instead.
             ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::TooLong) => {
@@ -447,6 +468,10 @@ impl ApiError {
             ApiError::InvalidAvatar => Note::Copy(Text::AvatarSaveFailed.into()),
             ApiError::MemoryRefused(_) => Note::Copy(self.reason()),
             ApiError::ApprovalSettled => Note::Settled,
+            ApiError::AppendTargetClosed => {
+                Note::Copy(robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.into())
+            }
+            ApiError::QueueItemNotQueued => Note::Settled,
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -483,6 +508,19 @@ pub trait CardApi: Send + Sync {
     fn set_avatar(&self, id: &str, avatar: Option<BroAvatar>) -> Result<Bro, ApiError>;
     /// Composer: store the text; the host queues a task when a bro is meant.
     fn say(&self, group_id: &str, body: &str) -> Result<Said, ApiError>;
+    fn say_append(
+        &self,
+        group_id: &str,
+        body: &str,
+        append_to_task_id: Option<&str>,
+    ) -> Result<Said, ApiError> {
+        let _ = append_to_task_id;
+        self.say(group_id, body)
+    }
+    fn queue_remove(&self, queue_id: &str) -> Result<Option<Event>, ApiError> {
+        let _ = queue_id;
+        Ok(None)
+    }
     /// Returns the updated `choice` event when the host sends it back.
     fn answer_choice(&self, id: &str, choice: &[String]) -> Result<Option<Event>, ApiError>;
     /// Returns the answered `approval` event when the host sends it back.
@@ -852,7 +890,27 @@ impl CardApi for HttpApi {
     }
 
     fn say(&self, group_id: &str, body: &str) -> Result<Said, ApiError> {
-        decode(&self.post(&paths::say(group_id), Some(bodies::say(body)))?)
+        self.say_append(group_id, body, None)
+    }
+
+    fn say_append(
+        &self,
+        group_id: &str,
+        body: &str,
+        append_to_task_id: Option<&str>,
+    ) -> Result<Said, ApiError> {
+        decode(&self.post(
+            &paths::say(group_id),
+            Some(bodies::say_append(body, append_to_task_id)),
+        )?)
+    }
+
+    fn queue_remove(&self, queue_id: &str) -> Result<Option<Event>, ApiError> {
+        let body = self.post(&paths::queue_remove(queue_id), None)?;
+        if body.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(decode::<Event>(&body).ok())
     }
 
     fn answer_choice(&self, id: &str, choice: &[String]) -> Result<Option<Event>, ApiError> {
@@ -1385,6 +1443,7 @@ impl CardApi for FakeApi {
             created_at: now.clone(),
             updated_at: now,
             confirm_id: None,
+            source_task_id: None,
         };
         self.memories
             .lock()
@@ -3291,5 +3350,35 @@ mod tests {
                 )),
             );
         }
+    }
+
+    #[test]
+    fn say_append_omits_field_when_none_and_serializes_when_some() {
+        let plain: serde_json::Value =
+            serde_json::from_str(&bodies::say_append("hi", None)).unwrap();
+        assert_eq!(plain, serde_json::json!({ "body": "hi" }));
+
+        let appended: serde_json::Value =
+            serde_json::from_str(&bodies::say_append("more", Some("t-7"))).unwrap();
+        assert_eq!(
+            appended,
+            serde_json::json!({ "body": "more", "appendToTaskId": "t-7" })
+        );
+    }
+
+    #[test]
+    fn queue_and_append_409_codes_decode_cleanly() {
+        assert!(matches!(
+            coded_error(r#"{"code":"append_target_closed"}"#),
+            Some(ApiError::AppendTargetClosed)
+        ));
+        assert!(matches!(
+            coded_error(r#"{"code":"queue_item_not_queued"}"#),
+            Some(ApiError::QueueItemNotQueued)
+        ));
+        assert_eq!(
+            paths::queue_remove("queue:m1"),
+            "/api/queue/queue:m1/remove"
+        );
     }
 }

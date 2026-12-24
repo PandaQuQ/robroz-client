@@ -10,6 +10,7 @@
 //! id, and later events for the same id update it in place.
 
 use robroz_contract::Event;
+use robroz_ui::cards::queue::QueueRow;
 use robroz_ui::cards::status as status_ui;
 use robroz_ui::cards::ApprovalCard;
 use robroz_ui::conversations;
@@ -72,6 +73,7 @@ pub enum ChatItem {
     },
     Status(StatusCard),
     Approval(ApprovalItem),
+    Queue(QueueRow),
 }
 
 /// One row in the feed, after run grouping.
@@ -103,6 +105,7 @@ pub fn build_from(events: &[(Event, bool)]) -> Vec<ChatItem> {
     let mut items: Vec<ChatItem> = Vec::new();
     let mut card_at: Vec<(String, usize)> = Vec::new();
     let mut approval_at: Vec<(String, usize)> = Vec::new();
+    let mut queue_at: Vec<(String, usize)> = Vec::new();
     for (event, own) in events {
         match event {
             Event::Message {
@@ -167,8 +170,24 @@ pub fn build_from(events: &[(Event, bool)]) -> Vec<ChatItem> {
                     }
                 }
             }
-            // v0.4 `queue` / `handoff`: no card yet (UI design not signed off).
-            Event::Queue { .. } | Event::Handoff { .. } => {}
+            // v0.3 (#227): queue capsule updated in place by id.
+            Event::Queue { id, .. } => {
+                let Some(row) = QueueRow::from_event(event) else {
+                    continue;
+                };
+                let item = ChatItem::Queue(row);
+                match queue_at.iter().find(|(q, _)| q == id) {
+                    Some((_, at)) => {
+                        items[*at] = item;
+                    }
+                    None => {
+                        queue_at.push((id.clone(), items.len()));
+                        items.push(item);
+                    }
+                }
+            }
+            // v0.4 `handoff`: lands in #228.
+            Event::Handoff { .. } => {}
             _ => {}
         }
     }
@@ -262,6 +281,13 @@ fn item_meta(item: &ChatItem, fallback: &str) -> (Side, Option<i64>) {
             },
             a.at,
         ),
+        ChatItem::Queue(q) => (
+            Side::Bro {
+                id: q.bot_id.clone(),
+                name: q.bot_name.clone(),
+            },
+            Some(q.created_at),
+        ),
     }
 }
 
@@ -293,7 +319,7 @@ fn item_rank(item: &ChatItem) -> u8 {
     match item {
         ChatItem::Text { .. } => runs::RANK_MESSAGE,
         ChatItem::Status(_) => runs::RANK_TASK,
-        ChatItem::Approval(_) => runs::RANK_CARD,
+        ChatItem::Approval(_) | ChatItem::Queue(_) => runs::RANK_CARD,
     }
 }
 
@@ -631,6 +657,7 @@ mod tests {
                     ChatItem::Text { .. } => "text",
                     ChatItem::Status(_) => "status",
                     ChatItem::Approval(_) => "approval",
+                    ChatItem::Queue(_) => "queue",
                 }),
                 FeedEntry::Date { .. } => None,
             })
@@ -753,5 +780,41 @@ mod tests {
             "the item list keeps arrival order"
         );
         assert_eq!(feed_row_kinds(&items), ["text", "status"]);
+    }
+
+    #[test]
+    fn queue_events_upsert_in_place_without_duplicating() {
+        let q1 = Event::Queue {
+            id: "queue:m1".into(),
+            bot_id: "b1".into(),
+            bot_name: "Ada".into(),
+            message_id: "m1".into(),
+            state: robroz_contract::QueuedMessageState::Queued,
+            position: Some(2),
+            task_id: None,
+            created_at: "2026-12-24T14:00:00Z".into(),
+            updated_at: "2026-12-24T14:00:00Z".into(),
+            resolved_at: None,
+        };
+        let q2 = Event::Queue {
+            id: "queue:m1".into(),
+            bot_id: "b1".into(),
+            bot_name: "Ada".into(),
+            message_id: "m1".into(),
+            state: robroz_contract::QueuedMessageState::Dequeued,
+            position: None,
+            task_id: Some("t-9".into()),
+            created_at: "2026-12-24T14:00:00Z".into(),
+            updated_at: "2026-12-24T14:00:05Z".into(),
+            resolved_at: Some("2026-12-24T14:00:05Z".into()),
+        };
+        let items = build(&[(q1, false), (q2, false)]);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            &items[0],
+            ChatItem::Queue(q)
+                if q.state == robroz_contract::QueuedMessageState::Dequeued
+                    && q.task_id.as_deref() == Some("t-9")
+        ));
     }
 }

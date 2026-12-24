@@ -65,6 +65,8 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::TITLE_TOO_LONG, Key::HostTitleTooLong),
     (ht::INSTRUCTION_TOO_LONG, Key::HostInstructionTooLong),
     (ht::MEMORY_TOO_LONG, Key::HostMemoryTooLong),
+    (ht::PROFILE_MEMORY_FULL, Key::HostProfileMemoryFull),
+    (ht::PROFILE_SCOPE_KIND, Key::HostProfileScopeKind),
     (ht::SUMMARY_ONE_LINE, Key::HostSummaryOneLine),
     (ht::RULE_ONE_LINE, Key::HostRuleOneLine),
     (ht::COMMAND_INVALID, Key::HostCommandInvalid),

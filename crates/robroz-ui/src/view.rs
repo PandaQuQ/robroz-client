@@ -21,6 +21,7 @@ use crate::cards::group_approval;
 use crate::cards::interact::{self, ApprovalActions, CardUi, Look, Note, OptionButton};
 use crate::cards::mcp::{self, Book as McpBook};
 use crate::cards::memories::{self, Book};
+use crate::cards::queue::{append_bar_label, QueueRow};
 use crate::cards::reminder::Reminder;
 use crate::i18n::{host_text, Key};
 
@@ -159,6 +160,21 @@ pub enum Action {
     },
     /// Enter or 发送 in the composer.
     ComposerSend,
+    /// v0.3 (#227): remove a queued message (POST /api/queue/{id}/remove).
+    QueueRemove {
+        id: String,
+    },
+    /// v0.3 (#227): jump to the task a dequeued message started or joined.
+    QueueJumpToTask {
+        task_id: String,
+    },
+    /// v0.3 (#227): set composer append target to an open task.
+    AppendToTask {
+        task_id: String,
+        bot_name: String,
+    },
+    /// v0.3 (#227): clear the composer append target.
+    AppendClear,
     /// Bro DM header: click the name to rename the bro.
     RenameStart,
     RenameEdit {
@@ -1738,6 +1754,74 @@ pub fn reminder_row<'a>(t: &Skin, r: &'a Reminder, me: Option<&str>) -> Element<
             }
         })
         .into()
+}
+
+/// v0.3 (#227) single-line neutral capsule for a queued/dequeued/removed message.
+pub fn queue_row<'a>(t: &Skin, q: &'a QueueRow, removing: bool) -> Element<'a, Action> {
+    let t = *t;
+    let label = text(q.text())
+        .size(t.type_.foot)
+        .color(color(t.palette.text2))
+        .wrapping(Wrapping::None);
+    let mut line = row![label, space::horizontal()]
+        .spacing(t.metrics.dot_gap)
+        .align_y(Alignment::Center);
+    if q.can_remove() {
+        let mut undo = button(text("撤销").size(t.type_.foot).color(color(if removing {
+            t.palette.text3
+        } else {
+            t.palette.text2
+        })))
+        .padding(Padding::from([2.0, 8.0]))
+        .style(move |_, status| {
+            let hovered =
+                !removing && matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hovered.then(|| color(t.palette.control_hover).into()),
+                text_color: color(t.palette.text2),
+                border: Border::default()
+                    .width(t.stroke.card)
+                    .color(color(t.palette.border))
+                    .rounded(t.radii.button),
+                ..button::Style::default()
+            }
+        });
+        if !removing {
+            undo = undo.on_press(Action::QueueRemove { id: q.id.clone() });
+        }
+        line = line.push(undo);
+    } else if let Some(time) = q.time(&Local) {
+        line = line.push(text(time).size(t.type_.foot).color(color(t.palette.text3)));
+    }
+    let capsule = container(line)
+        .width(Fill)
+        .padding(Padding::from([6.0, 12.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.sunken).into()),
+            text_color: Some(color(t.palette.text2)),
+            border: Border::default()
+                .width(t.stroke.card)
+                .color(color(t.palette.border))
+                .rounded(12.0),
+            ..container::Style::default()
+        });
+    if let Some(tid) = q.jump_task_id() {
+        button(capsule)
+            .width(Fill)
+            .padding(0)
+            .style(move |_, _| button::Style {
+                background: None,
+                text_color: color(t.palette.text2),
+                border: Border::default(),
+                ..button::Style::default()
+            })
+            .on_press(Action::QueueJumpToTask {
+                task_id: tid.to_string(),
+            })
+            .into()
+    } else {
+        capsule.into()
+    }
 }
 
 pub fn draft<'a>(
@@ -5282,6 +5366,7 @@ pub fn composer<'a>(
     hint: &str,
     sending: bool,
     note: Option<&str>,
+    append_bot_name: Option<&str>,
 ) -> Element<'a, Action> {
     let c = &t.chat;
     let can_send = !sending && !draft.trim().is_empty();
@@ -5348,6 +5433,48 @@ pub fn composer<'a>(
     let mut col = column![].spacing(4);
     if let Some(n) = note {
         col = col.push(footnote(t, n.to_string()));
+    }
+    if let Some(bot_name) = append_bot_name {
+        let skin = *t;
+        let clear = button(
+            text("×")
+                .size(skin.type_.foot)
+                .color(color(skin.palette.text2)),
+        )
+        .padding(Padding::from([1.0, 6.0]))
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hovered.then(|| color(skin.palette.control_hover).into()),
+                text_color: color(skin.palette.text2),
+                border: Border::default().rounded(skin.radii.button),
+                ..button::Style::default()
+            }
+        })
+        .on_press(Action::AppendClear);
+        let bar = container(
+            row![
+                text(append_bar_label(bot_name))
+                    .size(skin.type_.foot)
+                    .color(color(skin.palette.text2)),
+                space::horizontal(),
+                clear,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Fill)
+        .padding(Padding::from([5.0, 12.0]))
+        .style(move |_| container::Style {
+            background: Some(color(skin.palette.sunken).into()),
+            text_color: Some(color(skin.palette.text2)),
+            border: Border::default()
+                .width(skin.stroke.card)
+                .color(color(skin.palette.border))
+                .rounded(10.0),
+            ..container::Style::default()
+        });
+        col = col.push(bar);
     }
     col = col.push(card);
     container(col)

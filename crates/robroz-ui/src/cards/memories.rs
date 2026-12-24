@@ -507,6 +507,7 @@ mod tests {
             created_at: at.into(),
             updated_at: at.into(),
             confirm_id: None,
+            source_task_id: None,
         }
     }
 

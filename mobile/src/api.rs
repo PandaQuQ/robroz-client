@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use robroz_contract::{
     Bro, BroAvatar, Bros, CreateBro, ErrorBody, Event, Group, GroupMembers, GroupSearch, Groups,
-    McpCommandNotApproved, McpServer, McpServers, McpTestResult, Me, PatchBro, RenameGroup,
-    ScheduleEntry, Schedules, Unread, Unreads, UserRole, FORBIDDEN_NOT_BRO_OWNER,
+    McpCommandNotApproved, McpServer, McpServers, McpTestResult, Me, PatchBro, RenameGroup, Said,
+    Say, ScheduleEntry, Schedules, Unread, Unreads, UserRole, FORBIDDEN_NOT_BRO_OWNER,
     GROUP_SEARCH_DEFAULT_LIMIT, MCP_COMMAND_NOT_APPROVED,
 };
 use robroz_ui::i18n::{host_text, Key};
@@ -277,6 +277,52 @@ impl Conn {
             .map_err(|e| e.message)
     }
 
+    /// `POST /api/groups/{id}/say` with optional `appendToTaskId`.
+    pub fn say(
+        &self,
+        group_id: &str,
+        body: &str,
+        append_to_task_id: Option<&str>,
+    ) -> Result<Said, SayError> {
+        let payload = serde_json::to_string(&Say {
+            body: body.to_string(),
+            append_to_task_id: append_to_task_id.map(str::to_string),
+        })
+        .expect("serialize say");
+        match self.send(
+            "POST",
+            &format!("/api/groups/{group_id}/say"),
+            Some(payload),
+        ) {
+            Ok(resp) => Self::decode(&resp).map_err(SayError::Other),
+            Err(err)
+                if err.status == 409 && err.code.as_deref() == Some("append_target_closed") =>
+            {
+                Err(SayError::AppendTargetClosed)
+            }
+            Err(err) => Err(SayError::Other(err.message)),
+        }
+    }
+
+    /// `POST /api/queue/{id}/remove`.
+    pub fn queue_remove(&self, queue_id: &str) -> Result<Option<Event>, QueueRemoveError> {
+        match self.send("POST", &format!("/api/queue/{queue_id}/remove"), None) {
+            Ok(resp) => {
+                if resp.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(serde_json::from_str::<Event>(&resp).ok())
+                }
+            }
+            Err(err)
+                if err.status == 409 && err.code.as_deref() == Some("queue_item_not_queued") =>
+            {
+                Err(QueueRemoveError::NotQueued)
+            }
+            Err(err) => Err(QueueRemoveError::Other(err.message)),
+        }
+    }
+
     /// `GET /api/groups/{id}/members`.
     pub fn group_members(&self, id: &str) -> Result<GroupMembers, ApiError> {
         Self::decode(&self.get(&format!("/api/groups/{id}/members"))?)
@@ -412,6 +458,23 @@ fn query_escape(s: &str) -> String {
 }
 
 /// Rename / delete / members: not a DM, and this user is admin or created it.
+
+/// Error from `POST /api/groups/{id}/say`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SayError {
+    /// 409 `append_target_closed`: preserve draft, clear append target, show notice.
+    AppendTargetClosed,
+    Other(ApiError),
+}
+
+/// Error from `POST /api/queue/{id}/remove`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueRemoveError {
+    /// 409 `queue_item_not_queued`: item already dequeued/removed; refresh silently.
+    NotQueued,
+    Other(ApiError),
+}
+
 pub fn can_manage(me: Option<&Me>, group: &Group) -> bool {
     if group.dm {
         return false;
@@ -876,9 +939,13 @@ mod tests {
         assert!(matches!(events[2].0, Event::Handoff { .. }));
         assert!(!events[3].1, "sides stay paired");
         let items = crate::chat::build(&events);
-        assert_eq!(items.len(), 2, "only the two messages are drawn");
-        assert!(items
-            .iter()
-            .all(|i| matches!(i, crate::chat::ChatItem::Text { .. })));
+        assert_eq!(
+            items.len(),
+            3,
+            "messages and queue card are drawn; handoff stays hidden"
+        );
+        assert!(matches!(items[0], crate::chat::ChatItem::Text { .. }));
+        assert!(matches!(items[1], crate::chat::ChatItem::Queue(_)));
+        assert!(matches!(items[2], crate::chat::ChatItem::Text { .. }));
     }
 }
