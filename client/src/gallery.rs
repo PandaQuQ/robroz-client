@@ -174,6 +174,7 @@ impl Gallery {
         let row = |id: &str, name: &str, hours: i64, paused: bool| RoutineRow {
             id: id.into(),
             name: name.into(),
+            cron: "0 9 * * *".into(),
             next_run_at: Some(now + hours * 3600),
             paused,
             group_id: "g".into(),

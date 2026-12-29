@@ -499,6 +499,56 @@ pub enum Action {
     ModelClearKey,
     ModelCancelKey,
     ModelSave,
+    /// Wave 4 (contract-v0.4.7) P3-1 & P3-2 actions.
+    RoutinesSwitchTab(crate::cards::v047::RoutinesTab),
+    RoutineRunNow(String),
+    RoutineToggleHistory(String),
+    RoutineLoadMoreRuns(String),
+    RoutineStartEdit(String),
+    RoutineCancelEdit(String),
+    RoutineEditCron {
+        id: String,
+        value: String,
+    },
+    RoutineEditPrompt {
+        id: String,
+        value: String,
+    },
+    RoutineEditAssignee {
+        id: String,
+        bot_id: String,
+    },
+    RoutineSaveEdit(String),
+    RoutineProposalStartEdit(String),
+    RoutineProposalCancelEdit(String),
+    RoutineProposalEditCron {
+        id: String,
+        value: String,
+    },
+    RoutineProposalEditPrompt {
+        id: String,
+        value: String,
+    },
+    RoutineProposalAccept(String),
+    RoutineProposalDismiss(String),
+    RoutineProposalSaveEdit(String),
+    RoutineProposalJump(String),
+    TriggerOpenCreate,
+    TriggerCancelCreate,
+    TriggerDraftName(String),
+    TriggerDraftPrompt(String),
+    TriggerDraftBot(String),
+    TriggerDraftQuietStart(String),
+    TriggerDraftQuietEnd(String),
+    TriggerDraftQuietTz(String),
+    TriggerSubmitCreate,
+    TriggerToggle {
+        id: String,
+        enabled: bool,
+    },
+    TriggerDelete(String),
+    TriggerSecretCopy,
+    TriggerSecretDismiss,
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -9042,6 +9092,1115 @@ pub fn approval_card_compact<'a>(
     container(col)
         .padding([10, 12])
         .width(Length::Fill)
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+// ---------- Wave 4 (contract-v0.4.7) P3-1 & P3-2 ----------
+
+/// Bro option passed to Wave 4 views so labels show bro names and owner checks work.
+#[derive(Debug, Clone)]
+pub struct Wave4BroInfo {
+    pub id: String,
+    pub name: String,
+    pub owner_user_id: Option<String>,
+}
+
+/// Inline one-time webhook secret card (UI review rules):
+/// - Inline in place (never a toast, never a backdrop-dismissable modal).
+/// - Full secret in monospace + 「复制」 button (becomes 「已复制」 for 2s).
+/// - Warning color line below: 「关闭后无法再查看」.
+/// - Closes ONLY via 「我已保存」 button.
+pub fn webhook_secret_once_card<'a>(
+    t: &Skin,
+    card: &'a crate::cards::v047::OneTimeSecretCard,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let warn_col = color(t.status.blocked);
+    let copy_label = if card.copied {
+        crate::i18n::t(Key::WebhookSecretCopied)
+    } else {
+        crate::i18n::t(Key::WebhookSecretCopy)
+    };
+    let copy_btn = button(
+        text(copy_label)
+            .size(12)
+            .color(color(if card.copied {
+                t.status.done
+            } else {
+                t.palette.on_accent
+            }))
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([6.0, 12.0]))
+    .style(move |_, _| button::Style {
+        background: Some(
+            color(if card.copied {
+                t_copy.palette.surface
+            } else {
+                t_copy.palette.accent_strong
+            })
+            .into(),
+        ),
+        border: Border {
+            color: color(if card.copied {
+                t_copy.status.done
+            } else {
+                t_copy.palette.accent_strong
+            }),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: color(if card.copied {
+            t_copy.status.done
+        } else {
+            t_copy.palette.on_accent
+        }),
+        ..button::Style::default()
+    })
+    .on_press(Action::TriggerSecretCopy);
+
+    let secret_box = container(
+        text(card.secret.as_str())
+            .size(12.5)
+            .font(Font::MONOSPACE)
+            .color(color(t.palette.text))
+            .wrapping(Wrapping::WordOrGlyph),
+    )
+    .width(Fill)
+    .padding(Padding::from([8.0, 10.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.sunken).into()),
+        border: Border {
+            color: color(t_copy.palette.border2),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..container::Style::default()
+    });
+
+    let secret_row: Element<'a, Action> = if narrow {
+        column![secret_box, copy_btn].spacing(6).width(Fill).into()
+    } else {
+        row![secret_box, copy_btn]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into()
+    };
+
+    let saved_btn = button(
+        container(
+            text(Key::WebhookSecretSavedBtn)
+                .size(13)
+                .font(semibold())
+                .color(color(t.palette.text)),
+        )
+        .padding(Padding::from([6.0, 14.0])),
+    )
+    .style(move |_, st| button::Style {
+        background: Some(
+            color(match st {
+                button::Status::Hovered => t_copy.palette.control_hover,
+                _ => t_copy.palette.surface,
+            })
+            .into(),
+        ),
+        border: Border {
+            color: color(t_copy.palette.border2),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: color(t_copy.palette.text),
+        ..button::Style::default()
+    })
+    .on_press(Action::TriggerSecretDismiss);
+
+    let content = column![
+        text(Key::WebhookSecretOnceTitle)
+            .size(14)
+            .font(bold())
+            .color(color(t.palette.text)),
+        text(card.webhook_path.as_str())
+            .size(12)
+            .font(Font::MONOSPACE)
+            .color(color(t.palette.text2)),
+        secret_row,
+        text(Key::TriggersWebhookSigningHint)
+            .size(11.5)
+            .color(color(t.palette.text3)),
+        text(Key::WebhookSecretWarning)
+            .size(12.5)
+            .font(semibold())
+            .color(warn_col),
+        row![Space::new().width(Fill), saved_btn].align_y(Alignment::Center),
+    ]
+    .spacing(8)
+    .width(Fill);
+
+    container(content)
+        .width(Fill)
+        .padding(Padding::from([12.0, 14.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: warn_col,
+                width: 1.5,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Wave 4 Routines & Triggers panel.
+/// - Tab switch: 例行任务 | 触发器
+/// - Routines: Run now (immediate 「排队中」 + disabled; 409 inline 「上一次还在运行」),
+///   paused routines still runnable without changing paused badge, inline edit (`PatchSchedule`),
+///   and expandable Run History LIST (dot, relative time with full timestamp tooltip, duration,
+///   bottom 「加载更多」 button, no page numbers, no table).
+/// - Triggers: toggle switch for `enabled`, quiet hours text 「23:00–07:00 静默（Europe/London）」,
+///   strictly read-only for non-bro-owners (no toggle/edit/delete controls), and inline one-time
+///   secret card on creation.
+#[allow(clippy::too_many_arguments)]
+pub fn routines_wave4_panel<'a>(
+    t: &Skin,
+    routines: &'a Routines,
+    w4: &'a crate::cards::v047::RoutinesWave4State,
+    triggers: &'a crate::cards::v047::TriggersState,
+    bros: Vec<Wave4BroInfo>,
+    me_id: Option<&'a str>,
+    now: i64,
+    narrow: bool,
+) -> Element<'a, Action> {
+    use crate::cards::v047::{self, RoutinesTab};
+    let t_copy = *t;
+    let m = t.metrics;
+
+    let tab_btn = |tab: RoutinesTab, label: Key| -> Element<'a, Action> {
+        let active = w4.tab == tab;
+        button(
+            text(label)
+                .size(13)
+                .font(if active { semibold() } else { regular() })
+                .color(color(if active {
+                    t.palette.on_accent
+                } else {
+                    t.palette.text2
+                }))
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::from([5.0, 12.0]))
+        .style(move |_, _| button::Style {
+            background: Some(
+                color(if active {
+                    t_copy.palette.accent_strong
+                } else {
+                    t_copy.palette.surface
+                })
+                .into(),
+            ),
+            border: Border {
+                color: color(if active {
+                    t_copy.palette.accent_strong
+                } else {
+                    t_copy.palette.border2
+                }),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            text_color: color(if active {
+                t_copy.palette.on_accent
+            } else {
+                t_copy.palette.text2
+            }),
+            ..button::Style::default()
+        })
+        .on_press(Action::RoutinesSwitchTab(tab))
+        .into()
+    };
+
+    let tab_bar = container(
+        row![
+            tab_btn(RoutinesTab::Routines, routines::TITLE),
+            tab_btn(RoutinesTab::Triggers, Key::TriggersTab),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([10.0, m.row_pad_h]))
+    .width(Fill);
+
+    let mut root = column![tab_bar, divider(t, 0.0)].width(Fill);
+
+    match w4.tab {
+        RoutinesTab::Routines => {
+            if routines.rows.is_empty() {
+                root = root.push(routines_panel(t, routines, now, false));
+                return root.into();
+            }
+            for (i, r) in routines.rows.iter().enumerate() {
+                if i > 0 {
+                    root = root.push(divider(t, m.row_pad_h));
+                }
+                let name_color = if r.paused {
+                    t.palette.text3
+                } else {
+                    t.palette.text
+                };
+                let bro_name = bros
+                    .iter()
+                    .find(|b| b.id == r.assignee_bot_id)
+                    .map(|b| b.name.as_str())
+                    .unwrap_or(r.assignee_bot_id.as_str());
+
+                let mut right = row![].spacing(m.row_time_gap).align_y(Alignment::Center);
+                if routines.failed.contains(&r.id) {
+                    right = right.push(
+                        text(status::PAUSE_FAILED_NOTE)
+                            .size(t.type_.foot)
+                            .color(color(t.palette.text3)),
+                    );
+                }
+                right = right.push(match r.next_run_text(now) {
+                    Some(s) => {
+                        Element::from(text(s).size(t.type_.row_time).color(color(t.palette.text2)))
+                    }
+                    None => tag(t, routines::PAUSED_TAG.as_str(), t.palette.text3),
+                });
+                let toggle = switch_control(
+                    t,
+                    !r.paused,
+                    color(t.palette.accent),
+                    color(t.palette.toggle_off),
+                    color(t.palette.knob),
+                    Some(Action::TogglePause { id: r.id.clone() }),
+                );
+                right = right.push(toggle);
+
+                let top_line = row![
+                    column![
+                        text(r.name.as_str())
+                            .size(t.type_.row_name)
+                            .color(color(name_color)),
+                        row![
+                            text(r.cron.as_str())
+                                .size(11.5)
+                                .font(Font::MONOSPACE)
+                                .color(color(t.palette.text3)),
+                            text("·").size(11.5).color(color(t.palette.text3)),
+                            text(bro_name.to_string())
+                                .size(11.5)
+                                .color(color(t.palette.text3)),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    right,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Fill);
+
+                // Run now button + inline 409 conflict text (NO dialog) + Edit + Run history toggle.
+                let rn = w4.run_now.get(&r.id);
+                let queuing = rn.is_some_and(|s| s.queuing);
+                let conflict_inline = rn.is_some_and(|s| s.conflict_inline);
+                let run_now_label = if queuing {
+                    crate::i18n::t(Key::RoutineRunQueuing)
+                } else {
+                    crate::i18n::t(Key::RoutineRunNow)
+                };
+                let run_now_btn = compact_action_btn(
+                    t_copy,
+                    run_now_label.to_string(),
+                    !queuing,
+                    Action::RoutineRunNow(r.id.clone()),
+                );
+                let is_editing = w4.editing.contains_key(&r.id);
+                let edit_btn = compact_action_btn(
+                    t_copy,
+                    crate::i18n::t(if is_editing {
+                        Key::RoutineCancel
+                    } else {
+                        Key::RoutineEdit
+                    })
+                    .to_string(),
+                    true,
+                    if is_editing {
+                        Action::RoutineCancelEdit(r.id.clone())
+                    } else {
+                        Action::RoutineStartEdit(r.id.clone())
+                    },
+                );
+                let hist = w4.histories.get(&r.id);
+                let hist_expanded = hist.is_some_and(|h| h.expanded);
+                let hist_label = format!(
+                    "{} {}",
+                    crate::i18n::t(Key::RoutineHistoryTitle),
+                    if hist_expanded { "▾" } else { "▸" }
+                );
+                let hist_btn = compact_action_btn(
+                    t_copy,
+                    hist_label,
+                    true,
+                    Action::RoutineToggleHistory(r.id.clone()),
+                );
+
+                let mut actions_row = row![run_now_btn].spacing(8).align_y(Alignment::Center);
+                if conflict_inline {
+                    actions_row = actions_row.push(
+                        text(Key::RoutineRunInProgressInline)
+                            .size(12)
+                            .color(color(t.status.blocked)),
+                    );
+                } else if let Some(err) = rn.and_then(|s| s.error.as_deref()) {
+                    actions_row =
+                        actions_row.push(text(err).size(12).color(color(t.status.blocked)));
+                }
+                actions_row = actions_row.push(edit_btn).push(hist_btn);
+
+                let mut item_col = column![top_line, actions_row].spacing(8).width(Fill);
+
+                // Inline edit form (PatchSchedule)
+                if let Some(form) = w4.editing.get(&r.id) {
+                    let id_c = r.id.clone();
+                    let id_p = r.id.clone();
+                    let cron_in = text_input(crate::i18n::t(Key::RoutineCronLabel), &form.cron)
+                        .on_input(move |v| Action::RoutineEditCron {
+                            id: id_c.clone(),
+                            value: v,
+                        })
+                        .size(12.5)
+                        .font(Font::MONOSPACE)
+                        .padding([6, 8]);
+                    let prompt_in =
+                        text_input(crate::i18n::t(Key::RoutinePromptLabel), &form.prompt)
+                            .on_input(move |v| Action::RoutineEditPrompt {
+                                id: id_p.clone(),
+                                value: v,
+                            })
+                            .size(12.5)
+                            .padding([6, 8]);
+
+                    let mut bro_pills = row![text(Key::RoutineAssigneeLabel)
+                        .size(12)
+                        .color(color(t.palette.text2))]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                    for b in &bros {
+                        let picked = form.assignee_bot_id == b.id;
+                        bro_pills = bro_pills.push(compact_action_btn(
+                            t_copy,
+                            if picked {
+                                format!("● {}", b.name)
+                            } else {
+                                b.name.clone()
+                            },
+                            !picked,
+                            Action::RoutineEditAssignee {
+                                id: r.id.clone(),
+                                bot_id: b.id.to_string(),
+                            },
+                        ));
+                    }
+
+                    let mut edit_box = column![cron_in, prompt_in, bro_pills]
+                        .spacing(6)
+                        .width(Fill);
+                    if let Some(err) = form.error.as_deref() {
+                        edit_box = edit_box.push(text(err).size(12).color(color(t.status.blocked)));
+                    }
+                    let save_btn = compact_action_btn(
+                        t_copy,
+                        crate::i18n::t(Key::RoutineSave).to_string(),
+                        !form.saving && form.build_patch(r).is_some(),
+                        Action::RoutineSaveEdit(r.id.clone()),
+                    );
+                    let cancel_btn = compact_action_btn(
+                        t_copy,
+                        crate::i18n::t(Key::RoutineCancel).to_string(),
+                        !form.saving,
+                        Action::RoutineCancelEdit(r.id.clone()),
+                    );
+                    edit_box = edit_box.push(row![save_btn, cancel_btn].spacing(8));
+                    item_col = item_col.push(
+                        container(edit_box)
+                            .width(Fill)
+                            .padding(Padding::from([8.0, 10.0]))
+                            .style(move |_| container::Style {
+                                background: Some(color(t_copy.palette.sunken).into()),
+                                border: Border {
+                                    color: color(t_copy.palette.border),
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                    );
+                }
+
+                // Expandable Run History LIST (NOT a table; dot + relative time w/ hover tooltip + duration + Load more)
+                if let Some(h) = hist.filter(|h| h.expanded) {
+                    let mut list_col = column![].spacing(4).width(Fill);
+                    if h.loading && h.runs.is_empty() {
+                        list_col = list_col.push(
+                            text(Key::RoutineHistoryLoading)
+                                .size(12)
+                                .color(color(t.palette.text3)),
+                        );
+                    } else if let Some(err) = h.error.as_deref() {
+                        list_col = list_col.push(text(err).size(12).color(color(t.status.blocked)));
+                    } else if h.runs.is_empty() {
+                        list_col = list_col.push(
+                            text(Key::RoutineHistoryEmpty)
+                                .size(12)
+                                .color(color(t.palette.text3)),
+                        );
+                    } else {
+                        for (ri, run) in h.runs.iter().enumerate() {
+                            if ri > 0 {
+                                list_col = list_col.push(divider(t, 0.0));
+                            }
+                            let dot = status_dot(t, v047::run_status_dot(run.status));
+                            let rel = v047::format_relative_time(&run.started_at, now);
+                            let full_ts = v047::format_full_timestamp(&run.started_at);
+                            let time_el = name_tooltip(
+                                t,
+                                text(rel).size(12.5).color(color(t.palette.text)).into(),
+                                full_ts,
+                            );
+                            let dur = v047::format_run_duration(
+                                &run.started_at,
+                                run.finished_at.as_deref(),
+                                now,
+                            );
+                            let status_lbl = v047::run_status_label(run.status);
+                            let run_row = row![
+                                dot,
+                                time_el,
+                                text(status_lbl).size(11.5).color(color(t.palette.text3)),
+                                Space::new().width(Fill),
+                                text(dur)
+                                    .size(12)
+                                    .font(Font::MONOSPACE)
+                                    .color(color(t.palette.text2)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .width(Fill);
+                            list_col = list_col
+                                .push(container(run_row).padding(Padding::from([4.0, 2.0])));
+                        }
+                        if h.next_cursor.is_some() {
+                            let load_more_btn = compact_action_btn(
+                                t_copy,
+                                crate::i18n::t(if h.loading {
+                                    Key::RoutineHistoryLoading
+                                } else {
+                                    Key::RoutineHistoryLoadMore
+                                })
+                                .to_string(),
+                                !h.loading,
+                                Action::RoutineLoadMoreRuns(r.id.clone()),
+                            );
+                            list_col = list_col.push(
+                                container(load_more_btn)
+                                    .width(Fill)
+                                    .padding(Padding::from([6.0, 0.0]))
+                                    .align_x(Alignment::Center),
+                            );
+                        }
+                    }
+                    item_col = item_col.push(
+                        container(list_col)
+                            .width(Fill)
+                            .padding(Padding::from([8.0, 10.0]))
+                            .style(move |_| container::Style {
+                                background: Some(color(t_copy.palette.sunken).into()),
+                                border: Border {
+                                    color: color(t_copy.palette.border),
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                    );
+                }
+
+                root = root.push(
+                    container(item_col)
+                        .padding(Padding::from([10.0, m.row_pad_h]))
+                        .width(Fill),
+                );
+            }
+        }
+        RoutinesTab::Triggers => {
+            let mut body = column![].spacing(10).width(Fill);
+            let owned_bros: Vec<&Wave4BroInfo> = bros
+                .iter()
+                .filter(|b| v047::can_manage_trigger(me_id, b.owner_user_id.as_deref()))
+                .collect();
+
+            let mut head = row![text(Key::TriggersTitle)
+                .size(14)
+                .font(bold())
+                .color(color(t.palette.text))]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill);
+            head = head.push(Space::new().width(Fill));
+            if !owned_bros.is_empty() && !triggers.creating && triggers.one_time_secret.is_none() {
+                head = head.push(compact_action_btn(
+                    t_copy,
+                    format!("+ {}", crate::i18n::t(Key::TriggersCreate)),
+                    true,
+                    Action::TriggerOpenCreate,
+                ));
+            }
+            body = body.push(head);
+
+            // Inline one-time webhook secret card (if just created)
+            if let Some(secret_card) = triggers.one_time_secret.as_ref() {
+                body = body.push(webhook_secret_once_card(t, secret_card, narrow));
+            }
+
+            // Inline create form
+            if triggers.creating {
+                let f = &triggers.form;
+                let mut bro_row = row![text(Key::RoutineAssigneeLabel)
+                    .size(12)
+                    .color(color(t.palette.text2))]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                for b in &owned_bros {
+                    let picked = f.assignee_bot_id == b.id;
+                    bro_row = bro_row.push(compact_action_btn(
+                        t_copy,
+                        if picked {
+                            format!("● {}", b.name)
+                        } else {
+                            b.name.clone()
+                        },
+                        !picked,
+                        Action::TriggerDraftBot(b.id.to_string()),
+                    ));
+                }
+                let name_in = text_input(crate::i18n::t(Key::TriggersNameLabel), &f.name)
+                    .on_input(Action::TriggerDraftName)
+                    .size(12.5)
+                    .padding([6, 8]);
+                let prompt_in = text_input(crate::i18n::t(Key::RoutinePromptLabel), &f.prompt)
+                    .on_input(Action::TriggerDraftPrompt)
+                    .size(12.5)
+                    .padding([6, 8]);
+                let qs_in = text_input(crate::i18n::t(Key::TriggersQuietStart), &f.quiet_start)
+                    .on_input(Action::TriggerDraftQuietStart)
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .padding([6, 8]);
+                let qe_in = text_input(crate::i18n::t(Key::TriggersQuietEnd), &f.quiet_end)
+                    .on_input(Action::TriggerDraftQuietEnd)
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .padding([6, 8]);
+                let qtz_in = text_input(crate::i18n::t(Key::TriggersQuietTz), &f.quiet_timezone)
+                    .on_input(Action::TriggerDraftQuietTz)
+                    .size(12)
+                    .padding([6, 8]);
+                let qh_row: Element<'a, Action> = if narrow {
+                    column![row![qs_in, qe_in].spacing(6), qtz_in]
+                        .spacing(6)
+                        .into()
+                } else {
+                    row![qs_in, qe_in, qtz_in].spacing(6).into()
+                };
+                let mut fcol = column![bro_row, name_in, prompt_in, qh_row]
+                    .spacing(6)
+                    .width(Fill);
+                if let Some(err) = f.error.as_deref() {
+                    fcol = fcol.push(text(err).size(12).color(color(t.status.blocked)));
+                }
+                fcol = fcol.push(
+                    row![
+                        compact_action_btn(
+                            t_copy,
+                            crate::i18n::t(Key::TriggersCreate).to_string(),
+                            f.can_submit(),
+                            Action::TriggerSubmitCreate,
+                        ),
+                        compact_action_btn(
+                            t_copy,
+                            crate::i18n::t(Key::RoutineCancel).to_string(),
+                            !f.submitting,
+                            Action::TriggerCancelCreate,
+                        ),
+                    ]
+                    .spacing(8),
+                );
+                body = body.push(
+                    container(fcol)
+                        .width(Fill)
+                        .padding(Padding::from([10.0, 12.0]))
+                        .style(move |_| container::Style {
+                            background: Some(color(t_copy.palette.sunken).into()),
+                            border: Border {
+                                color: color(t_copy.palette.border),
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                );
+            }
+
+            if let Some(err) = triggers.error.as_deref() {
+                body = body.push(text(err).size(12).color(color(t.status.blocked)));
+            }
+
+            if triggers.triggers.is_empty() {
+                body = body.push(
+                    text(Key::TriggersEmpty)
+                        .size(13)
+                        .color(color(t.palette.text3)),
+                );
+            } else {
+                for trg in &triggers.triggers {
+                    let bro = bros.iter().find(|b| b.id == trg.assignee_bot_id);
+                    let bro_name = bro
+                        .map(|b| b.name.as_str())
+                        .unwrap_or(trg.assignee_bot_id.as_str());
+                    let is_owner = !triggers.denied_bots.contains(&trg.assignee_bot_id)
+                        && v047::can_manage_trigger(
+                            me_id,
+                            bro.and_then(|b| b.owner_user_id.as_deref()),
+                        );
+
+                    let title_str = trg
+                        .name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(trg.prompt.as_str());
+                    let mut left = column![row![
+                        text(title_str)
+                            .size(14)
+                            .font(semibold())
+                            .color(color(if trg.enabled {
+                                t.palette.text
+                            } else {
+                                t.palette.text3
+                            })),
+                        text("·").size(12).color(color(t.palette.text3)),
+                        text(bro_name.to_string())
+                            .size(12)
+                            .color(color(t.palette.text2)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),]
+                    .spacing(4)
+                    .width(Fill);
+
+                    {
+                        let path = triggers.webhook_url(
+                            &trg.webhook_path
+                                .clone()
+                                .unwrap_or_else(|| format!("/api/hooks/{}", trg.id)),
+                        );
+                        let masked = match trg.secret_last4.as_deref() {
+                            Some(last4) => format!("{path}  (····{last4})"),
+                            None => path.to_string(),
+                        };
+                        left = left.push(
+                            text(masked)
+                                .size(11.5)
+                                .font(Font::MONOSPACE)
+                                .color(color(t.palette.text2)),
+                        );
+                    }
+                    if let Some(qh) = trg.quiet_hours.as_ref() {
+                        left = left.push(
+                            text(v047::format_quiet_hours(qh))
+                                .size(12)
+                                .color(color(t.palette.text2)),
+                        );
+                    }
+                    left = left.push(
+                        text(Key::TriggersWebhookSigningHint)
+                            .size(11)
+                            .color(color(t.palette.text3)),
+                    );
+
+                    // Strictly hide toggle / delete for non-bro-owners (read-only list).
+                    let row_el: Element<'a, Action> = if is_owner {
+                        let toggling = triggers.toggling.contains(&trg.id);
+                        let deleting = triggers.deleting.contains(&trg.id);
+                        let toggle_ctrl = switch_control(
+                            t,
+                            trg.enabled,
+                            color(t.palette.accent),
+                            color(t.palette.toggle_off),
+                            color(t.palette.knob),
+                            Some(Action::TriggerToggle {
+                                id: trg.id.clone(),
+                                enabled: !trg.enabled,
+                            }),
+                        );
+                        let del_btn = compact_action_btn(
+                            t_copy,
+                            crate::i18n::t(Key::TriggersDelete).to_string(),
+                            !deleting && !toggling,
+                            Action::TriggerDelete(trg.id.clone()),
+                        );
+                        let controls = row![toggle_ctrl, del_btn]
+                            .spacing(8)
+                            .align_y(Alignment::Center);
+                        if narrow {
+                            column![left, controls].spacing(6).width(Fill).into()
+                        } else {
+                            row![left, controls]
+                                .spacing(10)
+                                .align_y(Alignment::Center)
+                                .width(Fill)
+                                .into()
+                        }
+                    } else {
+                        left.into()
+                    };
+
+                    body = body.push(
+                        container(row_el)
+                            .width(Fill)
+                            .padding(Padding::from([10.0, 12.0]))
+                            .style(move |_| container::Style {
+                                background: Some(color(t_copy.palette.surface).into()),
+                                border: Border {
+                                    color: color(t_copy.palette.border),
+                                    width: 1.0,
+                                    radius: 10.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                    );
+                }
+            }
+
+            root = root.push(
+                container(body)
+                    .padding(Padding::from([10.0, m.row_pad_h]))
+                    .width(Fill),
+            );
+        }
+    }
+
+    root.into()
+}
+
+/// Wave 4 P3-1: In-chat Routine Proposal Card (`RoutineProposalCard`).
+/// - Always displays `revision` number on every card.
+/// - Superseded old card: entire card greyed out, label 「已被新提案取代」 + link jumping
+///   to new card, ALL action buttons hidden.
+/// - On 409 `routine_proposal_stale`: top banner 「内容已更新，请查看新卡」.
+/// - Consistent with Wave 3 compact approval cards on `<640px`.
+pub fn routine_proposal_card<'a>(
+    t: &Skin,
+    card: &'a robroz_contract::RoutineProposalCard,
+    form: &'a crate::cards::v047::RoutineProposalFormState,
+    assignee_name: &'a str,
+    narrow: bool,
+) -> Element<'a, Action> {
+    use robroz_contract::RoutineProposalStatus;
+
+    let t_copy = *t;
+    let is_superseded = card.status == RoutineProposalStatus::Superseded;
+    let bg = color(if is_superseded {
+        t.palette.sunken
+    } else {
+        t.palette.surface
+    });
+    let bd = color(t.palette.border);
+    let primary_text = color(if is_superseded {
+        t.palette.text3
+    } else {
+        t.palette.text
+    });
+    let secondary_text = color(if is_superseded {
+        t.palette.text3
+    } else {
+        t.palette.text2
+    });
+    let muted = color(t.palette.text3);
+    let warn_col = color(t.status.blocked);
+
+    let mut col = column![].spacing(8).width(Fill);
+
+    // 409 routine_proposal_stale banner at top of card
+    if form.stale {
+        col = col.push(
+            container(
+                text(Key::RoutineProposalStaleBanner)
+                    .size(12)
+                    .font(semibold())
+                    .color(warn_col),
+            )
+            .width(Fill)
+            .padding(Padding::from([6.0, 8.0]))
+            .style(move |_| container::Style {
+                background: Some(faded(t_copy.status.blocked, 0.10).into()),
+                border: Border {
+                    color: warn_col,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    // Header: bot name + title + revision badge (ALWAYS shown) + status tag
+    let rev_text = Key::RoutineProposalRevision.fill(&[&card.revision]);
+    let mut header = row![
+        text(format!(
+            "{} · {}",
+            card.bot_name,
+            crate::i18n::t(Key::RoutineProposalTitle)
+        ))
+        .size(13)
+        .font(semibold())
+        .color(primary_text)
+        .width(Fill),
+        container(
+            text(rev_text)
+                .size(t.type_.tag)
+                .color(color(t.palette.text3))
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::from([2.0, 6.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.sunken).into()),
+            border: Border {
+                color: color(t_copy.palette.border),
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        }),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    match card.status {
+        RoutineProposalStatus::Superseded => {
+            header = header.push(tag(
+                t,
+                crate::i18n::t(Key::RoutineProposalSupersededTag),
+                t.palette.text3,
+            ));
+        }
+        RoutineProposalStatus::Accepted => {
+            header = header.push(tag(
+                t,
+                crate::i18n::t(Key::RoutineProposalAcceptedTag),
+                t.status.done,
+            ));
+        }
+        RoutineProposalStatus::Dismissed => {
+            header = header.push(tag(
+                t,
+                crate::i18n::t(Key::RoutineProposalDismissedTag),
+                t.palette.text3,
+            ));
+        }
+        RoutineProposalStatus::Expired => {
+            header = header.push(tag(
+                t,
+                crate::i18n::t(Key::RoutineProposalExpiredTag),
+                t.palette.text3,
+            ));
+        }
+        RoutineProposalStatus::Pending => {}
+    }
+    col = col.push(header);
+
+    // Body: draft or inline edit inputs (only when pending & editing)
+    if form.editing && card.status == RoutineProposalStatus::Pending {
+        let id_c = card.id.clone();
+        let id_p = card.id.clone();
+        col = col.push(
+            text_input(crate::i18n::t(Key::RoutineCronLabel), &form.cron)
+                .on_input(move |v| Action::RoutineProposalEditCron {
+                    id: id_c.clone(),
+                    value: v,
+                })
+                .size(12.5)
+                .font(Font::MONOSPACE)
+                .padding([6, 8]),
+        );
+        col = col.push(
+            text_input(crate::i18n::t(Key::RoutinePromptLabel), &form.prompt)
+                .on_input(move |v| Action::RoutineProposalEditPrompt {
+                    id: id_p.clone(),
+                    value: v,
+                })
+                .size(12.5)
+                .padding([6, 8]),
+        );
+    } else {
+        col = col.push(
+            text(card.draft.prompt.as_str())
+                .size(13.5)
+                .color(primary_text),
+        );
+        col = col.push(
+            row![
+                text(card.draft.cron.as_str())
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(secondary_text),
+                text("·").size(12).color(muted),
+                text(assignee_name).size(12).color(secondary_text),
+            ]
+            .spacing(6),
+        );
+    }
+
+    if let Some(err) = form.error.as_deref() {
+        col = col.push(text(err).size(12).color(warn_col));
+    }
+
+    // Superseded card: jump link to newer card, ZERO action buttons.
+    if is_superseded {
+        if let Some(new_id) = card.superseded_by_card_id.as_deref() {
+            let jump_btn = button(
+                text(Key::RoutineProposalJumpNew)
+                    .size(12.5)
+                    .color(color(t.palette.accent_strong)),
+            )
+            .padding(Padding::from([4.0, 0.0]))
+            .style(move |_, _| button::Style {
+                background: None,
+                border: Border::default(),
+                text_color: color(t_copy.palette.accent_strong),
+                ..button::Style::default()
+            })
+            .on_press(Action::RoutineProposalJump(new_id.to_string()));
+            col = col.push(jump_btn);
+        }
+    } else if card.status == RoutineProposalStatus::Pending {
+        if form.editing {
+            let can_save = !form.submitting && form.build_edit(card).is_some();
+            col = col.push(
+                row![
+                    compact_action_btn(
+                        t_copy,
+                        crate::i18n::t(Key::RoutineProposalSaveEdit).to_string(),
+                        can_save,
+                        Action::RoutineProposalSaveEdit(card.id.clone()),
+                    ),
+                    compact_action_btn(
+                        t_copy,
+                        crate::i18n::t(Key::RoutineCancel).to_string(),
+                        !form.submitting,
+                        Action::RoutineProposalCancelEdit(card.id.clone()),
+                    ),
+                ]
+                .spacing(8),
+            );
+        } else {
+            let btn_h = if narrow { 40.0 } else { 32.0 };
+            let dismiss_btn = button(
+                container(
+                    text(Key::RoutineProposalDismiss)
+                        .size(13)
+                        .color(secondary_text),
+                )
+                .width(Fill)
+                .height(Length::Fixed(btn_h))
+                .center_x(Fill)
+                .center_y(Fill),
+            )
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(btn_h))
+            .style(move |_, _| button::Style {
+                background: Some(color(t_copy.palette.sunken).into()),
+                border: Border {
+                    color: color(t_copy.palette.border2),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                text_color: secondary_text,
+                ..button::Style::default()
+            })
+            .on_press(Action::RoutineProposalDismiss(card.id.clone()));
+
+            let edit_btn = button(
+                container(text(Key::RoutineProposalEdit).size(13).color(primary_text))
+                    .width(Fill)
+                    .height(Length::Fixed(btn_h))
+                    .center_x(Fill)
+                    .center_y(Fill),
+            )
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(btn_h))
+            .style(move |_, _| button::Style {
+                background: Some(color(t_copy.palette.surface).into()),
+                border: Border {
+                    color: color(t_copy.palette.border2),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                text_color: primary_text,
+                ..button::Style::default()
+            })
+            .on_press(Action::RoutineProposalStartEdit(card.id.clone()));
+
+            let accept_btn = button(
+                container(
+                    text(Key::RoutineProposalAccept)
+                        .size(13)
+                        .font(semibold())
+                        .color(color(t.palette.on_accent)),
+                )
+                .width(Fill)
+                .height(Length::Fixed(btn_h))
+                .center_x(Fill)
+                .center_y(Fill),
+            )
+            .width(Length::FillPortion(2))
+            .height(Length::Fixed(btn_h))
+            .style(move |_, _| button::Style {
+                background: Some(color(t_copy.palette.accent_strong).into()),
+                border: Border {
+                    color: color(t_copy.palette.accent_strong),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                text_color: color(t_copy.palette.on_accent),
+                ..button::Style::default()
+            })
+            .on_press(Action::RoutineProposalAccept(card.id.clone()));
+
+            col = col.push(
+                row![dismiss_btn, edit_btn, accept_btn]
+                    .spacing(8)
+                    .width(Fill),
+            );
+        }
+    }
+
+    container(col)
+        .padding(Padding::from([10.0, 12.0]))
+        .width(Fill)
         .style(move |_: &iced::Theme| container::Style {
             background: Some(Background::Color(bg)),
             border: Border {

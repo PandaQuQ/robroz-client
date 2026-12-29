@@ -561,6 +561,221 @@ pub fn fake_schedules() -> Vec<ScheduleEntry> {
     ]
 }
 
+/// Wave 4 P3-1: realistic paginated run history for `--fake` mode (newest first).
+pub fn fake_schedule_runs() -> std::collections::HashMap<String, Vec<robroz_contract::ScheduleRun>>
+{
+    use robroz_contract::{ScheduleRun, ScheduleRunSource, ScheduleRunStatus};
+    let now = chrono::Utc::now();
+    let ts = |mins_ago: i64| -> String {
+        (now - chrono::Duration::minutes(mins_ago))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        "s-brief".to_string(),
+        vec![
+            ScheduleRun {
+                id: "run-b-6".into(),
+                schedule_id: "s-brief".into(),
+                task_id: Some("t-b-6".into()),
+                source: ScheduleRunSource::Schedule,
+                status: ScheduleRunStatus::Succeeded,
+                started_at: ts(12),
+                finished_at: Some(ts(10)),
+                failure_code: None,
+                skip_reason: None,
+                trigger_id: None,
+            },
+            ScheduleRun {
+                id: "run-b-5".into(),
+                schedule_id: "s-brief".into(),
+                task_id: Some("t-b-5".into()),
+                source: ScheduleRunSource::Manual,
+                status: ScheduleRunStatus::Failed,
+                started_at: ts(95),
+                finished_at: Some(ts(94)),
+                failure_code: Some("model_timeout".into()),
+                skip_reason: None,
+                trigger_id: None,
+            },
+            ScheduleRun {
+                id: "run-b-4".into(),
+                schedule_id: "s-brief".into(),
+                task_id: None,
+                source: ScheduleRunSource::Trigger,
+                status: ScheduleRunStatus::Skipped,
+                started_at: ts(320),
+                finished_at: Some(ts(320)),
+                failure_code: None,
+                skip_reason: Some(robroz_contract::SCHEDULE_RUN_SKIP_QUIET_HOURS.into()),
+                trigger_id: Some("trg-ci".into()),
+            },
+            ScheduleRun {
+                id: "run-b-3".into(),
+                schedule_id: "s-brief".into(),
+                task_id: Some("t-b-3".into()),
+                source: ScheduleRunSource::Schedule,
+                status: ScheduleRunStatus::Succeeded,
+                started_at: ts(1440),
+                finished_at: Some(ts(1437)),
+                failure_code: None,
+                skip_reason: None,
+                trigger_id: None,
+            },
+            ScheduleRun {
+                id: "run-b-2".into(),
+                schedule_id: "s-brief".into(),
+                task_id: Some("t-b-2".into()),
+                source: ScheduleRunSource::Schedule,
+                status: ScheduleRunStatus::Succeeded,
+                started_at: ts(2880),
+                finished_at: Some(ts(2878)),
+                failure_code: None,
+                skip_reason: None,
+                trigger_id: None,
+            },
+            ScheduleRun {
+                id: "run-b-1".into(),
+                schedule_id: "s-brief".into(),
+                task_id: Some("t-b-1".into()),
+                source: ScheduleRunSource::Schedule,
+                status: ScheduleRunStatus::Succeeded,
+                started_at: ts(4320),
+                finished_at: Some(ts(4318)),
+                failure_code: None,
+                skip_reason: None,
+                trigger_id: None,
+            },
+        ],
+    );
+    map.insert(
+        "s-deps".to_string(),
+        vec![ScheduleRun {
+            id: "run-d-1".into(),
+            schedule_id: "s-deps".into(),
+            task_id: Some("t-d-1".into()),
+            source: ScheduleRunSource::Schedule,
+            status: ScheduleRunStatus::Started,
+            started_at: ts(4),
+            finished_at: None,
+            failure_code: None,
+            skip_reason: None,
+            trigger_id: None,
+        }],
+    );
+    map
+}
+
+/// Wave 4 P3-1: schedules whose previous run is still active (clicking Run now returns 409).
+pub fn fake_active_schedule_runs() -> Vec<String> {
+    vec!["s-deps".into()]
+}
+
+/// Wave 4 P3-1: interrupted task (`running && !containerUp`) eligible for manual rerun.
+pub fn fake_rerunnable_tasks(
+) -> std::collections::HashMap<String, (robroz_contract::TaskState, bool, u32)> {
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        "t-crawl".into(),
+        (robroz_contract::TaskState::Running, false, 0),
+    );
+    map
+}
+
+/// Wave 4 P3-1: superseded old card + pending newer routine proposal card in `OPS`.
+pub fn fake_routine_proposals() -> Vec<robroz_contract::RoutineProposalCard> {
+    use robroz_contract::{RoutineProposalCard, RoutineProposalDraft, RoutineProposalStatus};
+    vec![
+        RoutineProposalCard {
+            id: "rp-1".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-ada".into(),
+            bot_name: "Ada".into(),
+            draft: RoutineProposalDraft {
+                assignee_bot_id: "bot-ada".into(),
+                cron: "0 9 * * 1".into(),
+                prompt: "每周一汇总上周发布变更".into(),
+            },
+            status: RoutineProposalStatus::Superseded,
+            revision: 1,
+            supersedes_card_id: None,
+            superseded_by_card_id: Some("rp-2".into()),
+            schedule_id: None,
+            owner_user_id: Some(crate::api::FAKE_ME_ID.into()),
+            owner_name: Some(crate::api::FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T08:00:00Z".into(),
+            answered_at: Some("2026-12-29T08:15:00Z".into()),
+            expires_at: None,
+        },
+        RoutineProposalCard {
+            id: "rp-2".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-ada".into(),
+            bot_name: "Ada".into(),
+            draft: RoutineProposalDraft {
+                assignee_bot_id: "bot-ada".into(),
+                cron: "30 9 * * 1,4".into(),
+                prompt: "每周一、四汇总发布变更与依赖告警".into(),
+            },
+            status: RoutineProposalStatus::Pending,
+            revision: 2,
+            supersedes_card_id: Some("rp-1".into()),
+            superseded_by_card_id: None,
+            schedule_id: None,
+            owner_user_id: Some(crate::api::FAKE_ME_ID.into()),
+            owner_name: Some(crate::api::FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T08:15:00Z".into(),
+            answered_at: None,
+            expires_at: None,
+        },
+    ]
+}
+
+/// Wave 4 P3-2: one owner-managed trigger (Ada) and one non-owner read-only trigger (Bea).
+pub fn fake_triggers() -> Vec<robroz_contract::Trigger> {
+    use robroz_contract::{QuietHours, Trigger, TriggerKind};
+    vec![
+        Trigger {
+            id: "trg-ci".into(),
+            group_id: OPS.into(),
+            assignee_bot_id: "bot-ada".into(),
+            kind: TriggerKind::Webhook,
+            prompt: "收到 CI 失败事件后定位根因并回群汇报".into(),
+            name: Some("GitHub CI 失败告警".into()),
+            schedule_id: Some("s-brief".into()),
+            quiet_hours: Some(QuietHours {
+                start: "23:00".into(),
+                end: "07:00".into(),
+                timezone: "Europe/London".into(),
+            }),
+            enabled: true,
+            webhook_path: Some("/api/hooks/trg-ci".into()),
+            secret_last4: Some("9f3a".into()),
+            created_at: "2026-12-28T10:00:00Z".into(),
+            last_fired_at: Some("2026-12-29T07:45:00Z".into()),
+        },
+        Trigger {
+            id: "trg-ops".into(),
+            group_id: OPS.into(),
+            assignee_bot_id: "bot-bea".into(),
+            kind: TriggerKind::Webhook,
+            prompt: "外部监控告警摘要".into(),
+            name: Some("外部监控告警".into()),
+            schedule_id: None,
+            quiet_hours: Some(QuietHours {
+                start: "00:00".into(),
+                end: "06:00".into(),
+                timezone: "UTC".into(),
+            }),
+            enabled: true,
+            webhook_path: Some("/api/hooks/trg-ops".into()),
+            secret_last4: Some("4c12".into()),
+            created_at: "2026-12-28T11:00:00Z".into(),
+            last_fired_at: None,
+        },
+    ]
+}
+
 fn msg(group: &str, id: &str, kind: MessageKind, body: &str) -> GroupEvent {
     msg_at(group, id, kind, body, "19:00:00")
 }

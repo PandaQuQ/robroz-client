@@ -72,8 +72,10 @@ use model::{attachment_label, change_time, DeliveryCard, Feed, Row, StatusCard};
 use prefs::ThemePref;
 use source::stream::{self, StreamItem};
 use source::{
-    approvals_chats, approvals_source, codes_chats, codes_source, fake_chats, fake_schedules,
-    EventSource, FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource, SourceError,
+    approvals_chats, approvals_source, codes_chats, codes_source, fake_active_schedule_runs,
+    fake_chats, fake_rerunnable_tasks, fake_routine_proposals, fake_schedule_runs, fake_schedules,
+    fake_triggers, EventSource, FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource,
+    SourceError,
 };
 
 /// How often the conversation list refreshes unread counts.
@@ -309,6 +311,15 @@ enum Page {
     SettingsConnection,
 }
 
+#[derive(Clone)]
+struct TriggerCreatedResult(Result<robroz_contract::CreateTriggerResponse, ApiError>);
+
+impl std::fmt::Debug for TriggerCreatedResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TriggerCreatedResult(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     OpenRoutines,
@@ -358,6 +369,60 @@ enum Message {
         group_id: String,
         result: Result<robroz_contract::VoiceTranscript, ApiError>,
     },
+    /// Wave 4 P3-1: routine run history page loaded.
+    ScheduleRunsLoaded {
+        id: String,
+        append: bool,
+        result: Result<robroz_contract::ScheduleRuns, ApiError>,
+    },
+    /// Wave 4 P3-1: manual run-now finished.
+    ScheduleRunNowDone {
+        id: String,
+        result: Result<robroz_contract::RunScheduleNowResponse, ApiError>,
+    },
+    /// Wave 4 P3-1: schedule edit saved.
+    SchedulePatched {
+        id: String,
+        result: Result<ScheduleEntry, ApiError>,
+    },
+    /// Wave 4 P3-1: manual rerun of an interrupted task.
+    RerunTask(String),
+    TaskRerunDone {
+        task_id: String,
+        result: Result<robroz_contract::RerunTaskResponse, ApiError>,
+    },
+    /// Wave 4 P3-1: routine proposal cards loaded/mutated.
+    RoutineProposalsLoaded {
+        group_id: String,
+        result: Result<robroz_contract::RoutineProposals, ApiError>,
+    },
+    RoutineProposalEdited {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::RoutineProposalCard, ApiError>,
+    },
+    RoutineProposalAccepted {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::AcceptRoutineProposalResponse, ApiError>,
+    },
+    RoutineProposalDismissed {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::RoutineProposalCard, ApiError>,
+    },
+    /// Wave 4 P3-2: triggers loaded/mutated + 2s copy-button reset timer.
+    TriggersLoaded(Result<robroz_contract::Triggers, ApiError>),
+    TriggerCreated(TriggerCreatedResult),
+    TriggerPatched {
+        id: String,
+        result: Result<robroz_contract::Trigger, ApiError>,
+    },
+    TriggerDeleted {
+        id: String,
+        result: Result<(), ApiError>,
+    },
+    TriggerSecretCopyReset(u64),
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -758,6 +823,18 @@ struct App {
     voice_recorder: robroz_ui::cards::v046::VoiceRecorderState,
     /// Wave 3 P2-2: mobile compact approval card density overrides.
     approval_density: robroz_ui::cards::v046::ApprovalDensityState,
+    /// Wave 4 P3-1: routines run history, run-now, and inline edit state.
+    routines_w4: robroz_ui::cards::v047::RoutinesWave4State,
+    /// Wave 4 P3-2: triggers list, create form, and one-time secret card.
+    triggers: robroz_ui::cards::v047::TriggersState,
+    /// Wave 4 P3-1: routine proposal cards per group.
+    routine_proposals: HashMap<String, Vec<robroz_contract::RoutineProposalCard>>,
+    /// Wave 4 P3-1: per-card form & stale state for routine proposals.
+    routine_proposal_forms: HashMap<String, robroz_ui::cards::v047::RoutineProposalFormState>,
+    /// Wave 4 P3-1: tasks with a rerun request in flight.
+    rerunning_tasks: std::collections::HashSet<String>,
+    /// Wave 4 P3-1: inline error copy for failed task rerun attempts.
+    rerun_errors: HashMap<String, String>,
     /// Wave 2 P1-1: currently open group-chat topic thread drawer.
     thread: Option<ThreadDrawer>,
     tasks: TasksBook,
@@ -872,7 +949,15 @@ impl App {
             };
             (
                 source,
-                Arc::new(FakeApi::new(fake_schedules()).with_chats(unread, bros)),
+                Arc::new(
+                    FakeApi::new(fake_schedules())
+                        .with_chats(unread, bros)
+                        .with_schedule_runs(fake_schedule_runs())
+                        .with_active_schedule_runs(fake_active_schedule_runs())
+                        .with_rerunnable_tasks(fake_rerunnable_tasks())
+                        .with_routine_proposals(fake_routine_proposals())
+                        .with_triggers(fake_triggers()),
+                ),
                 Text::ClientFakeOrigin.into(),
                 None,
             )
@@ -970,6 +1055,12 @@ impl App {
             mcp_proposal_forms: HashMap::new(),
             voice_recorder: robroz_ui::cards::v046::VoiceRecorderState::default(),
             approval_density: robroz_ui::cards::v046::ApprovalDensityState::default(),
+            routines_w4: robroz_ui::cards::v047::RoutinesWave4State::default(),
+            triggers: robroz_ui::cards::v047::TriggersState::default(),
+            routine_proposals: HashMap::new(),
+            routine_proposal_forms: HashMap::new(),
+            rerunning_tasks: std::collections::HashSet::new(),
+            rerun_errors: HashMap::new(),
             thread: None,
             tasks: TasksBook::default(),
             pending_task_jump: None,
@@ -1193,7 +1284,26 @@ impl App {
         )
     }
 
+    fn load_group_routine_proposals(&self, id: String) -> Task<Message> {
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.list_routine_proposals(&id, true)),
+            move |result| Message::RoutineProposalsLoaded {
+                group_id: gid,
+                result,
+            },
+        )
+    }
+
+    fn load_triggers(&self) -> Task<Message> {
+        Task::perform(
+            call(&self.api, |api| api.list_triggers(None)),
+            Message::TriggersLoaded,
+        )
+    }
+
     fn sign_out_local(&mut self) -> Task<Message> {
+        self.triggers.dismiss_secret();
         let host = self.conn_form.host_for_save();
         // Env tokens cannot be deleted; the session still ends.
         let _ = crate::conn::save(&host, crate::conn::TokenEdit::Clear);
@@ -2708,6 +2818,331 @@ impl App {
                 self.approval_density.toggle(&card_id, self.width);
                 return Task::none();
             }
+            Action::RoutinesSwitchTab(tab) => {
+                self.routines_w4.tab = tab;
+                if tab == robroz_ui::cards::v047::RoutinesTab::Triggers {
+                    return self.load_triggers();
+                }
+                Task::none()
+            }
+            Action::RoutineRunNow(id) => {
+                self.routines_w4
+                    .run_now
+                    .entry(id.clone())
+                    .or_default()
+                    .begin();
+                let rid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.run_schedule_now(&rid)),
+                    move |result| Message::ScheduleRunNowDone { id, result },
+                )
+            }
+            Action::RoutineToggleHistory(id) => {
+                let h = self.routines_w4.histories.entry(id.clone()).or_default();
+                h.expanded = !h.expanded;
+                if h.expanded && h.runs.is_empty() && !h.loading {
+                    h.loading = true;
+                    h.error = None;
+                    let rid = id.clone();
+                    let limit = if self.fake {
+                        3
+                    } else {
+                        robroz_contract::SCHEDULE_RUNS_DEFAULT_LIMIT
+                    };
+                    return Task::perform(
+                        call(&self.api, move |api| api.schedule_runs(&rid, limit, None)),
+                        move |result| Message::ScheduleRunsLoaded {
+                            id,
+                            append: false,
+                            result,
+                        },
+                    );
+                }
+                Task::none()
+            }
+            Action::RoutineLoadMoreRuns(id) => {
+                let h = self.routines_w4.histories.entry(id.clone()).or_default();
+                let Some(cursor) = h.next_cursor.clone() else {
+                    return Task::none();
+                };
+                if h.loading {
+                    return Task::none();
+                }
+                h.loading = true;
+                let rid = id.clone();
+                let limit = if self.fake {
+                    3
+                } else {
+                    robroz_contract::SCHEDULE_RUNS_DEFAULT_LIMIT
+                };
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.schedule_runs(&rid, limit, Some(&cursor))
+                    }),
+                    move |result| Message::ScheduleRunsLoaded {
+                        id,
+                        append: true,
+                        result,
+                    },
+                )
+            }
+            Action::RoutineStartEdit(id) => {
+                if let Some(row) = self.routines.rows.iter().find(|r| r.id == id) {
+                    self.routines_w4
+                        .editing
+                        .insert(id, robroz_ui::cards::v047::ScheduleEditForm::from_row(row));
+                }
+                Task::none()
+            }
+            Action::RoutineCancelEdit(id) => {
+                self.routines_w4.editing.remove(&id);
+                Task::none()
+            }
+            Action::RoutineEditCron { id, value } => {
+                if let Some(f) = self.routines_w4.editing.get_mut(&id) {
+                    f.cron = value;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Action::RoutineEditPrompt { id, value } => {
+                if let Some(f) = self.routines_w4.editing.get_mut(&id) {
+                    f.prompt = value;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Action::RoutineEditAssignee { id, bot_id } => {
+                if let Some(f) = self.routines_w4.editing.get_mut(&id) {
+                    f.assignee_bot_id = bot_id;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Action::RoutineSaveEdit(id) => {
+                let Some(row) = self.routines.rows.iter().find(|r| r.id == id) else {
+                    return Task::none();
+                };
+                let Some(form) = self.routines_w4.editing.get_mut(&id) else {
+                    return Task::none();
+                };
+                let Some(patch) = form.build_patch(row) else {
+                    return Task::none();
+                };
+                form.saving = true;
+                form.error = None;
+                let rid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.patch_schedule(&rid, &patch)),
+                    move |result| Message::SchedulePatched { id, result },
+                )
+            }
+            Action::RoutineProposalStartEdit(id) => {
+                if let Some(gid) = self.selected.clone() {
+                    if let Some(card) = self
+                        .routine_proposals
+                        .get(&gid)
+                        .and_then(|list| list.iter().find(|c| c.id == id))
+                        .cloned()
+                    {
+                        self.routine_proposal_forms
+                            .entry(id)
+                            .or_default()
+                            .start_edit(&card);
+                    }
+                }
+                Task::none()
+            }
+            Action::RoutineProposalCancelEdit(id) => {
+                if let Some(f) = self.routine_proposal_forms.get_mut(&id) {
+                    f.cancel_edit();
+                }
+                Task::none()
+            }
+            Action::RoutineProposalEditCron { id, value } => {
+                if let Some(f) = self.routine_proposal_forms.get_mut(&id) {
+                    f.cron = value;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Action::RoutineProposalEditPrompt { id, value } => {
+                if let Some(f) = self.routine_proposal_forms.get_mut(&id) {
+                    f.prompt = value;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Action::RoutineProposalSaveEdit(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let Some(card) = self
+                    .routine_proposals
+                    .get(&group_id)
+                    .and_then(|list| list.iter().find(|c| c.id == id))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                let Some(body) = form.build_edit(&card) else {
+                    return Task::none();
+                };
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.edit_routine_proposal(&id, &body)),
+                    move |result| Message::RoutineProposalEdited {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                )
+            }
+            Action::RoutineProposalAccept(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let rev = self
+                    .routine_proposals
+                    .get(&group_id)
+                    .and_then(|list| list.iter().find(|c| c.id == id))
+                    .map(|c| c.revision);
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = true;
+                form.error = None;
+                let body = robroz_contract::AcceptRoutineProposalBody { revision: rev };
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.accept_routine_proposal(&id, &body)
+                    }),
+                    move |result| Message::RoutineProposalAccepted {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                )
+            }
+            Action::RoutineProposalDismiss(id) => {
+                let Some(group_id) = self.selected.clone() else {
+                    return Task::none();
+                };
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = true;
+                form.error = None;
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.dismiss_routine_proposal(&id)),
+                    move |result| Message::RoutineProposalDismissed {
+                        group_id,
+                        id: cid,
+                        result,
+                    },
+                )
+            }
+            Action::RoutineProposalJump(target_id) => jump::to_card(
+                iced::widget::Id::new(FEED_ID),
+                iced::widget::Id::from(format!("routine-proposal-{target_id}")),
+            ),
+            Action::TriggerOpenCreate => {
+                let default_group = self
+                    .selected
+                    .clone()
+                    .or_else(|| self.convs.rows().first().map(|c| c.group_id.clone()))
+                    .unwrap_or_default();
+                let default_bot = self
+                    .bros
+                    .iter()
+                    .find(|b| self.owns(b))
+                    .map(|b| b.id.clone())
+                    .unwrap_or_default();
+                self.triggers.form = robroz_ui::cards::v047::CreateTriggerForm::with_defaults(
+                    default_group,
+                    default_bot,
+                );
+                self.triggers.creating = true;
+                Task::none()
+            }
+            Action::TriggerCancelCreate => {
+                self.triggers.creating = false;
+                self.triggers.form.error = None;
+                Task::none()
+            }
+            Action::TriggerDraftName(v) => {
+                self.triggers.form.name = v;
+                Task::none()
+            }
+            Action::TriggerDraftPrompt(v) => {
+                self.triggers.form.prompt = v;
+                Task::none()
+            }
+            Action::TriggerDraftBot(v) => {
+                self.triggers.form.assignee_bot_id = v;
+                Task::none()
+            }
+            Action::TriggerDraftQuietStart(v) => {
+                self.triggers.form.quiet_start = v;
+                Task::none()
+            }
+            Action::TriggerDraftQuietEnd(v) => {
+                self.triggers.form.quiet_end = v;
+                Task::none()
+            }
+            Action::TriggerDraftQuietTz(v) => {
+                self.triggers.form.quiet_timezone = v;
+                Task::none()
+            }
+            Action::TriggerSubmitCreate => {
+                if !self.triggers.form.can_submit() {
+                    return Task::none();
+                }
+                self.triggers.form.submitting = true;
+                self.triggers.form.error = None;
+                let req = self.triggers.form.build_request();
+                Task::perform(
+                    call(&self.api, move |api| api.create_trigger(&req)),
+                    |result| Message::TriggerCreated(TriggerCreatedResult(result)),
+                )
+            }
+            Action::TriggerToggle { id, enabled } => {
+                self.triggers.toggling.insert(id.clone());
+                self.triggers.error = None;
+                let tid = id.clone();
+                let body = robroz_contract::PatchTrigger { enabled };
+                Task::perform(
+                    call(&self.api, move |api| api.patch_trigger(&tid, &body)),
+                    move |result| Message::TriggerPatched { id, result },
+                )
+            }
+            Action::TriggerDelete(id) => {
+                self.triggers.deleting.insert(id.clone());
+                self.triggers.error = None;
+                let tid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.delete_trigger(&tid)),
+                    move |result| Message::TriggerDeleted { id, result },
+                )
+            }
+            Action::TriggerSecretCopy => {
+                if let Some(card) = self.triggers.one_time_secret.as_mut() {
+                    let secret = card.secret.clone();
+                    let gen = card.mark_copied();
+                    return Task::batch([
+                        iced::clipboard::write(secret),
+                        Task::perform(tokio_sleep(Duration::from_secs(2)), move |_| {
+                            Message::TriggerSecretCopyReset(gen)
+                        }),
+                    ]);
+                }
+                Task::none()
+            }
+            Action::TriggerSecretDismiss => {
+                self.triggers.dismiss_secret();
+                Task::none()
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -3244,7 +3679,7 @@ impl App {
                 self.settings_return = false;
                 self.page = Page::Routines;
                 self.narrow_open = true;
-                self.load_routines()
+                Task::batch([self.load_routines(), self.load_triggers()])
             }
             Action::SignOut => {
                 self.self_menu = false;
@@ -3360,6 +3795,273 @@ impl App {
                     Err(e) => {
                         form.error = Some(e.reason());
                     }
+                }
+            }
+            Message::ScheduleRunsLoaded { id, append, result } => {
+                let h = self.routines_w4.histories.entry(id).or_default();
+                match result {
+                    Ok(page) => {
+                        if append {
+                            h.append_page(page.runs, page.next_cursor);
+                        } else {
+                            h.set_first_page(page.runs, page.next_cursor);
+                        }
+                    }
+                    Err(e) => {
+                        h.loading = false;
+                        h.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::ScheduleRunNowDone { id, result } => {
+                let rn = self.routines_w4.run_now.entry(id.clone()).or_default();
+                match result {
+                    Ok(resp) => {
+                        rn.succeeded();
+                        let h = self.routines_w4.histories.entry(id).or_default();
+                        h.prepend_run(resp.run);
+                    }
+                    Err(ApiError::ScheduleRunInProgress) => {
+                        rn.conflict_in_progress();
+                    }
+                    Err(e) => {
+                        rn.failed(e.reason());
+                    }
+                }
+            }
+            Message::SchedulePatched { id, result } => match result {
+                Ok(entry) => {
+                    self.routines.confirm(RoutineRow::from_entry(&entry));
+                    self.routines_w4.editing.remove(&id);
+                }
+                Err(e) => {
+                    if let Some(f) = self.routines_w4.editing.get_mut(&id) {
+                        f.saving = false;
+                        f.error = Some(e.reason());
+                    }
+                }
+            },
+            Message::RerunTask(task_id) => {
+                if self.rerunning_tasks.contains(&task_id) {
+                    return Task::none();
+                }
+                self.rerunning_tasks.insert(task_id.clone());
+                self.rerun_errors.remove(&task_id);
+                let tid = task_id.clone();
+                return Task::perform(
+                    call(&self.api, move |api| api.rerun_task(&tid)),
+                    move |result| Message::TaskRerunDone { task_id, result },
+                );
+            }
+            Message::TaskRerunDone { task_id, result } => {
+                self.rerunning_tasks.remove(&task_id);
+                match result {
+                    Ok(_) => {
+                        self.rerun_errors.remove(&task_id);
+                        for feed in self.feeds.values_mut() {
+                            feed.mark_task_queued(&task_id);
+                        }
+                    }
+                    Err(e) => {
+                        self.rerun_errors.insert(task_id, e.reason());
+                    }
+                }
+            }
+            Message::RoutineProposalsLoaded { group_id, result } => {
+                if let Ok(list) = result {
+                    self.routine_proposals.insert(group_id, list.proposals);
+                }
+            }
+            Message::RoutineProposalEdited {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(updated) => {
+                        form.editing = false;
+                        form.stale = false;
+                        form.error = None;
+                        let list = self.routine_proposals.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == updated.id) {
+                            *slot = updated;
+                        } else {
+                            list.push(updated);
+                        }
+                    }
+                    Err(ApiError::RoutineProposalStale) => {
+                        form.mark_stale();
+                        return self.load_group_routine_proposals(group_id);
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::RoutineProposalAccepted {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(resp) => {
+                        form.editing = false;
+                        form.stale = false;
+                        form.error = None;
+                        if self
+                            .routines
+                            .rows
+                            .iter()
+                            .any(|r| r.id == resp.schedule.schedule.id)
+                        {
+                            self.routines
+                                .confirm(RoutineRow::from_entry(&resp.schedule));
+                        } else {
+                            self.routines
+                                .rows
+                                .push(RoutineRow::from_entry(&resp.schedule));
+                        }
+                        let list = self.routine_proposals.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == resp.proposal.id) {
+                            *slot = resp.proposal;
+                        } else {
+                            list.push(resp.proposal);
+                        }
+                    }
+                    Err(ApiError::RoutineProposalStale) => {
+                        form.mark_stale();
+                        return self.load_group_routine_proposals(group_id);
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::RoutineProposalDismissed {
+                group_id,
+                id,
+                result,
+            } => {
+                let form = self.routine_proposal_forms.entry(id.clone()).or_default();
+                form.submitting = false;
+                match result {
+                    Ok(updated) => {
+                        form.editing = false;
+                        form.stale = false;
+                        form.error = None;
+                        let list = self.routine_proposals.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|c| c.id == updated.id) {
+                            *slot = updated;
+                        } else {
+                            list.push(updated);
+                        }
+                    }
+                    Err(ApiError::RoutineProposalStale) => {
+                        form.mark_stale();
+                        return self.load_group_routine_proposals(group_id);
+                    }
+                    Err(e) => {
+                        form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::TriggersLoaded(result) => {
+                self.triggers.base_url = Some(
+                    self.conn
+                        .as_ref()
+                        .map(|c| c.base().to_string())
+                        .unwrap_or_else(|| "https://host.example".to_string()),
+                );
+                self.triggers.loading = false;
+                match result {
+                    Ok(list) => {
+                        self.triggers.triggers = list.triggers;
+                        self.triggers.error = None;
+                    }
+                    Err(e) => {
+                        self.triggers.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::TriggerCreated(TriggerCreatedResult(result)) => {
+                self.triggers.form.submitting = false;
+                match result {
+                    Ok(resp) => {
+                        self.triggers.creating = false;
+                        self.triggers.form.error = None;
+                        let trigger_id = resp.trigger.id.clone();
+                        let webhook_path = resp
+                            .trigger
+                            .webhook_path
+                            .clone()
+                            .unwrap_or_else(|| format!("/api/hooks/{trigger_id}"));
+                        self.triggers.base_url = Some(
+                            self.conn
+                                .as_ref()
+                                .map(|c| c.base().to_string())
+                                .unwrap_or_else(|| "https://host.example".to_string()),
+                        );
+                        let webhook_path = self.triggers.webhook_url(&webhook_path);
+                        self.triggers.upsert(resp.trigger);
+                        if let Some(secret) = resp.secret {
+                            self.triggers.one_time_secret =
+                                Some(robroz_ui::cards::v047::OneTimeSecretCard::new(
+                                    trigger_id,
+                                    webhook_path,
+                                    secret,
+                                ));
+                        }
+                    }
+                    Err(e) => {
+                        self.triggers.form.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::TriggerPatched { id, result } => {
+                self.triggers.toggling.remove(&id);
+                match result {
+                    Ok(trg) => {
+                        self.triggers.upsert(trg);
+                        self.triggers.error = None;
+                    }
+                    Err(e) => {
+                        if matches!(e, ApiError::NotBroOwner { .. }) {
+                            if let Some(trg) = self.triggers.triggers.iter().find(|t| t.id == id) {
+                                self.triggers
+                                    .denied_bots
+                                    .insert(trg.assignee_bot_id.clone());
+                            }
+                        }
+                        self.triggers.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::TriggerDeleted { id, result } => {
+                self.triggers.deleting.remove(&id);
+                match result {
+                    Ok(()) => {
+                        self.triggers.remove(&id);
+                        self.triggers.error = None;
+                    }
+                    Err(e) => {
+                        if matches!(e, ApiError::NotBroOwner { .. }) {
+                            if let Some(trg) = self.triggers.triggers.iter().find(|t| t.id == id) {
+                                self.triggers
+                                    .denied_bots
+                                    .insert(trg.assignee_bot_id.clone());
+                            }
+                        }
+                        self.triggers.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::TriggerSecretCopyReset(gen) => {
+                if let Some(card) = self.triggers.one_time_secret.as_mut() {
+                    card.clear_copied_if(gen);
                 }
             }
             Message::VoiceTranscribed { group_id, result } => {
@@ -4204,8 +4906,97 @@ impl App {
                         // `--fake` + `ROBROZ_PAGE=model`: then switch to the
                         // Model settings page (platform screenshots, see
                         // `.github/workflows/shots.yml`).
-                        if self.fake && std::env::var("ROBROZ_PAGE").is_ok_and(|v| v == "model") {
-                            return Task::batch([load, Task::done(Message::OpenModel)]);
+                        if self.fake {
+                            match std::env::var("ROBROZ_PAGE").ok().as_deref() {
+                                Some("model") => {
+                                    return Task::batch([load, Task::done(Message::OpenModel)]);
+                                }
+                                Some("routines-history") => {
+                                    self.page = Page::Routines;
+                                    self.narrow_open = true;
+                                    self.routines_w4.tab =
+                                        robroz_ui::cards::v047::RoutinesTab::Routines;
+
+                                    return Task::batch([
+                                        load,
+                                        self.load_routines(),
+                                        self.load_triggers(),
+                                        Task::done(Message::Ui(Action::RoutineToggleHistory(
+                                            "s-brief".into(),
+                                        ))),
+                                        Task::done(Message::Ui(Action::RoutineRunNow(
+                                            "s-deps".into(),
+                                        ))),
+                                    ]);
+                                }
+                                Some("triggers") => {
+                                    self.page = Page::Routines;
+                                    self.narrow_open = true;
+                                    self.routines_w4.tab =
+                                        robroz_ui::cards::v047::RoutinesTab::Triggers;
+                                    return Task::batch([
+                                        load,
+                                        self.load_routines(),
+                                        self.load_triggers(),
+                                    ]);
+                                }
+                                Some("triggers-secret") => {
+                                    self.page = Page::Routines;
+                                    self.narrow_open = true;
+                                    self.routines_w4.tab =
+                                        robroz_ui::cards::v047::RoutinesTab::Triggers;
+                                    self.triggers.form =
+                                        robroz_ui::cards::v047::CreateTriggerForm::with_defaults(
+                                            "g-ops".into(),
+                                            "bot-ada".into(),
+                                        );
+                                    self.triggers.form.name = "Demo webhook".into();
+                                    self.triggers.form.prompt =
+                                        "Summarize the incoming event".into();
+                                    return Task::batch([
+                                        load,
+                                        self.load_routines(),
+                                        self.load_triggers(),
+                                        Task::done(Message::Ui(Action::TriggerSubmitCreate)),
+                                    ]);
+                                }
+                                Some("routine-edit") => {
+                                    self.page = Page::Routines;
+                                    self.narrow_open = true;
+                                    self.routines_w4.tab =
+                                        robroz_ui::cards::v047::RoutinesTab::Routines;
+                                    if let Some(entry) = fake_schedules()
+                                        .into_iter()
+                                        .find(|s| s.schedule.id == "s-brief")
+                                    {
+                                        let row = RoutineRow::from_entry(&entry);
+                                        self.routines_w4.editing.insert(
+                                            row.id.clone(),
+                                            robroz_ui::cards::v047::ScheduleEditForm::from_row(
+                                                &row,
+                                            ),
+                                        );
+                                    }
+                                    return Task::batch([load, self.load_routines()]);
+                                }
+                                Some("proposal-stale") => {
+                                    self.routine_proposal_forms
+                                        .entry("rp-2".into())
+                                        .or_default()
+                                        .mark_stale();
+                                }
+                                Some("proposal-edit") => {
+                                    let f = self
+                                        .routine_proposal_forms
+                                        .entry("rp-2".into())
+                                        .or_default();
+                                    f.editing = true;
+                                    f.cron = "30 9 * * 1,4".into();
+                                    f.prompt = "每周一、四汇总发布变更与依赖告警".into();
+                                    f.assignee_bot_id = "bot-ada".into();
+                                }
+                                _ => {}
+                            }
                         }
                         return load;
                     }
@@ -4976,6 +5767,7 @@ impl App {
             tasks.push(self.load_group_schedules(g.id.clone()));
             tasks.push(self.load_group_secret_requests(g.id.clone()));
             tasks.push(self.load_group_mcp_proposals(g.id.clone()));
+            tasks.push(self.load_group_routine_proposals(g.id.clone()));
         }
         let wanted = std::env::var("ROBROZ_OPEN")
             .ok()
@@ -5282,11 +6074,32 @@ impl App {
             );
         }
         if self.page == Page::Routines {
+            let bro_infos: Vec<view::Wave4BroInfo> = self
+                .bros
+                .iter()
+                .map(|b| view::Wave4BroInfo {
+                    id: b.id.clone(),
+                    name: b.name.clone(),
+                    owner_user_id: b.owner_user_id.clone(),
+                })
+                .collect();
+            let me_id = self.me.as_ref().map(|m| m.id.as_str());
+            let narrow_vp = self.width < robroz_ui::cards::v046::COMPACT_APPROVAL_BREAKPOINT_PX;
             return view::settings_sub_page(
                 t,
                 robroz_ui::cards::routines::TITLE.into(),
                 self.settings_sub_back(),
-                view::routines_panel(t, &self.routines, now_unix(), false).map(Message::Ui),
+                view::routines_wave4_panel(
+                    t,
+                    &self.routines,
+                    &self.routines_w4,
+                    &self.triggers,
+                    bro_infos,
+                    me_id,
+                    now_unix(),
+                    narrow_vp,
+                )
+                .map(Message::Ui),
                 Message::Ui,
             );
         }
@@ -5372,6 +6185,51 @@ impl App {
                         self.width < 640.0,
                     ));
                     prev_date = false;
+                }
+            }
+        }
+        if let Some(rprops) = self.routine_proposals.get(id) {
+            static EMPTY_RP_FORM: std::sync::OnceLock<
+                robroz_ui::cards::v047::RoutineProposalFormState,
+            > = std::sync::OnceLock::new();
+            let empty_form = EMPTY_RP_FORM.get_or_init(Default::default);
+            let narrow_vp = self.width < robroz_ui::cards::v046::COMPACT_APPROVAL_BREAKPOINT_PX;
+            for rp in rprops {
+                let form = self
+                    .routine_proposal_forms
+                    .get(&rp.id)
+                    .unwrap_or(empty_form);
+                let assignee_name = self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == rp.draft.assignee_bot_id)
+                    .map(|b| b.name.as_str())
+                    .unwrap_or(rp.draft.assignee_bot_id.as_str());
+                feed_col = feed_col.push(
+                    container(
+                        view::routine_proposal_card(t, rp, form, assignee_name, narrow_vp)
+                            .map(Message::Ui),
+                    )
+                    .id(iced::widget::Id::from(format!(
+                        "routine-proposal-{}",
+                        rp.id
+                    )))
+                    .width(Fill)
+                    .padding([4.0, 0.0]),
+                );
+            }
+        }
+
+        if let Some(feed) = self.feeds.get(id) {
+            for (r, _) in feed.items() {
+                if let Row::Status(c) = r {
+                    if let Some(err) = self.rerun_errors.get(&c.task_id) {
+                        feed_col = feed_col.push(
+                            container(text(err.clone()).size(12).color(color(t.status.blocked)))
+                                .width(Fill)
+                                .padding([4, 8]),
+                        );
+                    }
                 }
             }
         }
@@ -6074,7 +6932,8 @@ fn status_dot_view<'a>(t: &Skin, card: &StatusCard) -> Element<'a, Message> {
 fn status_is_line_only(card: &StatusCard) -> bool {
     let failed =
         card.detail_line().is_some() || card.failure.is_some() || card.failure_code.is_some();
-    !failed && card.action.is_none() && !card.expanded
+    let rerunnable = robroz_ui::cards::v047::should_render_rerun(card.state, card.container_up);
+    !failed && !rerunnable && card.action.is_none() && !card.expanded
 }
 
 /// Process / status line typography: 14px throughout. Digit runs use
@@ -6151,6 +7010,15 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
                     task_id: card.task_id.clone(),
                     bot_name: card.bot_name.clone(),
                 })),
+        );
+    }
+    if robroz_ui::cards::v047::should_render_rerun(card.state, card.container_up) {
+        let [pad_v, pad_h] = view::TAKE_OVER_PAD;
+        line = line.push(
+            button(text(Text::TaskRerun).size(t.type_.button))
+                .padding(Padding::from([pad_v, pad_h]))
+                .style(view::takeover_button_style(*t))
+                .on_press(Message::RerunTask(card.task_id.clone())),
         );
     }
     if let Some(action) = card.action {

@@ -1408,5 +1408,133 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ImagePrev => "Previous",
         //   [approved, UI姐 review]
         Key::ImageNext => "Next",
+        // Needs UI review.
+        Key::HostScheduleRunInProgress => "A run of this routine is already in progress.",
+        // Needs UI review.
+        Key::HostTaskNotRerunnable => "This task cannot be rerun right now.",
+        // Needs UI review.
+        Key::HostRoutineProposalNotFound => "Routine proposal card not found.",
+        // Needs UI review.
+        Key::HostRoutineProposalAlreadyAnswered => "This routine proposal card was already answered.",
+        // Needs UI review.
+        Key::HostRoutineProposalStale => "Content updated — view the newer card.",
+        // Needs UI review.
+        Key::HostTriggerNotFound => "Trigger not found.",
+        // Needs UI review.
+        Key::HostTriggerDisabled => "This trigger is disabled.",
+        // Needs UI review.
+        Key::HostQuietHoursInvalid => "Invalid quiet hours format.",
+        // Needs UI review.
+        Key::HostWebhookBadSignature => "Invalid webhook signature.",
+        // Needs UI review.
+        Key::HostWebhookTimestampOutsideWindow => "Webhook timestamp is outside the allowed window.",
+        // Needs UI review.
+        Key::HostWebhookReplay => "This webhook delivery was already processed.",
+        // Needs UI review.
+        Key::HostWebhookBodyTooLarge => "Webhook request body is too large.",
+        // Needs UI review.
+        Key::RoutineRunNow => "Run now",
+        // Needs UI review.
+        Key::RoutineRunQueuing => "Queuing",
+        // Needs UI review.
+        Key::RoutineRunInProgressInline => "Previous run still in progress",
+        // Needs UI review.
+        Key::RoutineHistoryTitle => "Run history",
+        // Needs UI review.
+        Key::RoutineHistoryEmpty => "No runs yet",
+        // Needs UI review.
+        Key::RoutineHistoryLoadMore => "Load more",
+        // Needs UI review.
+        Key::RoutineHistoryLoading => "Loading…",
+        // Needs UI review.
+        Key::RoutineEdit => "Edit",
+        // Needs UI review.
+        Key::RoutineSave => "Save",
+        // Needs UI review.
+        Key::RoutineCancel => "Cancel",
+        // Needs UI review.
+        Key::RoutineCronLabel => "Cron expression",
+        // Needs UI review.
+        Key::RoutinePromptLabel => "Prompt",
+        // Needs UI review.
+        Key::RoutineAssigneeLabel => "Assignee bro",
+        // Needs UI review.
+        Key::RoutineRunStatusStarted => "Started",
+        // Needs UI review.
+        Key::RoutineRunStatusSucceeded => "Succeeded",
+        // Needs UI review.
+        Key::RoutineRunStatusFailed => "Failed",
+        // Needs UI review.
+        Key::RoutineRunStatusSkipped => "Skipped",
+        // Needs UI review.
+        Key::RoutineRunJustNow => "Just now",
+        // Needs UI review.
+        Key::RoutineRunMinsAgo => "{0}m ago",
+        // Needs UI review.
+        Key::RoutineRunHoursAgo => "{0}h ago",
+        // Needs UI review.
+        Key::RoutineRunDaysAgo => "{0}d ago",
+        // Needs UI review.
+        Key::TaskRerun => "Rerun",
+        // Needs UI review.
+        Key::TaskRerunning => "Rerunning…",
+        // Needs UI review.
+        Key::RoutineProposalTitle => "Routine proposal",
+        // Needs UI review.
+        Key::RoutineProposalRevision => "Rev {0}",
+        // Needs UI review.
+        Key::RoutineProposalAccept => "Accept",
+        // Needs UI review.
+        Key::RoutineProposalDismiss => "Dismiss",
+        // Needs UI review.
+        Key::RoutineProposalEdit => "Edit",
+        // Needs UI review.
+        Key::RoutineProposalSaveEdit => "Save changes",
+        // Needs UI review.
+        Key::RoutineProposalSupersededTag => "Superseded by newer proposal",
+        // Needs UI review.
+        Key::RoutineProposalJumpNew => "View newer proposal →",
+        // Needs UI review.
+        Key::RoutineProposalStaleBanner => "Content updated — view the newer card",
+        // Needs UI review.
+        Key::RoutineProposalAcceptedTag => "Accepted",
+        // Needs UI review.
+        Key::RoutineProposalDismissedTag => "Dismissed",
+        // Needs UI review.
+        Key::RoutineProposalExpiredTag => "Expired",
+        // Needs UI review.
+        Key::TriggersTab => "Triggers",
+        // Needs UI review.
+        Key::TriggersTitle => "Triggers",
+        // Needs UI review.
+        Key::TriggersEmpty => "No triggers yet",
+        // Needs UI review.
+        Key::TriggersCreate => "New trigger",
+        // Needs UI review.
+        Key::TriggersDelete => "Delete",
+        // Needs UI review.
+        Key::TriggersQuietHours => "{0}–{1} quiet ({2})",
+        // Needs UI review.
+        Key::TriggersNameLabel => "Name (optional)",
+        // Needs UI review.
+        Key::TriggersQuietStart => "Quiet start (HH:MM)",
+        // Needs UI review.
+        Key::TriggersQuietEnd => "Quiet end (HH:MM)",
+        // Needs UI review.
+        Key::TriggersQuietTz => "Timezone (e.g. Europe/London)",
+        // Needs UI review.
+        Key::TriggersReadOnlyHint => "Only the bro owner can manage",
+        // Needs UI review.
+        Key::TriggersWebhookSigningHint => "HMAC-SHA256: timestamp + \".\" + body · 300s window · X-Robroz-Delivery",
+        // Needs UI review.
+        Key::WebhookSecretOnceTitle => "Webhook secret (shown once)",
+        // Needs UI review.
+        Key::WebhookSecretCopy => "Copy",
+        // Needs UI review.
+        Key::WebhookSecretCopied => "Copied",
+        // Needs UI review.
+        Key::WebhookSecretWarning => "Cannot be viewed again after closing",
+        // Needs UI review.
+        Key::WebhookSecretSavedBtn => "I've saved it",
     }
 }
