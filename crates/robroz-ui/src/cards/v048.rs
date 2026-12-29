@@ -164,6 +164,8 @@ pub struct DraftCardFormState {
     /// True after `409 draft_stale`: renders a dark vermilion (#9f4217)
     /// banner at the top of the card with a Refresh button.
     pub stale: bool,
+    /// A refresh was requested; send and edit stay disabled until it completes.
+    pub refreshing: bool,
     /// Localized inline error message (never raw host text or requestId).
     pub error: Option<String>,
 }
@@ -173,8 +175,33 @@ impl DraftCardFormState {
         self.sending || self.saving || self.discarding
     }
 
+    /// Sending and editing wait until a stale draft has been refreshed.
+    pub fn can_send_or_edit(&self, card: &DraftCard) -> bool {
+        !card.status.is_final() && !self.is_busy() && !self.stale
+    }
+
+    /// Discarding remains available while the stale banner is shown.
+    pub fn can_discard(&self, card: &DraftCard) -> bool {
+        !card.status.is_final() && !self.is_busy()
+    }
+
+    pub fn request_refresh(&mut self) {
+        if self.stale {
+            self.refreshing = true;
+            self.error = None;
+        }
+    }
+
+    pub fn finish_refresh(&mut self) {
+        if self.refreshing {
+            self.refreshing = false;
+            self.clear_stale();
+            self.editing = false;
+        }
+    }
+
     pub fn start_edit(&mut self, card: &DraftCard) {
-        if card.status.is_final() || self.is_busy() {
+        if !self.can_send_or_edit(card) {
             return;
         }
         self.editing = true;
@@ -248,6 +275,8 @@ impl DraftCardFormState {
         self.sending = false;
         self.saving = false;
         self.discarding = false;
+        self.editing = false;
+        self.refreshing = false;
         self.stale = true;
         self.error = None;
     }

@@ -170,6 +170,8 @@ pub enum Action {
     AvatarPageClose,
     /// Title capsule `…` in a DM you own: open that bro's avatar page.
     AvatarPageOpen,
+    /// Leave a bro's profile page.
+    BroProfileClose,
     /// Picker: shape `0..12` (create page draft, or a save on the avatar page).
     AvatarShape(u8),
     /// Picker: colour `0..10`.
@@ -1301,6 +1303,18 @@ fn btn_padded<'a>(
     on_press: Option<Action>,
     pad_h: f32,
 ) -> Element<'a, Action> {
+    btn_sized(t, label, look, leading, on_press, pad_h, false)
+}
+
+fn btn_sized<'a>(
+    t: &Skin,
+    label: String,
+    look: Look,
+    leading: Leading,
+    on_press: Option<Action>,
+    pad_h: f32,
+    full: bool,
+) -> Element<'a, Action> {
     let t = *t;
     let enabled = on_press.is_some();
     let strong = matches!(
@@ -1387,7 +1401,7 @@ fn btn_padded<'a>(
                     .color(faded(c.border2, alpha)),
             ),
         };
-        container(content)
+        let visual = container(content)
             .height(Length::Fixed(t.controls.button_h))
             .padding(Padding::from([0.0, pad_h]))
             .align_y(Alignment::Center)
@@ -1396,15 +1410,32 @@ fn btn_padded<'a>(
                 border: border.rounded(t.radii.button),
                 shadow: shadow(&t),
                 ..container::Style::default()
-            })
-            .into()
+            });
+        if full {
+            visual.width(Fill).align_x(Alignment::Center).into()
+        } else {
+            visual.into()
+        }
     };
     let shown: Element<'a, Action> = if enabled {
         hover(visual(false), visual(true))
     } else {
         visual(false)
     };
-    hit_area(&t, shown, None, t.controls.button_h, on_press)
+    if full {
+        let pad_v = ((t.controls.touch_target - t.controls.button_h) / 2.0).max(0.0);
+        button(shown)
+            .width(Fill)
+            .padding(Padding::from([pad_v, 0.0]))
+            .on_press_maybe(on_press)
+            .style(|_, _| button::Style {
+                background: None,
+                ..button::Style::default()
+            })
+            .into()
+    } else {
+        hit_area(&t, shown, None, t.controls.button_h, on_press)
+    }
 }
 
 fn buttons_row<'a>(t: &Skin, items: Vec<Element<'a, Action>>) -> Element<'a, Action> {
@@ -7681,6 +7712,31 @@ pub struct GroupProfile<'a> {
     pub settings: Option<&'a crate::cards::v048::GroupSettingsState>,
 }
 
+pub(crate) fn bro_avatar_row<'a>(t: &Skin, scale: f32) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let t_copy = *t;
+    container(profile_card_row(
+        t,
+        crate::icons::Glyph::Pencil,
+        Key::AvatarTitle.into(),
+        String::new(),
+        scale,
+        Some(Action::AvatarPageOpen),
+    ))
+    .width(Fill)
+    .max_width(h::PROFILE_CARD_MAX)
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.surface).into()),
+        border: Border {
+            color: color(t_copy.palette.border2),
+            width: 1.0,
+            radius: h::CARD_R.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 fn profile_card_row<'a>(
     t: &Skin,
     glyph: crate::icons::Glyph,
@@ -10681,20 +10737,21 @@ pub fn group_settings_card<'a>(
     } else {
         color(t.palette.text3)
     };
-    let inst_header = row![
-        text(Key::GroupSettingsInstructionsLabel)
-            .size(12.5)
-            .font(semibold())
-            .color(color(t.palette.text2)),
-        Space::new().width(Fill),
-        text(Key::GroupSettingsInstructionsCounter.fill(&[&count]))
-            .size(11.5)
-            .font(Font::MONOSPACE)
-            .color(counter_col),
-    ]
+    let mut inst_header = row![text(Key::GroupSettingsInstructionsLabel)
+        .size(12.5)
+        .font(semibold())
+        .color(color(t.palette.text2))
+        .width(Fill)]
     .align_y(Alignment::Center)
     .width(Fill);
-
+    if can_manage {
+        inst_header = inst_header.push(
+            text(Key::GroupSettingsInstructionsCounter.fill(&[&count]))
+                .size(11.5)
+                .font(Font::MONOSPACE)
+                .color(counter_col),
+        );
+    }
     let mut inst_col = column![inst_header].spacing(label_gap).width(Fill);
     if can_manage {
         let mut inp = text_input(
@@ -10726,20 +10783,7 @@ pub fn group_settings_card<'a>(
         } else {
             color(t.palette.text)
         };
-        inst_col = inst_col.push(
-            container(text(val).size(13).color(val_col))
-                .width(Fill)
-                .padding(Padding::from([8.0, 10.0]))
-                .style(move |_| container::Style {
-                    background: Some(color(t_copy.palette.sunken).into()),
-                    border: Border {
-                        color: color(t_copy.palette.border),
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-        );
+        inst_col = inst_col.push(text(val).size(13).color(val_col).width(Fill));
     }
 
     // 2. Relative workdir (monospace input + relative-path hint)
@@ -10775,25 +10819,20 @@ pub fn group_settings_card<'a>(
             color(t.palette.text)
         };
         wd_col = wd_col.push(
-            container(text(val).size(13).font(Font::MONOSPACE).color(val_col))
-                .width(Fill)
-                .padding(Padding::from([8.0, 10.0]))
-                .style(move |_| container::Style {
-                    background: Some(color(t_copy.palette.sunken).into()),
-                    border: Border {
-                        color: color(t_copy.palette.border),
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
+            text(val)
+                .size(13)
+                .font(Font::MONOSPACE)
+                .color(val_col)
+                .width(Fill),
         );
     }
-    wd_col = wd_col.push(
-        text(Key::GroupSettingsWorkdirHint)
-            .size(11.5)
-            .color(color(t.palette.text3)),
-    );
+    if can_manage {
+        wd_col = wd_col.push(
+            text(Key::GroupSettingsWorkdirHint)
+                .size(11.5)
+                .color(color(t.palette.text3)),
+        );
+    }
     if !wd_valid {
         wd_col = wd_col.push(
             text(Key::HostGroupWorkdirInvalid)
@@ -10873,22 +10912,35 @@ pub fn group_settings_card<'a>(
                 opt_btn = opt_btn.on_press(Action::GroupSettingsReplyPolicySelected(policy));
             }
             policy_col = policy_col.push(opt_btn);
-        } else {
-            policy_col = policy_col.push(
-                container(row_body)
-                    .width(Fill)
-                    .padding(Padding::from([8.0, 10.0]))
-                    .style(move |_| container::Style {
-                        background: Some(color(fill_col).into()),
-                        border: Border {
-                            color: color(border_col),
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..container::Style::default()
-                    }),
-            );
         }
+    }
+
+    if !can_manage {
+        let (title_key, desc_key) = crate::cards::v048::reply_policy_copy(state.reply_policy_draft);
+        policy_col = policy_col.push(
+            container(
+                column![
+                    text(title_key)
+                        .size(13)
+                        .font(bold())
+                        .color(color(t.palette.text)),
+                    text(desc_key).size(12).color(color(t.palette.text2)),
+                ]
+                .spacing(4)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding::from([10.0, 12.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.sunken).into()),
+                border: Border {
+                    color: color(t_copy.palette.border),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
     }
 
     let mut body = column![header, inst_col, wd_col, policy_col]
@@ -11013,7 +11065,7 @@ pub fn draft_card<'a>(
         let refresh_btn = compact_action_btn(
             t_copy,
             crate::i18n::t(Key::DraftCardRefresh).to_string(),
-            !form.is_busy(),
+            !form.is_busy() && !form.refreshing,
             Action::DraftRefresh(card.id.clone()),
         );
         col = col.push(
@@ -11293,32 +11345,38 @@ pub fn draft_card<'a>(
         // Bottom actions: hidden when sent/discarded; owner-only when pending.
         if !is_final {
             if is_owner {
-                let busy = form.is_busy();
                 let discard_btn = btn(
                     t,
                     Key::DraftCardDiscard.into(),
                     Look::Secondary,
                     Leading::None,
-                    (!busy).then_some(Action::DraftDiscard(card.id.clone())),
+                    form.can_discard(card)
+                        .then(|| Action::DraftDiscard(card.id.clone())),
                 );
                 let edit_btn = btn(
                     t,
                     Key::DraftCardEdit.into(),
                     Look::Secondary,
                     Leading::None,
-                    (!busy).then_some(Action::DraftStartEdit(card.id.clone())),
+                    form.can_send_or_edit(card)
+                        .then(|| Action::DraftStartEdit(card.id.clone())),
                 );
                 let send_label = if form.sending {
                     Key::DraftCardSending.into()
                 } else {
                     Key::DraftCardConfirmSend.into()
                 };
-                let send_btn = btn(
+                let send_action = form
+                    .can_send_or_edit(card)
+                    .then(|| Action::DraftConfirmSend(card.id.clone()));
+                let send_btn = btn_sized(
                     t,
                     send_label,
                     Look::Primary,
                     Leading::None,
-                    (!busy).then_some(Action::DraftConfirmSend(card.id.clone())),
+                    send_action,
+                    t.controls.button_px,
+                    narrow,
                 );
                 let actions: Element<'a, Action> = if narrow {
                     column![

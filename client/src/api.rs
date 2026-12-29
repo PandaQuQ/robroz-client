@@ -6221,6 +6221,71 @@ mod wave4_tests {
     }
 
     #[test]
+    fn wave5_stale_draft_disables_send_and_edit_until_refreshed() {
+        use robroz_contract::{DraftStatus, PatchDraft, SendDraftBody};
+        use robroz_ui::cards::v048::DraftCardFormState;
+
+        let api = FakeApi::new(vec![]).with_drafts(crate::source::fake_draft_cards());
+        let card = api
+            .list_draft_cards("g-ops", Some(DraftStatus::Pending))
+            .unwrap()
+            .drafts
+            .into_iter()
+            .find(|d| d.id == "dr-1")
+            .unwrap();
+        let mut form = DraftCardFormState::default();
+        assert!(form.can_send_or_edit(&card));
+
+        // Another client changes the draft first.
+        api.patch_draft_card(
+            &card.id,
+            &PatchDraft {
+                revision: card.revision,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("Changed elsewhere".into()),
+            },
+        )
+        .unwrap();
+        let err = api
+            .send_draft_card(
+                &card.id,
+                &SendDraftBody {
+                    revision: Some(card.revision),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, ApiError::DraftStale);
+        form.mark_stale();
+
+        assert!(form.stale);
+        assert!(!form.can_send_or_edit(&card));
+        assert!(form.can_discard(&card));
+        form.start_edit(&card);
+        assert!(!form.editing);
+
+        // Still disabled while the refresh is in flight.
+        form.request_refresh();
+        assert!(!form.can_send_or_edit(&card));
+
+        let refreshed = api
+            .list_draft_cards("g-ops", None)
+            .unwrap()
+            .drafts
+            .into_iter()
+            .find(|d| d.id == card.id)
+            .unwrap();
+        form.finish_refresh();
+        assert!(!form.stale);
+        assert_eq!(refreshed.revision, card.revision + 1);
+        assert!(form.can_send_or_edit(&refreshed));
+        assert!(form.can_discard(&refreshed));
+        form.start_edit(&refreshed);
+        assert!(form.editing);
+    }
+
+    #[test]
     #[ignore = "requires live Wave 5 robroz-host via ROBROZ_LIVE_HOST"]
     fn wave5_http_api_against_real_host() {
         use robroz_contract::{

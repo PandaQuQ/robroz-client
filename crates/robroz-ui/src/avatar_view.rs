@@ -488,6 +488,25 @@ pub fn create_bro_page<'a>(
     page_frame(t, body)
 }
 
+/// Back button on the left, then the title, like the group profile page.
+fn back_head<'a>(t: &Skin, title: String, on: Action) -> Element<'a, Action> {
+    container(
+        row![
+            round_button(t, crate::icons::Glyph::Back, on),
+            text(title)
+                .size(robroz_tokens::settings::TITLE)
+                .font(bold())
+                .color(color(t.palette.text)),
+            space::horizontal(),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Fill)
+    .padding(Padding::from([8.0, t.metrics.stream_padding]))
+    .into()
+}
+
 /// Wave 5 P4-3: Per-bot runtime isolation card.
 /// - Owner: interactive 2-option radio group (`group_shared` / `per_bot`).
 /// - Non-owner: read-only display ONLY — never renders a switch control.
@@ -658,27 +677,16 @@ fn bro_runtime_card<'a>(
         .into()
 }
 
-/// A bro's profile / avatar page: preview, name, runtime isolation (P4-3),
-/// and (for the bro's owner) the avatar picker.
-#[allow(clippy::too_many_arguments)]
+/// A bro's avatar page (owner only): preview, name, picker; each pick
+/// saves at once. 「用默认头像」 only while an avatar is stored.
 pub fn avatar_page<'a>(
     t: &Skin,
-    bot_id: &'a str,
     name: &'a str,
     a: BroAvatar,
     stored: bool,
     note: Option<&'a str>,
-    is_owner: bool,
-    runtime: Option<&'a crate::cards::v048::BroRuntimeState>,
 ) -> Element<'a, Action> {
-    let back = round_button(t, crate::icons::Glyph::Back, Action::AvatarPageClose);
-    let head_title = if is_owner {
-        Key::AvatarTitle.as_str().to_string()
-    } else {
-        Key::MemoriesKindProfile.as_str().to_string()
-    };
     let mut body = column![
-        page_head(t, head_title, back),
         container(avatar_preview(t, a)).width(Fill).center_x(Fill),
         preview_note(t, note),
         container(
@@ -689,31 +697,118 @@ pub fn avatar_page<'a>(
         )
         .width(Fill)
         .center_x(Fill),
+        avatar_picker(t, a),
     ]
     .spacing(tok::SECTION_GAP);
-
-    if let Some(rt) = runtime {
-        body = body.push(bro_runtime_card(t, bot_id, is_owner, rt));
+    if stored {
+        body = body.push(
+            button(
+                container(text(Key::AvatarUseDefault.as_str()).size(t.type_.body))
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .padding(0)
+            .width(Fill)
+            .height(Length::Fixed(tok::NAME_HEIGHT))
+            .style(secondary_style(*t))
+            .on_press(Action::AvatarReset),
+        );
     }
+    iced::widget::scrollable(
+        column![
+            back_head(
+                t,
+                Key::AvatarTitle.as_str().to_string(),
+                Action::AvatarPageClose
+            ),
+            container(container(body).max_width(tok::PAGE_MAX))
+                .width(Fill)
+                .center_x(Fill)
+                .padding(Padding {
+                    top: 12.0,
+                    right: t.metrics.stream_padding,
+                    bottom: t.metrics.stream_padding,
+                    left: t.metrics.stream_padding,
+                }),
+        ]
+        .width(Fill),
+    )
+    .height(Fill)
+    .width(Fill)
+    .into()
+}
+
+/// A bro's profile page, laid out like the group profile: avatar entry and
+/// the runtime isolation card (P4-3) at the same level as channel settings.
+pub fn bro_profile_page<'a>(
+    t: &Skin,
+    bot_id: &'a str,
+    name: &'a str,
+    a: BroAvatar,
+    is_owner: bool,
+    runtime: Option<&'a crate::cards::v048::BroRuntimeState>,
+    scale: f32,
+) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let mut col = column![
+        back_head(
+            t,
+            Key::MemoriesKindProfile.as_str().to_string(),
+            Action::BroProfileClose
+        ),
+        container(avatar_preview(t, a)).padding(Padding {
+            top: 12.0,
+            ..Padding::ZERO
+        }),
+        container(
+            text(name.to_string())
+                .size(h::PROFILE_NAME)
+                .font(bold())
+                .color(color(t.palette.text))
+        )
+        .padding(Padding {
+            top: h::PROFILE_NAME_GAP,
+            ..Padding::ZERO
+        }),
+    ]
+    .spacing(0)
+    .align_x(Alignment::Center)
+    .width(Fill);
 
     if is_owner {
-        body = body.push(avatar_picker(t, a));
-        if stored {
-            body = body.push(
-                button(
-                    container(text(Key::AvatarUseDefault.as_str()).size(t.type_.body))
-                        .width(Fill)
-                        .height(Fill)
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center),
-                )
-                .padding(0)
+        col = col.push(
+            container(crate::view::bro_avatar_row(t, scale))
                 .width(Fill)
-                .height(Length::Fixed(tok::NAME_HEIGHT))
-                .style(secondary_style(*t))
-                .on_press(Action::AvatarReset),
-            );
-        }
+                .center_x(Fill)
+                .padding(Padding {
+                    top: h::PROFILE_CARD_GAP,
+                    left: h::PROFILE_SIDE,
+                    right: h::PROFILE_SIDE,
+                    bottom: 0.0,
+                }),
+        );
     }
-    page_frame(t, body)
+    if let Some(rt) = runtime {
+        col = col.push(
+            container(
+                container(bro_runtime_card(t, bot_id, is_owner, rt))
+                    .width(Fill)
+                    .max_width(h::PROFILE_CARD_MAX),
+            )
+            .width(Fill)
+            .center_x(Fill)
+            .padding(Padding {
+                top: if is_owner { 12.0 } else { h::PROFILE_CARD_GAP },
+                left: h::PROFILE_SIDE,
+                right: h::PROFILE_SIDE,
+                bottom: h::PROFILE_SIDE,
+            }),
+        );
+    }
+    iced::widget::scrollable(col)
+        .height(Fill)
+        .width(Fill)
+        .into()
 }

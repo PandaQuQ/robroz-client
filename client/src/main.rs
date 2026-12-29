@@ -295,6 +295,8 @@ enum Page {
     NewBro,
     /// Your own bro's avatar (`…` in its DM).
     BroAvatar,
+    /// A bro's profile: avatar entry and runtime isolation.
+    BroProfile,
     /// Group profile (from the chat `…` menu).
     GroupProfile,
     /// Find in this chat.
@@ -768,6 +770,8 @@ struct App {
     new_bro: NewBroDraft,
     /// The bro whose avatar page is open.
     avatar_bro: Option<String>,
+    /// The avatar page was opened from the bro profile and returns there.
+    avatar_from_profile: bool,
     /// Last avatar save error, shown under the preview.
     avatar_note: Option<String>,
     /// Latest avatar save sent; only its failure reverts the preview.
@@ -1051,6 +1055,7 @@ impl App {
             bros: Vec::new(),
             new_bro: NewBroDraft::default(),
             avatar_bro: None,
+            avatar_from_profile: false,
             avatar_note: None,
             avatar_seq: 0,
             avatar_confirmed: None,
@@ -3363,7 +3368,7 @@ impl App {
                 };
                 let patch = {
                     let f = self.draft_forms.entry(id.clone()).or_default();
-                    if f.is_busy() {
+                    if !f.can_send_or_edit(&card) {
                         return Task::none();
                     }
                     let Some(p) = f.build_patch(&card) else {
@@ -3400,7 +3405,7 @@ impl App {
                 }
                 {
                     let f = self.draft_forms.entry(id.clone()).or_default();
-                    if f.is_busy() {
+                    if !f.can_send_or_edit(&card) {
                         return Task::none();
                     }
                     f.sending = true;
@@ -3442,8 +3447,11 @@ impl App {
                     f.error = None;
                 }
                 let gid = card.group_id.clone();
+                // A stale draft can still be discarded; the contract allows
+                // omitting the revision, while an outdated one would fail again.
+                let stale = self.draft_forms.get(&id).is_some_and(|f| f.stale);
                 let body = robroz_contract::DiscardDraftBody {
-                    revision: Some(card.revision),
+                    revision: (!stale).then_some(card.revision),
                 };
                 let cid = id.clone();
                 Task::perform(
@@ -3457,7 +3465,10 @@ impl App {
             }
             Action::DraftRefresh(id) => {
                 if let Some(f) = self.draft_forms.get_mut(&id) {
-                    f.clear_stale();
+                    if f.refreshing {
+                        return Task::none();
+                    }
+                    f.request_refresh();
                 }
                 let gid = self
                     .draft_cards
@@ -3624,6 +3635,8 @@ impl App {
                 if matches!(
                     self.page,
                     Page::GroupProfile
+                        | Page::BroProfile
+                        | Page::BroAvatar
                         | Page::FindInChat
                         | Page::Members
                         | Page::Settings
@@ -3725,6 +3738,12 @@ impl App {
                 )
             }
             Action::AvatarPageClose => {
+                if self.page == Page::BroAvatar && self.avatar_from_profile {
+                    self.avatar_from_profile = false;
+                    self.avatar_note = None;
+                    self.page = Page::BroProfile;
+                    return Task::none();
+                }
                 self.page = Page::Group;
                 self.avatar_bro = None;
                 self.avatar_note = None;
@@ -3733,20 +3752,51 @@ impl App {
                 }
                 Task::none()
             }
+            Action::BroProfileClose => {
+                self.page = Page::Group;
+                self.avatar_from_profile = false;
+                self.avatar_bro = None;
+                self.avatar_note = None;
+                if self.selected.is_none() {
+                    self.narrow_open = false;
+                }
+                Task::none()
+            }
             Action::AvatarPageOpen => {
+                if self.page == Page::BroProfile {
+                    let Some(bro) = self
+                        .avatar_bro
+                        .as_deref()
+                        .and_then(|id| self.bros.iter().find(|b| b.id == id))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    if !self.owns(&bro) {
+                        return Task::none();
+                    }
+                    self.avatar_confirmed = Some((bro.id.clone(), bro.avatar));
+                    self.avatar_note = None;
+                    self.avatar_from_profile = true;
+                    self.page = Page::BroAvatar;
+                    return Task::none();
+                }
                 let Some(group) = self.selected.clone() else {
                     return Task::none();
                 };
                 let Some(bro) = self.dm_bro(&group).cloned() else {
                     return Task::none();
                 };
+                if !self.owns(&bro) {
+                    return Task::none();
+                }
                 self.avatar_bro = Some(bro.id.clone());
                 self.avatar_confirmed = Some((bro.id.clone(), bro.avatar));
                 self.avatar_note = None;
+                self.avatar_from_profile = false;
                 self.page = Page::BroAvatar;
                 self.narrow_open = true;
-                self.bro_runtimes.entry(bro.id.clone()).or_default().loading = true;
-                self.load_bro_runtime(bro.id)
+                Task::none()
             }
             Action::AvatarShape(shape) => {
                 if self.page == Page::NewBro {
@@ -3795,8 +3845,15 @@ impl App {
                 let Some(id) = self.selected.clone() else {
                     return Task::none();
                 };
-                if self.dm_bro(&id).is_some() {
-                    return self.on_action(Action::AvatarPageOpen);
+                if let Some(bro) = self.dm_bro(&id) {
+                    let bot_id = bro.id.clone();
+                    self.avatar_bro = Some(bot_id.clone());
+                    self.avatar_from_profile = false;
+                    self.avatar_note = None;
+                    self.page = Page::BroProfile;
+                    self.narrow_open = true;
+                    self.bro_runtimes.entry(bot_id.clone()).or_default().loading = true;
+                    return self.load_bro_runtime(bot_id);
                 }
                 self.page = Page::GroupProfile;
                 self.narrow_open = true;
@@ -4440,8 +4497,26 @@ impl App {
                 }
             }
             Message::DraftsLoaded { group_id, result } => {
-                if let Ok(list) = result {
-                    self.draft_cards.insert(group_id, list.drafts);
+                let previous = self.draft_cards.get(&group_id).cloned().unwrap_or_default();
+                match result {
+                    Ok(list) => {
+                        for old in &previous {
+                            if let Some(f) = self.draft_forms.get_mut(&old.id) {
+                                f.finish_refresh();
+                            }
+                        }
+                        self.draft_cards.insert(group_id, list.drafts);
+                    }
+                    Err(e) => {
+                        for old in &previous {
+                            if let Some(f) = self.draft_forms.get_mut(&old.id) {
+                                if f.refreshing {
+                                    f.refreshing = false;
+                                    f.error = Some(e.reason());
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Message::DraftUpdated {
@@ -5570,7 +5645,7 @@ impl App {
                                 }
                                 Some("runtime-owner") => {
                                     self.avatar_bro = Some("bot-ada".into());
-                                    self.page = Page::BroAvatar;
+                                    self.page = Page::BroProfile;
                                     self.narrow_open = true;
                                     return Task::batch([
                                         load,
@@ -5579,7 +5654,7 @@ impl App {
                                 }
                                 Some("runtime-readonly") => {
                                     self.avatar_bro = Some("bot-bea".into());
-                                    self.page = Page::BroAvatar;
+                                    self.page = Page::BroProfile;
                                     self.narrow_open = true;
                                     return Task::batch([
                                         load,
@@ -5955,6 +6030,7 @@ impl App {
                     | Page::FindInChat
                     | Page::Members
                     | Page::BroAvatar
+                    | Page::BroProfile
                     | Page::Settings
                     | Page::SettingsLanguage
                     | Page::SettingsAppearance
@@ -6506,23 +6582,31 @@ impl App {
             )
             .map(Message::Ui);
         }
-        if self.page == Page::BroAvatar {
+        if matches!(self.page, Page::BroAvatar | Page::BroProfile) {
             if let Some(bro) = self
                 .avatar_bro
                 .as_deref()
                 .and_then(|id| self.bros.iter().find(|b| b.id == id))
             {
-                let is_owner = self.owns(bro);
-                let rt = self.bro_runtimes.get(&bro.id);
+                let a = avatar::resolve(bro.avatar, &bro.id);
+                if self.page == Page::BroProfile {
+                    return robroz_ui::avatar_view::bro_profile_page(
+                        t,
+                        &bro.id,
+                        &bro.name,
+                        a,
+                        self.owns(bro),
+                        self.bro_runtimes.get(&bro.id),
+                        self.scale,
+                    )
+                    .map(Message::Ui);
+                }
                 return robroz_ui::avatar_view::avatar_page(
                     t,
-                    &bro.id,
                     &bro.name,
-                    avatar::resolve(bro.avatar, &bro.id),
+                    a,
                     bro.avatar.is_some(),
                     self.avatar_note.as_deref(),
-                    is_owner,
-                    rt,
                 )
                 .map(Message::Ui);
             }
