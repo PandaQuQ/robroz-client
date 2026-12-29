@@ -18,7 +18,8 @@
 
 use robroz_tokens as tokens;
 use robroz_ui::theme::{
-    Controls, MaterialKind, Metrics, Mode, Motion, Palette, Radii, Shadow, Shadows, Skin, Stroke,
+    Chrome, Controls, MaterialKind, Metrics, Mode, Motion, Palette, Radii, Shadow, Shadows, Skin,
+    Stroke,
 };
 
 /// Canonical identifier for this skin (`ROBROZ_SKIN=macos` / `--skin macos`).
@@ -65,6 +66,25 @@ fn build(mode: Mode) -> Skin {
     chat.bro_border = palette.border;
 
     Skin {
+        chrome: Some(Chrome {
+            field_radius: 6.0,
+            field_border: 1.0,
+            field_label_gap: 6.0,
+            field_group_gap: 14.0,
+            save_h: 30.0,
+            search_h: 28.0,
+            search_radius: 6.0,
+            search_touch_h: 44.0,
+            search_touch_radius: 10.0,
+            search_gap: 8.0,
+            conversation_h: tokens::home::ROW,
+            conversation_radius: 8.0,
+            sidebar_button_h: 28.0,
+            dismiss_fill: match mode {
+                Mode::Light => None,
+                Mode::Dark => Some([0x2a, 0x2b, 0x2f]),
+            },
+        }),
         mode,
         material: MaterialKind::Vibrancy,
         palette,
@@ -359,6 +379,35 @@ mod tests {
         let touch = mac.for_input(true, 1040.0);
         assert!(!touch.narrow);
         assert!(touch.controls.touch_target >= TOUCH_FLOOR);
+    }
+
+    #[test]
+    fn reviewed_chrome_applies_only_to_macos() {
+        for mode in [Mode::Light, Mode::Dark] {
+            assert!(Skin::for_mode(mode).chrome.is_none());
+            let mac = skin(mode);
+            let c = mac.chrome.expect("macOS component geometry");
+            assert_eq!((c.field_radius, c.field_border), (6.0, 1.0));
+            assert_eq!((c.field_label_gap, c.field_group_gap), (6.0, 14.0));
+            assert_eq!(c.save_h, mac.controls.button_h);
+            assert_eq!(c.save_h, 30.0);
+            assert_eq!((c.search_h, c.search_radius), (28.0, 6.0));
+            assert_eq!((c.search_touch_h, c.search_touch_radius), (44.0, 10.0));
+            assert_eq!(c.search_gap, 8.0);
+            assert_eq!(c.conversation_h, 64.0);
+            assert_eq!(c.conversation_radius, 8.0);
+            assert_eq!(c.sidebar_button_h, 28.0);
+            assert_eq!(
+                mac.for_input(false, 390.0).chrome,
+                Some(c),
+                "narrow layout keeps the same chrome"
+            );
+        }
+        assert!(light().chrome.unwrap().dismiss_fill.is_none());
+        assert_eq!(
+            dark().chrome.unwrap().dismiss_fill,
+            Some([0x2a, 0x2b, 0x2f])
+        );
     }
 
     #[test]

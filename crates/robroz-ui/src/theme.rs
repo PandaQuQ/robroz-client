@@ -355,11 +355,32 @@ pub struct Motion {
     pub note_visible_ms: u32,
 }
 
+/// Optional component geometry and fills supplied by a platform skin.
+/// The solid skin has none and keeps its original appearance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Chrome {
+    pub field_radius: f32,
+    pub field_border: f32,
+    pub field_label_gap: f32,
+    pub field_group_gap: f32,
+    pub save_h: f32,
+    pub search_h: f32,
+    pub search_radius: f32,
+    pub search_touch_h: f32,
+    pub search_touch_radius: f32,
+    pub search_gap: f32,
+    pub conversation_h: f32,
+    pub conversation_radius: f32,
+    pub sidebar_button_h: f32,
+    pub dismiss_fill: Option<Rgb>,
+}
+
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component
 /// may read. robroz-ui ships the solid skin ([`Skin::light`],
 /// [`Skin::dark`]); `robroz-skin-*` crates will build the same struct.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Skin {
+    pub chrome: Option<Chrome>,
     pub mode: Mode,
     pub material: MaterialKind,
     pub palette: Palette,
@@ -674,6 +695,7 @@ impl Skin {
             palette.text2 = [0x8E, 0x93, 0x9B];
         }
         Self {
+            chrome: None,
             mode,
             material: MaterialKind::Solid,
             palette,

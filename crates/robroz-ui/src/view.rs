@@ -1210,7 +1210,7 @@ fn labelled<'a>(
     field: impl Into<Element<'a, Action>>,
 ) -> Element<'a, Action> {
     column![field_label(t, label), field.into()]
-        .spacing(2.0)
+        .spacing(t.chrome.map_or(2.0, |c| c.field_label_gap))
         .into()
 }
 
@@ -5721,7 +5721,12 @@ pub fn conversation_row_style(
     selected: bool,
 ) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
     move |_, status| {
-        let (bg, border) = if selected {
+        let (bg, border) = if let (true, Some(c)) = (selected, t.chrome) {
+            (
+                Some(Background::Color(color(t.palette.control_checked))),
+                Border::default().rounded(c.conversation_radius),
+            )
+        } else if selected {
             (
                 Some(Background::Color(color(t.palette.surface))),
                 Border::default()
@@ -5801,7 +5806,11 @@ fn conversation_row<'a>(
         .map(|at| conversations::list_time(at, now, &Local))
         .unwrap_or_default();
     let ring = if selected {
-        t.palette.surface
+        if t.chrome.is_some() {
+            t.palette.control_checked
+        } else {
+            t.palette.surface
+        }
     } else {
         t.palette.window
     };
@@ -5866,13 +5875,27 @@ fn conversation_row<'a>(
             .clip(true),
         );
     }
-    let content: Element<'a, Action> =
-        container(row![face, body].spacing(ROW_GAP).align_y(Alignment::Center))
+    let row_h = t.chrome.map_or(h::ROW, |c| c.conversation_h);
+    let body: Element<'a, Action> = if t.chrome.is_some() {
+        container(body)
             .width(Fill)
-            .height(Length::Fixed(h::ROW))
-            .padding(Padding::from([0.0, ROW_PAD_H]))
+            .height(Fill)
             .align_y(Alignment::Center)
-            .into();
+            .into()
+    } else {
+        body.into()
+    };
+    let mut line = row![face, body].spacing(ROW_GAP).align_y(Alignment::Center);
+    if t.chrome.is_some() {
+        line = line.height(Fill);
+    }
+    let content: Element<'a, Action> = container(line)
+        .width(Fill)
+        .height(Length::Fixed(row_h))
+        .padding(Padding::from([0.0, ROW_PAD_H]))
+        .align_y(Alignment::Center)
+        .clip(t.chrome.is_some())
+        .into();
     let inner: Element<'a, Action> = if selected {
         let accent = t.palette.accent;
         let bar = container(Space::new())
@@ -5897,9 +5920,11 @@ fn conversation_row<'a>(
     } else {
         content
     };
-    let row_btn: Element<'a, Action> = button(inner)
-        .width(Fill)
-        .padding(0)
+    let mut row_button = button(inner).width(Fill).padding(0);
+    if let Some(c) = t.chrome {
+        row_button = row_button.height(Length::Fixed(c.conversation_h));
+    }
+    let row_btn: Element<'a, Action> = row_button
         .style(conversation_row_style(*t, selected))
         .on_press(Action::OpenChat {
             group: c.group_id.clone(),
@@ -5976,27 +6001,87 @@ fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
     }
 }
 
+fn sidebar_tool_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = float_button_style(t)(theme, status);
+        if t.chrome.is_some() {
+            style.border.radius = t.radii.button.into();
+        }
+        style
+    }
+}
+
 fn plus_button(t: &Skin) -> Element<'static, Action> {
     use robroz_tokens::home as h;
+    let size = t.chrome.map_or(h::FLOAT_BTN, |c| c.sidebar_button_h);
     button(
         text("+")
-            .size(22.0)
+            .size(if t.chrome.is_some() { 18.0 } else { 22.0 })
             .height(Fill)
             .width(Fill)
             .center()
             .color(color(t.palette.text)),
     )
-    .width(Length::Fixed(h::FLOAT_BTN))
-    .height(Length::Fixed(h::FLOAT_BTN))
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
     .padding(0)
-    .style(float_button_style(*t))
+    .style(sidebar_tool_style(*t))
     .on_press(Action::NewBro)
     .into()
 }
 
 /// Search capsule: the capsule draws the fill and border; the input is
 /// borderless and transparent, 16px in from each side.
-fn search_capsule<'a>(t: &Skin, query: &'a str) -> Element<'a, Action> {
+fn sidebar_search_metrics(t: &Skin) -> (f32, f32) {
+    match t.chrome {
+        Some(c) if t.narrow || t.phone || t.controls.touch_target > 32.0 => {
+            (c.search_touch_h, c.search_touch_radius)
+        }
+        Some(c) => (c.search_h, c.search_radius),
+        None => (
+            robroz_tokens::home::SEARCH,
+            robroz_tokens::home::SEARCH / 2.0,
+        ),
+    }
+}
+
+fn search_capsule<'a>(t: &Skin, query: &'a str, scale: f32) -> Element<'a, Action> {
+    if t.chrome.is_some() {
+        let t = *t;
+        let (height, radius) = sidebar_search_metrics(&t);
+        let input = text_input(Key::HomeSearchPlaceholder.as_str(), query)
+            .size(if t.narrow || t.phone {
+                t.type_.body
+            } else {
+                t.type_.button
+            })
+            .padding(0)
+            .width(Fill)
+            .style(composer_input_style(t))
+            .on_input(|text| Action::HomeSearchEdit { text });
+        return container(
+            row![
+                crate::icons::icon(crate::icons::Glyph::Search, t.palette.text2, 14.0, scale),
+                input
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .width(Fill)
+        .height(Length::Fixed(height))
+        .padding(Padding::from([0.0, 8.0]))
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(translucent(t.palette.surface, 0.92))),
+            border: Border {
+                color: color(t.palette.border2),
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..container::Style::default()
+        })
+        .into();
+    }
     capsule_search(
         t,
         Key::HomeSearchPlaceholder.as_str(),
@@ -6090,7 +6175,11 @@ fn self_row<'a>(t: &Skin, name: &'a str, open: bool) -> Element<'a, Action> {
     .align_y(Alignment::Center);
     button(row_el)
         .width(Fill)
-        .height(Length::Fixed(h::CARD_ROW))
+        .height(Length::Fixed(if t.chrome.is_some() {
+            32.0
+        } else {
+            h::CARD_ROW
+        }))
         .padding(Padding::from([0.0, 12.0]))
         .style(conversation_row_style(*t, false))
         .on_press(if open {
@@ -6309,19 +6398,46 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             }),
         );
     }
-    let tasks_btn = button(tasks_btn_row)
-        .padding([6.0, 10.0])
-        .style(float_button_style(*t))
-        .on_press(Action::TasksOpen);
-    rows = rows.push(
-        container(
-            row![tasks_btn, Space::new().width(Fill), plus_button(t)]
-                .align_y(Alignment::Center)
-                .width(Fill),
+    let tasks_btn = if let Some(c) = t.chrome {
+        button(
+            container(tasks_btn_row)
+                .height(Fill)
+                .align_y(Alignment::Center),
         )
-        .width(Fill)
-        .padding(8.0),
-    );
+        .height(Length::Fixed(c.sidebar_button_h))
+        .padding([0.0, 10.0])
+        .style(sidebar_tool_style(*t))
+        .on_press(Action::TasksOpen)
+    } else {
+        button(tasks_btn_row)
+            .padding([6.0, 10.0])
+            .style(float_button_style(*t))
+            .on_press(Action::TasksOpen)
+    };
+    let tools = row![tasks_btn, Space::new().width(Fill), plus_button(t)]
+        .align_y(Alignment::Center)
+        .width(Fill);
+    let mac = t.chrome.is_some();
+    let sidebar_top: Option<Element<'a, Action>> = if mac {
+        Some(
+            column![
+                container(tools)
+                    .width(Fill)
+                    .height(Length::Fixed(chat_header_height(t) - t.stroke.divider))
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([0.0, 16.0])),
+                divider(t, 0.0)
+            ]
+            .width(Fill)
+            .into(),
+        )
+    } else {
+        rows = rows.push(container(tools).width(Fill).padding(8.0));
+        None
+    };
+    if mac {
+        rows = rows.push(Space::new().height(4.0));
+    }
     let shown = home.list.matching(home.query);
     if home.list.is_empty() {
         rows = rows.push(
@@ -6354,24 +6470,40 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
     }
     // Room to scroll the last row above the floating capsule and self-row.
     rows = rows.push(Space::new().height(h::SEARCH + h::SEARCH_LIFT + h::CARD_ROW + 12.0));
-    let list = scrollable(rows).height(Fill).width(Fill);
-    const FOOTER_GAP: f32 = 8.0;
-    let mut footer = column![].spacing(FOOTER_GAP);
+    let inset = if mac { 8.0 } else { 0.0 };
+    let list: Element<'a, Action> = if mac {
+        container(scrollable(rows).height(Fill).width(Fill))
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                left: inset,
+                right: inset,
+                bottom: inset,
+                top: 0.0,
+            })
+            .into()
+    } else {
+        scrollable(rows).height(Fill).width(Fill).into()
+    };
+    let footer_gap = t.chrome.map_or(8.0, |c| c.search_gap);
+    let (search_h, _) = sidebar_search_metrics(t);
+    let self_h = if mac { 32.0 } else { h::CARD_ROW };
+    let mut footer = column![].spacing(footer_gap);
     if let Some(name) = home.me_name {
         footer = footer.push(self_row(t, name, home.self_menu));
     }
-    footer = footer.push(search_capsule(t, home.query));
+    footer = footer.push(search_capsule(t, home.query, home.scale));
     let footer = container(footer).width(Fill).padding(Padding {
-        bottom: h::SEARCH_LIFT,
-        left: 12.0,
-        right: 12.0,
+        bottom: h::SEARCH_LIFT + inset,
+        left: 12.0 + inset,
+        right: 12.0 + inset,
         top: 0.0,
     });
     let footer = container(footer)
         .width(Fill)
         .height(Fill)
         .align_y(Alignment::End);
-    if home.self_menu && home.me_name.is_some() {
+    let layers: Element<'a, Action> = if home.self_menu && home.me_name.is_some() {
         // The menu floats 4px above the self row: it is its own layer, so
         // the row and the search capsule do not move when it opens. The
         // dismiss layer sits under the footer so the row still toggles it.
@@ -6381,11 +6513,11 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             .height(Fill)
             .align_y(Alignment::End)
             .padding(Padding {
-                left: 12.0,
-                bottom: h::SEARCH_LIFT + h::SEARCH + FOOTER_GAP + h::CARD_ROW + h::MENU_GAP,
+                left: 12.0 + inset,
+                bottom: h::SEARCH_LIFT + inset + search_h + footer_gap + self_h + h::MENU_GAP,
                 ..Padding::ZERO
             });
-        return iced::widget::stack![
+        iced::widget::stack![
             list,
             menu_dismiss_layer(Action::SelfMenuClose),
             footer,
@@ -6393,12 +6525,17 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
         ]
         .width(Fill)
         .height(Fill)
-        .into();
-    }
-    iced::widget::stack![list, footer]
-        .width(Fill)
-        .height(Fill)
         .into()
+    } else {
+        iced::widget::stack![list, footer]
+            .width(Fill)
+            .height(Fill)
+            .into()
+    };
+    match sidebar_top {
+        Some(top) => column![top, layers].width(Fill).height(Fill).into(),
+        None => layers,
+    }
 }
 
 // ---------- Chat page ----------
@@ -6598,6 +6735,26 @@ pub fn chat_header<'a>(
         }));
     }
     let bg = t.palette.window;
+    if t.chrome.is_some() {
+        // Overlay the full-width hairline at the bottom edge without
+        // changing the height reserved for the header.
+        let header = container(col)
+            .width(Fill)
+            .padding(Padding::from([0.0, t.metrics.stream_padding]))
+            .style(move |_| container::Style {
+                background: Some(color(bg).into()),
+                ..container::Style::default()
+            });
+        return iced::widget::stack![
+            header,
+            container(divider(t, 0.0))
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::End)
+        ]
+        .width(Fill)
+        .into();
+    }
     container(col)
         .width(Fill)
         .padding(Padding::from([0.0, t.metrics.stream_padding]))
@@ -6977,8 +7134,8 @@ fn field_padding() -> Padding {
 fn field_border(t: &Skin, c: Rgb) -> Border {
     Border {
         color: color(c),
-        width: t.stroke.control,
-        radius: 2.0.into(),
+        width: t.chrome.map_or(t.stroke.control, |c| c.field_border),
+        radius: t.chrome.map_or(2.0, |c| c.field_radius).into(),
     }
 }
 
@@ -7095,7 +7252,7 @@ pub fn model_panel<'a>(t: &Skin, page: &'a model::Page, titled: bool) -> Element
         );
     }
     let pad = Padding::from([m.row_pad_h * 0.75, m.row_pad_h]);
-    let mut body = column![].spacing(10);
+    let mut body = column![].spacing(t.chrome.map_or(10.0, |c| c.field_group_gap));
     if page.not_set() {
         body = body.push(text(model::NOT_SET).color(color(t.palette.text2)));
     }
@@ -7156,8 +7313,12 @@ pub fn model_panel<'a>(t: &Skin, page: &'a model::Page, titled: bool) -> Element
         ));
     }
 
+    let mut save_skin = *t;
+    if let Some(c) = t.chrome {
+        save_skin.controls.button_h = c.save_h;
+    }
     let mut foot = row![btn(
-        t,
+        &save_skin,
         model::SAVE.into(),
         Look::Primary,
         Leading::None,
@@ -8428,6 +8589,38 @@ fn settings_frame<'a, M: 'a>(
     bar = bar.push(space::horizontal());
     if let Some(extra) = trailing {
         bar = bar.push(extra);
+    }
+    if t.chrome.is_some() {
+        let head = column![container(bar)
+            .width(Fill)
+            .height(Length::Fixed(chat_header_height(&t) - t.stroke.divider))
+            .align_y(Alignment::Center)]
+        .width(Fill)
+        .max_width(st::MAX_W);
+        let inner = column![body].width(Fill).max_width(st::MAX_W);
+        return column![
+            container(head)
+                .width(Fill)
+                .padding(Padding::from([0.0, st::SIDE_PAD]))
+                .align_x(Alignment::Center),
+            divider(&t, 0.0),
+            scrollable(
+                container(inner)
+                    .width(Fill)
+                    .padding(Padding {
+                        top: 8.0,
+                        right: st::SIDE_PAD,
+                        bottom: st::BOTTOM_PAD,
+                        left: st::SIDE_PAD,
+                    })
+                    .align_x(Alignment::Center),
+            )
+            .height(Fill)
+            .width(Fill)
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into();
     }
     let inner = column![
         container(bar)
@@ -10232,7 +10425,15 @@ pub fn routine_proposal_card<'a>(
             .width(Length::FillPortion(1))
             .height(Length::Fixed(btn_h))
             .style(move |_, _| button::Style {
-                background: Some(color(t_copy.palette.sunken).into()),
+                background: Some(
+                    color(
+                        t_copy
+                            .chrome
+                            .and_then(|c| c.dismiss_fill)
+                            .unwrap_or(t_copy.palette.sunken),
+                    )
+                    .into(),
+                ),
                 border: Border {
                     color: color(t_copy.palette.border2),
                     width: 1.0,

@@ -5874,7 +5874,7 @@ impl App {
         container(list)
             .width(width)
             .height(Fill)
-            .padding(8)
+            .padding(if t.chrome.is_some() { 0 } else { 8 })
             .style(view::sidebar_style(*t))
             .into()
     }
