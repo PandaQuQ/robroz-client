@@ -6005,12 +6005,17 @@ fn conversation_row<'a>(
         .into();
     let inner: Element<'a, Action> = if selected {
         let accent = t.palette.accent;
+        let (bar_w, bar_h, bar_r) = t.chrome.and_then(|c| c.selected_pill).unwrap_or((
+            SELECTED_BAR,
+            h::ROW_AVATAR - 8.0,
+            SELECTED_BAR / 2.0,
+        ));
         let bar = container(Space::new())
-            .width(Length::Fixed(SELECTED_BAR))
-            .height(Length::Fixed(h::ROW_AVATAR - 8.0))
+            .width(Length::Fixed(bar_w))
+            .height(Length::Fixed(bar_h))
             .style(move |_| container::Style {
                 background: Some(color(accent).into()),
-                border: Border::default().rounded(SELECTED_BAR / 2.0),
+                border: Border::default().rounded(bar_r),
                 ..container::Style::default()
             });
         iced::widget::stack![
@@ -10695,7 +10700,9 @@ pub(crate) fn radio_dot<'a>(t: Skin, selected: bool) -> Element<'a, Action> {
     let outer_color = if selected {
         t.palette.accent_strong
     } else {
-        t.palette.border2
+        t.chrome
+            .and_then(|c| c.radio_off)
+            .unwrap_or(t.palette.border2)
     };
     let inner: Element<'a, Action> = if selected {
         container(
