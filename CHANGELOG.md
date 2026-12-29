@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- macOS skin `robroz-skin-macos` and the `SkinId` selector ([#62](https://github.com/PandaQuQ/robroz-client/pull/62)): the macOS skin is the default on macOS and can be selected on other platforms with `--skin macos` or the `ROBROZ_SKIN` environment variable.
+- Wave 5 UI (`contract-v0.4.8`; [#63](https://github.com/PandaQuQ/robroz-client/pull/63)): group settings for shared instructions, relative working folder and reply policy; draft cards that only the bro's owner can send or discard, sent once with no automatic retry, with a refresh prompt when a draft is out of date; per-bro runtime isolation; and a bro 「资料」 page.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
@@ -108,7 +115,8 @@ Published as a pre-release. First release of robroz: a single-user, self-hosted 
 
 - Windows: an extra command-line window opens when the client starts. Leave it open; closing it also quits the client. Fixed in the next release.
 
-[Unreleased]: https://github.com/PandaQuQ/robroz-client/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/PandaQuQ/robroz-client/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/PandaQuQ/robroz-client/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/PandaQuQ/robroz-client/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/PandaQuQ/robroz-client/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/PandaQuQ/robroz-client/compare/v0.2.1...v0.2.2
