@@ -93,7 +93,7 @@ cargo run -p robroz-client -- --fake   # 不连宿主机，只看界面
 
 ## 状态
 
-本仓库尚未发布版本，请从源码构建（见[安装](#安装)）。v0.1.1 及以前从[宿主机仓库](https://github.com/PandaQuQ/robroz/releases)发布。`main` 对应 [v0.2.0 宿主机](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0)和 `contract-v0.3.1`。
+最新的发布是 [v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0)，预发布版本，基于 `contract-v0.4.7` 构建，见 [CHANGELOG.md](CHANGELOG.md)。它兼容 [v0.4.0 宿主机](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0)，新增例行任务运行历史、立即运行、例行任务提案卡编辑、任务重跑和 webhook 触发器管理（[#60](https://github.com/PandaQuQ/robroz-client/pull/60)）。v0.1.1 及以前从[宿主机仓库](https://github.com/PandaQuQ/robroz/releases)发布。从源码构建客户端见[安装](#安装)。`main` 是 v0.4.0 之后的开发分支。
 
 ## 架构
 
