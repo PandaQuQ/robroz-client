@@ -243,6 +243,54 @@ pub mod paths {
     pub fn group_voice_transcribe(id: &str) -> String {
         format!("/api/groups/{id}/voice/transcribe")
     }
+    /// Wave 4 P3-1: routine run history (paginated, newest first).
+    pub fn schedule_runs(id: &str, limit: u32, cursor: Option<&str>) -> String {
+        match cursor {
+            Some(c) if !c.is_empty() => format!(
+                "/api/schedules/{id}/runs?limit={limit}&cursor={}",
+                super::query_escape(c)
+            ),
+            _ => format!("/api/schedules/{id}/runs?limit={limit}"),
+        }
+    }
+    /// Wave 4 P3-1: run a routine once now (202).
+    pub fn schedule_run_now(id: &str) -> String {
+        format!("/api/schedules/{id}/run")
+    }
+    /// Wave 4 P3-1: manually rerun an interrupted task (running && !containerUp).
+    pub fn task_rerun(id: &str) -> String {
+        format!("/api/tasks/{id}/rerun")
+    }
+    /// Wave 4 P3-1: list or create routine proposal cards for a group.
+    pub fn group_routine_proposals(id: &str, include_all: bool) -> String {
+        if include_all {
+            format!("/api/groups/{id}/routine-proposals?status=all")
+        } else {
+            format!("/api/groups/{id}/routine-proposals")
+        }
+    }
+    /// Wave 4 P3-1: edit a routine proposal card.
+    pub fn routine_proposal(id: &str) -> String {
+        format!("/api/routine-proposals/{id}")
+    }
+    /// Wave 4 P3-1: accept a routine proposal card.
+    pub fn routine_proposal_accept(id: &str) -> String {
+        format!("/api/routine-proposals/{id}/accept")
+    }
+    /// Wave 4 P3-1: dismiss a routine proposal card.
+    pub fn routine_proposal_dismiss(id: &str) -> String {
+        format!("/api/routine-proposals/{id}/dismiss")
+    }
+    /// Wave 4 P3-2: list or create triggers.
+    pub const TRIGGERS: &str = "/api/triggers";
+    /// Wave 4 P3-2: list triggers filtered by group.
+    pub fn triggers_for_group(group_id: &str) -> String {
+        format!("/api/triggers?groupId={}", super::query_escape(group_id))
+    }
+    /// Wave 4 P3-2: patch or delete a single trigger.
+    pub fn trigger(id: &str) -> String {
+        format!("/api/triggers/{id}")
+    }
     /// robroz#195: find messages in a group.
     pub fn group_search(id: &str, q: &str, limit: usize) -> String {
         format!(
@@ -425,6 +473,12 @@ pub enum ApiError {
     /// 400 `profile_memory_full`, `profile_scope_kind` or `memory_too_long`
     /// from `/api/memories` (robroz#247). The 关于我 page picks its own copy.
     MemoryRefused(robroz_ui::cards::about::Refusal),
+    /// 409 `schedule_run_in_progress` on `POST /api/schedules/{id}/run`.
+    ScheduleRunInProgress,
+    /// 409 `task_not_rerunnable` on `POST /api/tasks/{id}/rerun`.
+    TaskNotRerunnable,
+    /// 409 `routine_proposal_stale` on edit/accept of an outdated or superseded card.
+    RoutineProposalStale,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -457,6 +511,9 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "token_rejected" => ApiError::TokenRejected,
         "append_target_closed" => ApiError::AppendTargetClosed,
         "queue_item_not_queued" => ApiError::QueueItemNotQueued,
+        "schedule_run_in_progress" => ApiError::ScheduleRunInProgress,
+        "task_not_rerunnable" => ApiError::TaskNotRerunnable,
+        "routine_proposal_stale" => ApiError::RoutineProposalStale,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -516,6 +573,18 @@ fn copy_for_code(code: &str) -> String {
         "not_group_creator" => Text::HostNotGroupCreator,
         "group_is_dm" => Text::HostGroupIsDm,
         "not_group_member" => Text::HostNotGroupMember,
+        "schedule_run_in_progress" => Text::HostScheduleRunInProgress,
+        "task_not_rerunnable" => Text::HostTaskNotRerunnable,
+        "routine_proposal_not_found" => Text::HostRoutineProposalNotFound,
+        "routine_proposal_already_answered" => Text::HostRoutineProposalAlreadyAnswered,
+        "routine_proposal_stale" => Text::HostRoutineProposalStale,
+        "trigger_not_found" => Text::HostTriggerNotFound,
+        "trigger_disabled" => Text::HostTriggerDisabled,
+        "quiet_hours_invalid" => Text::HostQuietHoursInvalid,
+        "webhook_bad_signature" => Text::HostWebhookBadSignature,
+        "webhook_timestamp_outside_window" => Text::HostWebhookTimestampOutsideWindow,
+        "webhook_replay" => Text::HostWebhookReplay,
+        "webhook_body_too_large" => Text::HostWebhookBodyTooLarge,
         _ => Text::ClientRequestFailed,
     };
     key.into()
@@ -542,7 +611,10 @@ impl ApiError {
             | ApiError::MemoryRefused(_)
             | ApiError::ApprovalSettled
             | ApiError::AppendTargetClosed
-            | ApiError::QueueItemNotQueued => ConnError::classify(&self.reason()),
+            | ApiError::QueueItemNotQueued
+            | ApiError::ScheduleRunInProgress
+            | ApiError::TaskNotRerunnable
+            | ApiError::RoutineProposalStale => ConnError::classify(&self.reason()),
         }
     }
 
@@ -571,6 +643,9 @@ impl ApiError {
             ApiError::MemoryRefused(_) => Text::ClientRequestFailed.into(),
             // Never shown; the card is fetched again instead.
             ApiError::ApprovalSettled => Text::InteractAlreadyDecided.into(),
+            ApiError::ScheduleRunInProgress => Text::HostScheduleRunInProgress.into(),
+            ApiError::TaskNotRerunnable => Text::HostTaskNotRerunnable.into(),
+            ApiError::RoutineProposalStale => Text::HostRoutineProposalStale.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -599,6 +674,9 @@ impl ApiError {
                 Note::Copy(robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.into())
             }
             ApiError::QueueItemNotQueued => Note::Settled,
+            ApiError::ScheduleRunInProgress => Note::Copy(Text::HostScheduleRunInProgress.into()),
+            ApiError::TaskNotRerunnable => Note::Copy(Text::HostTaskNotRerunnable.into()),
+            ApiError::RoutineProposalStale => Note::Copy(Text::HostRoutineProposalStale.into()),
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -713,6 +791,71 @@ pub trait CardApi: Send + Sync {
         duration_ms: Option<u32>,
         bytes: Vec<u8>,
     ) -> Result<robroz_contract::VoiceTranscript, ApiError>;
+    /// Wave 4 P3-1: paginated routine run history, newest first.
+    fn schedule_runs(
+        &self,
+        id: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::ScheduleRuns, ApiError>;
+    /// Wave 4 P3-1: run a routine once now (202).
+    fn run_schedule_now(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RunScheduleNowResponse, ApiError>;
+    /// Wave 4 P3-1: edit schedule fields (`PatchSchedule`).
+    fn patch_schedule(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchSchedule,
+    ) -> Result<ScheduleEntry, ApiError>;
+    /// Wave 4 P3-1: manually rerun an interrupted task (`running && !containerUp`).
+    fn rerun_task(&self, id: &str) -> Result<robroz_contract::RerunTaskResponse, ApiError>;
+    /// Wave 4 P3-1: list routine proposal cards in a group.
+    fn list_routine_proposals(
+        &self,
+        group_id: &str,
+        include_all: bool,
+    ) -> Result<robroz_contract::RoutineProposals, ApiError>;
+    /// Wave 4 P3-1: create a routine proposal card in a group.
+    #[allow(dead_code)]
+    fn create_routine_proposal(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateRoutineProposal,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError>;
+    /// Wave 4 P3-1: edit a routine proposal card (stays on same card, revision +1).
+    fn edit_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::EditRoutineProposalBody,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError>;
+    /// Wave 4 P3-1: accept a routine proposal card.
+    fn accept_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptRoutineProposalBody,
+    ) -> Result<robroz_contract::AcceptRoutineProposalResponse, ApiError>;
+    /// Wave 4 P3-1: dismiss a routine proposal card.
+    fn dismiss_routine_proposal(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError>;
+    /// Wave 4 P3-2: list triggers (optionally filtered by group).
+    fn list_triggers(&self, group_id: Option<&str>) -> Result<robroz_contract::Triggers, ApiError>;
+    /// Wave 4 P3-2: create a webhook trigger (returns secret once).
+    fn create_trigger(
+        &self,
+        body: &robroz_contract::CreateTrigger,
+    ) -> Result<robroz_contract::CreateTriggerResponse, ApiError>;
+    /// Wave 4 P3-2: enable or disable a trigger.
+    fn patch_trigger(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchTrigger,
+    ) -> Result<robroz_contract::Trigger, ApiError>;
+    /// Wave 4 P3-2: delete a trigger (204).
+    fn delete_trigger(&self, id: &str) -> Result<(), ApiError>;
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
     /// The person writes one down; the host keeps it at once.
@@ -1582,6 +1725,107 @@ impl CardApi for HttpApi {
             .send(bytes.as_slice());
         decode(&self.finish("POST", &url, result)?)
     }
+
+    fn schedule_runs(
+        &self,
+        id: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::ScheduleRuns, ApiError> {
+        decode(&self.get(&paths::schedule_runs(id, limit, cursor))?)
+    }
+
+    fn run_schedule_now(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RunScheduleNowResponse, ApiError> {
+        decode(&self.post(&paths::schedule_run_now(id), None)?)
+    }
+
+    fn patch_schedule(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchSchedule,
+    ) -> Result<ScheduleEntry, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchSchedule");
+        decode(&self.patch(&paths::schedule(id), raw)?)
+    }
+
+    fn rerun_task(&self, id: &str) -> Result<robroz_contract::RerunTaskResponse, ApiError> {
+        decode(&self.post(&paths::task_rerun(id), None)?)
+    }
+
+    fn list_routine_proposals(
+        &self,
+        group_id: &str,
+        include_all: bool,
+    ) -> Result<robroz_contract::RoutineProposals, ApiError> {
+        decode(&self.get(&paths::group_routine_proposals(group_id, include_all))?)
+    }
+
+    fn create_routine_proposal(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateRoutineProposal,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateRoutineProposal");
+        decode(&self.post(&paths::group_routine_proposals(group_id, false), Some(raw))?)
+    }
+
+    fn edit_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::EditRoutineProposalBody,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize EditRoutineProposalBody");
+        decode(&self.patch(&paths::routine_proposal(id), raw)?)
+    }
+
+    fn accept_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptRoutineProposalBody,
+    ) -> Result<robroz_contract::AcceptRoutineProposalResponse, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize AcceptRoutineProposalBody");
+        decode(&self.post(&paths::routine_proposal_accept(id), Some(raw))?)
+    }
+
+    fn dismiss_routine_proposal(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        decode(&self.post(&paths::routine_proposal_dismiss(id), None)?)
+    }
+
+    fn list_triggers(&self, group_id: Option<&str>) -> Result<robroz_contract::Triggers, ApiError> {
+        let path = match group_id {
+            Some(g) => paths::triggers_for_group(g),
+            None => paths::TRIGGERS.to_string(),
+        };
+        decode(&self.get(&path)?)
+    }
+
+    fn create_trigger(
+        &self,
+        body: &robroz_contract::CreateTrigger,
+    ) -> Result<robroz_contract::CreateTriggerResponse, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateTrigger");
+        decode(&self.post(paths::TRIGGERS, Some(raw))?)
+    }
+
+    fn patch_trigger(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchTrigger,
+    ) -> Result<robroz_contract::Trigger, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchTrigger");
+        decode(&self.patch(&paths::trigger(id), raw)?)
+    }
+
+    fn delete_trigger(&self, id: &str) -> Result<(), ApiError> {
+        self.delete(&paths::trigger(id))?;
+        Ok(())
+    }
 }
 
 /// The host's refusals for a memory write (robroz#247), for `--fake`: one
@@ -1640,6 +1884,12 @@ pub struct FakeApi {
     group_leaders: Mutex<std::collections::HashMap<String, Option<String>>>,
     secret_requests: Mutex<Vec<robroz_contract::SecretRequestCard>>,
     mcp_proposals: Mutex<Vec<robroz_contract::McpProposalCard>>,
+    schedule_runs: Mutex<std::collections::HashMap<String, Vec<robroz_contract::ScheduleRun>>>,
+    active_schedule_runs: Mutex<std::collections::HashSet<String>>,
+    rerunnable_tasks:
+        Mutex<std::collections::HashMap<String, (robroz_contract::TaskState, bool, u32)>>,
+    routine_proposals: Mutex<Vec<robroz_contract::RoutineProposalCard>>,
+    triggers: Mutex<Vec<robroz_contract::Trigger>>,
 }
 
 impl FakeApi {
@@ -1662,7 +1912,57 @@ impl FakeApi {
             group_leaders: Mutex::new(std::collections::HashMap::new()),
             secret_requests: Mutex::new(Vec::new()),
             mcp_proposals: Mutex::new(Vec::new()),
+            schedule_runs: Mutex::new(std::collections::HashMap::new()),
+            active_schedule_runs: Mutex::new(std::collections::HashSet::new()),
+            rerunnable_tasks: Mutex::new(std::collections::HashMap::new()),
+            routine_proposals: Mutex::new(Vec::new()),
+            triggers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Seed Wave 4 routine run history for `--fake` and unit tests.
+    pub fn with_schedule_runs(
+        self,
+        runs: std::collections::HashMap<String, Vec<robroz_contract::ScheduleRun>>,
+    ) -> Self {
+        *self.schedule_runs.lock().expect("fake schedule_runs lock") = runs;
+        self
+    }
+
+    /// Seed schedules whose previous run is still active (returns 409 on Run now).
+    pub fn with_active_schedule_runs(self, ids: impl IntoIterator<Item = String>) -> Self {
+        *self
+            .active_schedule_runs
+            .lock()
+            .expect("fake active_schedule_runs lock") = ids.into_iter().collect();
+        self
+    }
+
+    /// Seed task states for `POST /api/tasks/{id}/rerun` in `--fake` and unit tests.
+    pub fn with_rerunnable_tasks(
+        self,
+        tasks: std::collections::HashMap<String, (robroz_contract::TaskState, bool, u32)>,
+    ) -> Self {
+        *self
+            .rerunnable_tasks
+            .lock()
+            .expect("fake rerunnable_tasks lock") = tasks;
+        self
+    }
+
+    /// Seed Wave 4 routine proposal cards for `--fake` and unit tests.
+    pub fn with_routine_proposals(self, cards: Vec<robroz_contract::RoutineProposalCard>) -> Self {
+        *self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock") = cards;
+        self
+    }
+
+    /// Seed Wave 4 webhook triggers for `--fake` and unit tests.
+    pub fn with_triggers(self, triggers: Vec<robroz_contract::Trigger>) -> Self {
+        *self.triggers.lock().expect("fake triggers lock") = triggers;
+        self
     }
 
     /// Seed Wave 3 secret request cards for `--fake` and unit tests.
@@ -2953,6 +3253,406 @@ impl CardApi for FakeApi {
             language: Some("en".into()),
             sha256: "0".repeat(64),
         })
+    }
+
+    fn schedule_runs(
+        &self,
+        id: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<robroz_contract::ScheduleRuns, ApiError> {
+        let exists = self
+            .schedules
+            .lock()
+            .expect("fake schedules lock")
+            .iter()
+            .any(|s| s.schedule.id == id);
+        if !exists {
+            return Err(ApiError::NotFound("routine_not_found".into()));
+        }
+        let guard = self.schedule_runs.lock().expect("fake schedule_runs lock");
+        let all = guard.get(id).cloned().unwrap_or_default();
+        let offset = cursor
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(all.len());
+        let lim = (limit as usize).clamp(1, robroz_contract::SCHEDULE_RUNS_MAX_LIMIT as usize);
+        let end = (offset + lim).min(all.len());
+        let page = all[offset..end].to_vec();
+        let next_cursor = (end < all.len()).then(|| end.to_string());
+        Ok(robroz_contract::ScheduleRuns {
+            runs: page,
+            next_cursor,
+        })
+    }
+
+    fn run_schedule_now(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RunScheduleNowResponse, ApiError> {
+        let exists = self
+            .schedules
+            .lock()
+            .expect("fake schedules lock")
+            .iter()
+            .any(|s| s.schedule.id == id);
+        if !exists {
+            return Err(ApiError::NotFound("routine_not_found".into()));
+        }
+        let mut active = self
+            .active_schedule_runs
+            .lock()
+            .expect("fake active_schedule_runs lock");
+        if active.contains(id) {
+            return Err(ApiError::ScheduleRunInProgress);
+        }
+        active.insert(id.to_string());
+        let mut runs_map = self.schedule_runs.lock().expect("fake schedule_runs lock");
+        let list = runs_map.entry(id.to_string()).or_default();
+        let n = list.len() + 1;
+        let task_id = format!("task-manual-{id}-{n}");
+        let run = robroz_contract::ScheduleRun {
+            id: format!("run-manual-{id}-{n}"),
+            schedule_id: id.to_string(),
+            task_id: Some(task_id.clone()),
+            source: robroz_contract::ScheduleRunSource::Manual,
+            status: robroz_contract::ScheduleRunStatus::Started,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: None,
+            failure_code: None,
+            skip_reason: None,
+            trigger_id: None,
+        };
+        list.insert(0, run.clone());
+        Ok(robroz_contract::RunScheduleNowResponse {
+            run,
+            task_id: Some(task_id),
+        })
+    }
+
+    fn patch_schedule(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchSchedule,
+    ) -> Result<ScheduleEntry, ApiError> {
+        if *body == robroz_contract::PatchSchedule::default() {
+            return Err(ApiError::BadRequest("nothing_to_change".into()));
+        }
+        let mut guard = self.schedules.lock().expect("fake schedules lock");
+        let entry = guard
+            .iter_mut()
+            .find(|s| s.schedule.id == id)
+            .ok_or_else(|| ApiError::NotFound("routine_not_found".into()))?;
+        if let Some(p) = body.paused {
+            entry.paused = p;
+        }
+        if let Some(cron) = &body.cron {
+            let trimmed = cron.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest("bad_cron".into()));
+            }
+            entry.schedule.cron = trimmed.to_string();
+        }
+        if let Some(prompt) = &body.prompt {
+            let trimmed = prompt.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest("need_text".into()));
+            }
+            entry.schedule.prompt = trimmed.to_string();
+        }
+        if let Some(bot) = &body.assignee_bot_id {
+            entry.schedule.assignee_bot_id = bot.clone();
+        }
+        Ok(entry.clone())
+    }
+
+    fn rerun_task(&self, id: &str) -> Result<robroz_contract::RerunTaskResponse, ApiError> {
+        let mut guard = self
+            .rerunnable_tasks
+            .lock()
+            .expect("fake rerunnable_tasks lock");
+        let entry = guard
+            .get_mut(id)
+            .ok_or_else(|| ApiError::NotFound("task_not_found".into()))?;
+        if !robroz_contract::is_task_rerunnable(entry.0, entry.1) {
+            return Err(ApiError::TaskNotRerunnable);
+        }
+        entry.0 = robroz_contract::TaskState::Queued;
+        entry.1 = false;
+        entry.2 += 1;
+        Ok(robroz_contract::RerunTaskResponse {
+            task_id: id.to_string(),
+            state: robroz_contract::TaskState::Queued,
+            rerun_count: entry.2,
+        })
+    }
+
+    fn list_routine_proposals(
+        &self,
+        group_id: &str,
+        include_all: bool,
+    ) -> Result<robroz_contract::RoutineProposals, ApiError> {
+        let proposals = self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock")
+            .iter()
+            .filter(|c| {
+                c.group_id == group_id
+                    && (include_all || c.status == robroz_contract::RoutineProposalStatus::Pending)
+            })
+            .cloned()
+            .collect();
+        Ok(robroz_contract::RoutineProposals { proposals })
+    }
+
+    fn create_routine_proposal(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateRoutineProposal,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        let mut guard = self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock");
+        let id = format!("rp-fake-{}", guard.len() + 1);
+        let card = robroz_contract::RoutineProposalCard {
+            id,
+            group_id: group_id.to_string(),
+            bot_id: body.bot_id.clone(),
+            bot_name: body.bot_id.clone(),
+            draft: robroz_contract::RoutineProposalDraft {
+                assignee_bot_id: body.assignee_bot_id.clone(),
+                cron: body.cron.clone(),
+                prompt: body.prompt.clone(),
+            },
+            status: robroz_contract::RoutineProposalStatus::Pending,
+            revision: 1,
+            supersedes_card_id: None,
+            superseded_by_card_id: None,
+            schedule_id: None,
+            owner_user_id: Some(FAKE_ME_ID.into()),
+            owner_name: Some(FAKE_ME_NAME.into()),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            answered_at: None,
+            expires_at: None,
+        };
+        guard.push(card.clone());
+        Ok(card)
+    }
+
+    fn edit_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::EditRoutineProposalBody,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        let mut guard = self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("routine_proposal_not_found".into()))?;
+        if card.status == robroz_contract::RoutineProposalStatus::Superseded {
+            return Err(ApiError::RoutineProposalStale);
+        }
+        if card.status != robroz_contract::RoutineProposalStatus::Pending {
+            return Err(ApiError::Conflict(
+                "routine_proposal_already_answered".into(),
+            ));
+        }
+        if let Some(rev) = body.revision {
+            if rev != card.revision {
+                return Err(ApiError::RoutineProposalStale);
+            }
+        }
+        let mut changed = false;
+        if let Some(cron) = &body.cron {
+            card.draft.cron = cron.trim().to_string();
+            changed = true;
+        }
+        if let Some(prompt) = &body.prompt {
+            card.draft.prompt = prompt.trim().to_string();
+            changed = true;
+        }
+        if let Some(bot) = &body.assignee_bot_id {
+            card.draft.assignee_bot_id = bot.clone();
+            changed = true;
+        }
+        if !changed {
+            return Err(ApiError::BadRequest("nothing_to_change".into()));
+        }
+        card.revision += 1;
+        Ok(card.clone())
+    }
+
+    fn accept_routine_proposal(
+        &self,
+        id: &str,
+        body: &robroz_contract::AcceptRoutineProposalBody,
+    ) -> Result<robroz_contract::AcceptRoutineProposalResponse, ApiError> {
+        let mut guard = self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("routine_proposal_not_found".into()))?;
+        if card.status == robroz_contract::RoutineProposalStatus::Superseded {
+            return Err(ApiError::RoutineProposalStale);
+        }
+        if card.status != robroz_contract::RoutineProposalStatus::Pending {
+            return Err(ApiError::Conflict(
+                "routine_proposal_already_answered".into(),
+            ));
+        }
+        if let Some(rev) = body.revision {
+            if rev != card.revision {
+                return Err(ApiError::RoutineProposalStale);
+            }
+        }
+        let sched_id = format!("sch-{}", card.id);
+        card.status = robroz_contract::RoutineProposalStatus::Accepted;
+        card.schedule_id = Some(sched_id.clone());
+        card.answered_at = Some(chrono::Utc::now().to_rfc3339());
+        let entry = ScheduleEntry {
+            schedule: robroz_contract::Schedule {
+                id: sched_id,
+                group_id: card.group_id.clone(),
+                assignee_bot_id: card.draft.assignee_bot_id.clone(),
+                cron: card.draft.cron.clone(),
+                prompt: card.draft.prompt.clone(),
+                next_run_at: "2026-12-30T09:00:00Z".into(),
+                last_task_id: None,
+            },
+            paused: false,
+        };
+        self.schedules
+            .lock()
+            .expect("fake schedules lock")
+            .push(entry.clone());
+        Ok(robroz_contract::AcceptRoutineProposalResponse {
+            proposal: card.clone(),
+            schedule: entry,
+        })
+    }
+
+    fn dismiss_routine_proposal(
+        &self,
+        id: &str,
+    ) -> Result<robroz_contract::RoutineProposalCard, ApiError> {
+        let mut guard = self
+            .routine_proposals
+            .lock()
+            .expect("fake routine_proposals lock");
+        let card = guard
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ApiError::NotFound("routine_proposal_not_found".into()))?;
+        if card.status == robroz_contract::RoutineProposalStatus::Superseded {
+            return Err(ApiError::RoutineProposalStale);
+        }
+        if card.status != robroz_contract::RoutineProposalStatus::Pending {
+            return Err(ApiError::Conflict(
+                "routine_proposal_already_answered".into(),
+            ));
+        }
+        card.status = robroz_contract::RoutineProposalStatus::Dismissed;
+        card.answered_at = Some(chrono::Utc::now().to_rfc3339());
+        Ok(card.clone())
+    }
+
+    fn list_triggers(&self, group_id: Option<&str>) -> Result<robroz_contract::Triggers, ApiError> {
+        let triggers = self
+            .triggers
+            .lock()
+            .expect("fake triggers lock")
+            .iter()
+            .filter(|t| group_id.is_none_or(|g| t.group_id == g))
+            .cloned()
+            .collect();
+        Ok(robroz_contract::Triggers { triggers })
+    }
+
+    fn create_trigger(
+        &self,
+        body: &robroz_contract::CreateTrigger,
+    ) -> Result<robroz_contract::CreateTriggerResponse, ApiError> {
+        // Owner check: only owner of assignee_bot_id may create.
+        let bros = self.bros.lock().expect("fake bros lock");
+        if let Some(bro) = bros.iter().find(|b| b.id == body.assignee_bot_id) {
+            if bro.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+                return Err(ApiError::NotBroOwner { owner: None });
+            }
+        }
+        drop(bros);
+        if let Some(qh) = &body.quiet_hours {
+            if qh.start == qh.end || qh.start.len() != 5 || qh.end.len() != 5 {
+                return Err(ApiError::BadRequest("quiet_hours_invalid".into()));
+            }
+        }
+        let mut guard = self.triggers.lock().expect("fake triggers lock");
+        let n = guard.len() + 1;
+        let id = format!("trg-fake-{n}");
+        let secret = format!("whsec_demo_placeholder_{n:04}_9f3a");
+        let trigger = robroz_contract::Trigger {
+            id: id.clone(),
+            group_id: body.group_id.clone(),
+            assignee_bot_id: body.assignee_bot_id.clone(),
+            kind: body.kind,
+            prompt: body.prompt.clone(),
+            name: body.name.clone(),
+            schedule_id: body.schedule_id.clone(),
+            quiet_hours: body.quiet_hours.clone(),
+            enabled: true,
+            webhook_path: Some(format!("/api/hooks/{id}")),
+            secret_last4: Some("9f3a".into()),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            last_fired_at: None,
+        };
+        guard.push(trigger.clone());
+        Ok(robroz_contract::CreateTriggerResponse {
+            trigger,
+            secret: Some(secret),
+        })
+    }
+
+    fn patch_trigger(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchTrigger,
+    ) -> Result<robroz_contract::Trigger, ApiError> {
+        let mut guard = self.triggers.lock().expect("fake triggers lock");
+        let trg = guard
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(|| ApiError::NotFound("trigger_not_found".into()))?;
+        let bros = self.bros.lock().expect("fake bros lock");
+        if let Some(bro) = bros.iter().find(|b| b.id == trg.assignee_bot_id) {
+            if bro.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+                return Err(ApiError::NotBroOwner { owner: None });
+            }
+        }
+        trg.enabled = body.enabled;
+        Ok(trg.clone())
+    }
+
+    fn delete_trigger(&self, id: &str) -> Result<(), ApiError> {
+        let mut guard = self.triggers.lock().expect("fake triggers lock");
+        let idx = guard
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or_else(|| ApiError::NotFound("trigger_not_found".into()))?;
+        let bros = self.bros.lock().expect("fake bros lock");
+        if let Some(bro) = bros.iter().find(|b| b.id == guard[idx].assignee_bot_id) {
+            if bro.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+                return Err(ApiError::NotBroOwner { owner: None });
+            }
+        }
+        guard.remove(idx);
+        Ok(())
     }
 }
 
@@ -4532,5 +5232,274 @@ mod tests {
         assert!(api
             .transcribe_voice("g-1", "text/plain", Some(1200), vec![1, 2, 3])
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod wave4_tests {
+    use super::*;
+    use crate::source;
+
+    fn api() -> FakeApi {
+        let (unread, bros) = source::fake_chats();
+        FakeApi::new(source::fake_schedules())
+            .with_chats(unread, bros)
+            .with_schedule_runs(source::fake_schedule_runs())
+            .with_active_schedule_runs(source::fake_active_schedule_runs())
+            .with_rerunnable_tasks(source::fake_rerunnable_tasks())
+            .with_routine_proposals(source::fake_routine_proposals())
+            .with_triggers(source::fake_triggers())
+    }
+
+    #[test]
+    fn wave4_history_is_paginated_newest_first() {
+        let api = api();
+        let first = api.schedule_runs("s-brief", 3, None).unwrap();
+        assert_eq!(first.runs.len(), 3);
+        let second = api
+            .schedule_runs("s-brief", 3, first.next_cursor.as_deref())
+            .unwrap();
+        assert_eq!(second.runs.len(), 3);
+        assert!(second.next_cursor.is_none());
+        let all: Vec<_> = first.runs.iter().chain(&second.runs).collect();
+        assert_eq!(
+            all.iter()
+                .map(|r| r.id.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            6
+        );
+        for pair in all.windows(2) {
+            assert!(
+                chrono::DateTime::parse_from_rfc3339(&pair[0].started_at).unwrap()
+                    >= chrono::DateTime::parse_from_rfc3339(&pair[1].started_at).unwrap()
+            );
+        }
+        assert_eq!(
+            paths::schedule_runs("s-brief", 3, Some("3")),
+            "/api/schedules/s-brief/runs?limit=3&cursor=3"
+        );
+    }
+
+    #[test]
+    fn wave4_run_now_preserves_paused_schedule_and_rejects_conflicts() {
+        let api = api();
+        assert_eq!(
+            api.run_schedule_now("s-deps").unwrap_err(),
+            ApiError::ScheduleRunInProgress
+        );
+        let before = api
+            .schedules
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.schedule.id == "s-weekly")
+            .unwrap()
+            .clone();
+        let run = api.run_schedule_now("s-weekly").unwrap();
+        assert_eq!(run.run.source, robroz_contract::ScheduleRunSource::Manual);
+        assert_eq!(run.task_id, run.run.task_id);
+        let after = api
+            .schedules(&before.schedule.group_id)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.schedule.id == "s-weekly")
+            .unwrap();
+        assert!(after.paused);
+        assert_eq!(after.schedule.next_run_at, before.schedule.next_run_at);
+        assert_eq!(
+            api.run_schedule_now("s-weekly").unwrap_err(),
+            ApiError::ScheduleRunInProgress
+        );
+    }
+
+    #[test]
+    fn wave4_patch_schedule_changes_all_editable_fields() {
+        let api = api();
+        let patch = robroz_contract::PatchSchedule {
+            paused: Some(true),
+            cron: Some("0 10 * * 1".into()),
+            prompt: Some("Updated routine".into()),
+            assignee_bot_id: Some("bot-ada".into()),
+        };
+        let updated = api.patch_schedule("s-brief", &patch).unwrap();
+        assert!(updated.paused);
+        assert_eq!(updated.schedule.cron, "0 10 * * 1");
+        assert_eq!(updated.schedule.prompt, "Updated routine");
+        assert_eq!(updated.schedule.assignee_bot_id, "bot-ada");
+        assert!(matches!(
+            api.patch_schedule("s-brief", &Default::default()),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn wave4_rerun_requeues_only_interrupted_tasks() {
+        let api = api();
+        let result = api.rerun_task("t-crawl").unwrap();
+        assert_eq!(result.task_id, "t-crawl");
+        assert_eq!(result.state, TaskState::Queued);
+        assert_eq!(result.rerun_count, 1);
+        assert_eq!(
+            api.rerun_task("t-crawl").unwrap_err(),
+            ApiError::TaskNotRerunnable
+        );
+    }
+
+    #[test]
+    fn wave4_proposals_edit_in_place_and_reject_stale_revisions() {
+        let api = api();
+        let fixture_group = source::fake_routine_proposals()[0].group_id.clone();
+        let all = api
+            .list_routine_proposals(&fixture_group, true)
+            .unwrap()
+            .proposals;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].superseded_by_card_id.as_deref(), Some("rp-2"));
+        let group = all[0].group_id.clone();
+        assert_eq!(
+            api.list_routine_proposals(&group, false)
+                .unwrap()
+                .proposals
+                .len(),
+            1
+        );
+        let edited = api
+            .edit_routine_proposal(
+                "rp-2",
+                &robroz_contract::EditRoutineProposalBody {
+                    prompt: Some("Edited proposal".into()),
+                    revision: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.id, "rp-2");
+        assert_eq!(edited.revision, 3);
+        for id in ["rp-1", "rp-2"] {
+            assert_eq!(
+                api.accept_routine_proposal(
+                    id,
+                    &robroz_contract::AcceptRoutineProposalBody { revision: Some(2) }
+                )
+                .unwrap_err(),
+                ApiError::RoutineProposalStale
+            );
+        }
+        let accepted = api
+            .accept_routine_proposal(
+                "rp-2",
+                &robroz_contract::AcceptRoutineProposalBody { revision: Some(3) },
+            )
+            .unwrap();
+        assert_eq!(accepted.schedule.schedule.prompt, "Edited proposal");
+
+        let created = api
+            .create_routine_proposal(
+                &group,
+                &robroz_contract::CreateRoutineProposal {
+                    bot_id: "bot-ada".into(),
+                    assignee_bot_id: "bot-ada".into(),
+                    cron: "0 9 * * *".into(),
+                    prompt: "Another routine".into(),
+                    expires_in_secs: None,
+                },
+            )
+            .unwrap();
+        let dismissed = api.dismiss_routine_proposal(&created.id).unwrap();
+        assert_eq!(
+            dismissed.status,
+            robroz_contract::RoutineProposalStatus::Dismissed
+        );
+    }
+
+    #[test]
+    fn wave4_triggers_enforce_owner_and_return_secret_only_once() {
+        let api = api();
+        let mut form = robroz_ui::cards::v047::CreateTriggerForm::with_defaults(
+            "g-1".into(),
+            "bot-ada".into(),
+        );
+        form.prompt = "Handle webhook".into();
+        let created = api.create_trigger(&form.build_request()).unwrap();
+        let secret = created.secret.clone().expect("one-time placeholder");
+        let id = created.trigger.id.clone();
+        assert_eq!(
+            created.trigger.webhook_path.as_deref(),
+            Some(format!("/api/hooks/{id}").as_str())
+        );
+        let listed = api.list_triggers(Some("g-1")).unwrap();
+        assert_eq!(listed.triggers.len(), 1);
+        assert!(!serde_json::to_string(&listed).unwrap().contains(&secret));
+        let toggled = api
+            .patch_trigger(&id, &robroz_contract::PatchTrigger { enabled: false })
+            .unwrap();
+        assert!(!toggled.enabled);
+        api.delete_trigger(&id).unwrap();
+        assert!(api.list_triggers(Some("g-1")).unwrap().triggers.is_empty());
+
+        form.assignee_bot_id = "bot-bea".into();
+        assert!(matches!(
+            api.create_trigger(&form.build_request()),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+        assert!(matches!(
+            api.patch_trigger("trg-ops", &robroz_contract::PatchTrigger { enabled: false }),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+        assert!(matches!(
+            api.delete_trigger("trg-ops"),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+    }
+
+    #[test]
+    fn wave4_error_codes_have_localized_user_facing_copy() {
+        let codes = [
+            ("schedule_run_in_progress", Text::HostScheduleRunInProgress),
+            ("task_not_rerunnable", Text::HostTaskNotRerunnable),
+            (
+                "routine_proposal_not_found",
+                Text::HostRoutineProposalNotFound,
+            ),
+            (
+                "routine_proposal_already_answered",
+                Text::HostRoutineProposalAlreadyAnswered,
+            ),
+            ("routine_proposal_stale", Text::HostRoutineProposalStale),
+            ("trigger_not_found", Text::HostTriggerNotFound),
+            ("trigger_disabled", Text::HostTriggerDisabled),
+            ("quiet_hours_invalid", Text::HostQuietHoursInvalid),
+            ("webhook_bad_signature", Text::HostWebhookBadSignature),
+            (
+                "webhook_timestamp_outside_window",
+                Text::HostWebhookTimestampOutsideWindow,
+            ),
+            ("webhook_replay", Text::HostWebhookReplay),
+            ("webhook_body_too_large", Text::HostWebhookBodyTooLarge),
+        ];
+        for locale in [robroz_ui::i18n::Locale::En, robroz_ui::i18n::Locale::Zh] {
+            let _guard = robroz_ui::i18n::scoped(locale);
+            let generic = robroz_ui::i18n::text_in(locale, Text::ClientRequestFailed);
+            for (code, key) in codes {
+                let copy = copy_for_code(code);
+                assert_eq!(copy, robroz_ui::i18n::text_in(locale, key));
+                assert_ne!(copy, generic);
+                assert!(!copy.contains(code));
+            }
+        }
+        for (code, expected) in [
+            ("schedule_run_in_progress", ApiError::ScheduleRunInProgress),
+            ("task_not_rerunnable", ApiError::TaskNotRerunnable),
+            ("routine_proposal_stale", ApiError::RoutineProposalStale),
+        ] {
+            let body = serde_json::json!({"code":code,"error":"internal detail","requestId":"internal-request"});
+            assert_eq!(coded_error(&body.to_string()), Some(expected));
+        }
+        let forbidden = r#"{"code":"not_bro_owner","error":"internal detail"}"#;
+        assert!(matches!(
+            coded_error(forbidden),
+            Some(ApiError::NotBroOwner { .. })
+        ));
     }
 }

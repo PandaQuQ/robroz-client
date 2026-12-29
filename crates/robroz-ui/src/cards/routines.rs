@@ -12,6 +12,7 @@ pub struct RoutineRow {
     pub id: String,
     /// The schedule's prompt; the contract has no separate name.
     pub name: String,
+    pub cron: String,
     /// Unix seconds; `None` if the host sent something unparsable.
     pub next_run_at: Option<i64>,
     pub paused: bool,
@@ -25,6 +26,7 @@ impl RoutineRow {
         Self {
             id: s.id.clone(),
             name: s.prompt.clone(),
+            cron: s.cron.clone(),
             next_run_at: DateTime::parse_from_rfc3339(&s.next_run_at)
                 .ok()
                 .map(|t| t.timestamp()),

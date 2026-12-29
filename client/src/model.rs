@@ -752,6 +752,29 @@ impl Feed {
         out
     }
 
+    /// Wave 4 P3-1: optimistically move an interrupted task card back to `queued`
+    /// after `POST /api/tasks/{id}/rerun` returns 202.
+    pub fn mark_task_queued(&mut self, task_id: &str) {
+        let look = robroz_card::appearance(TaskState::Queued, false);
+        let status_line = robroz_card::status_line(TaskState::Queued, false).to_string();
+        for (_, row, _) in &mut self.rows {
+            if let Row::Status(c) = row {
+                if c.task_id == task_id {
+                    c.state = TaskState::Queued;
+                    c.container_up = false;
+                    c.tone = look.tone;
+                    c.action = look.action;
+                    c.status_line = status_line.clone();
+                    c.status_code = Some(robroz_contract::CardStatusCode::Queued);
+                    c.failure = None;
+                    c.failure_code = None;
+                    c.failure_detail = None;
+                    break;
+                }
+            }
+        }
+    }
+
     /// Toggle the process line for this task. No-op when it has no steps.
     pub fn toggle_process(&mut self, task_id: &str) {
         let key = Key::Task(task_id.to_string());
