@@ -11339,9 +11339,8 @@ pub fn draft_card<'a>(
                 };
                 col = col.push(actions);
             } else {
-                let owner_label = card.owner_name.as_deref().unwrap_or(card.bot_name.as_str());
                 col = col.push(
-                    text(Key::DraftCardOwnerOnlyHint.fill(&[&owner_label]))
+                    text(Key::DraftCardOwnerOnlyHint.fill(&[&card.bot_name]))
                         .size(11.5)
                         .color(muted),
                 );

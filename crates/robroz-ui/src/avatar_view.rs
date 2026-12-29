@@ -672,8 +672,13 @@ pub fn avatar_page<'a>(
     runtime: Option<&'a crate::cards::v048::BroRuntimeState>,
 ) -> Element<'a, Action> {
     let back = round_button(t, crate::icons::Glyph::Back, Action::AvatarPageClose);
+    let head_title = if is_owner {
+        Key::AvatarTitle.as_str().to_string()
+    } else {
+        Key::MemoriesKindProfile.as_str().to_string()
+    };
     let mut body = column![
-        page_head(t, Key::AvatarTitle.as_str().to_string(), back),
+        page_head(t, head_title, back),
         container(avatar_preview(t, a)).width(Fill).center_x(Fill),
         preview_note(t, note),
         container(

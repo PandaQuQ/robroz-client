@@ -6219,4 +6219,226 @@ mod wave4_tests {
         );
         assert!(matches!(forbidden, Err(ApiError::NotBroOwner { .. })));
     }
+
+    #[test]
+    #[ignore = "requires live Wave 5 robroz-host via ROBROZ_LIVE_HOST"]
+    fn wave5_http_api_against_real_host() {
+        use robroz_contract::{
+            CreateDraft, DiscardDraftBody, DraftChannel, DraftStatus, PatchBroRuntime, PatchDraft,
+            PatchGroupSettings, ReplyPolicy, RuntimeIsolation, SendDraftBody,
+            GROUP_INSTRUCTIONS_MAX_CHARS,
+        };
+        let host = std::env::var("ROBROZ_LIVE_HOST").expect("ROBROZ_LIVE_HOST");
+        let owner_token =
+            std::env::var("ROBROZ_LIVE_OWNER_TOKEN").expect("ROBROZ_LIVE_OWNER_TOKEN");
+        let foreign_draft =
+            std::env::var("ROBROZ_LIVE_FOREIGN_DRAFT").expect("ROBROZ_LIVE_FOREIGN_DRAFT");
+        let foreign_bot =
+            std::env::var("ROBROZ_LIVE_FOREIGN_BOT").expect("ROBROZ_LIVE_FOREIGN_BOT");
+        let group_id = std::env::var("ROBROZ_LIVE_GROUP_ID").expect("ROBROZ_LIVE_GROUP_ID");
+        let bot_id = std::env::var("ROBROZ_LIVE_BOT_ID").expect("ROBROZ_LIVE_BOT_ID");
+
+        let owner_api = HttpApi::new(crate::conn::Conn::new(host).with_token(Some(owner_token)));
+
+        // --- P4-1: Group settings ---
+        let defaults = owner_api
+            .get_group_settings(&group_id)
+            .expect("GET settings");
+        assert_eq!(defaults.group_id, group_id);
+        assert_eq!(defaults.reply_policy, ReplyPolicy::AutoRoute);
+
+        let patched = owner_api
+            .patch_group_settings(
+                &group_id,
+                &PatchGroupSettings {
+                    instructions: Some(Some("Keep responses concise".into())),
+                    workdir: Some(Some("docs/wave5".into())),
+                    reply_policy: Some(ReplyPolicy::LeaderFirst),
+                },
+            )
+            .expect("PATCH settings");
+        assert_eq!(
+            patched.instructions.as_deref(),
+            Some("Keep responses concise")
+        );
+        assert_eq!(patched.workdir.as_deref(), Some("docs/wave5"));
+        assert_eq!(patched.reply_policy, ReplyPolicy::LeaderFirst);
+
+        // Invalid workdir -> 400 group_workdir_invalid
+        let bad_wd = owner_api.patch_group_settings(
+            &group_id,
+            &PatchGroupSettings {
+                workdir: Some(Some("../escape".into())),
+                ..Default::default()
+            },
+        );
+        assert_eq!(bad_wd, Err(ApiError::GroupWorkdirInvalid));
+
+        // Instructions > 8000 -> 400 instruction_too_long
+        let too_long = owner_api.patch_group_settings(
+            &group_id,
+            &PatchGroupSettings {
+                instructions: Some(Some("x".repeat(GROUP_INSTRUCTIONS_MAX_CHARS + 1))),
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(too_long, Err(ApiError::BadRequest(_))),
+            "got {too_long:?}"
+        );
+
+        // Clear both optional fields with JSON null.
+        let cleared = owner_api
+            .patch_group_settings(
+                &group_id,
+                &PatchGroupSettings {
+                    instructions: Some(None),
+                    workdir: Some(None),
+                    reply_policy: None,
+                },
+            )
+            .expect("PATCH settings clear");
+        assert_eq!(cleared.instructions, None);
+        assert_eq!(cleared.workdir, None);
+        assert_eq!(owner_api.get_group_settings(&group_id).unwrap(), cleared);
+        println!("LIVE P4-1 ok");
+
+        // --- P4-2: Draft cards ---
+        let created = owner_api
+            .create_draft_card(
+                &group_id,
+                &CreateDraft {
+                    bot_id: bot_id.clone(),
+                    channel: DraftChannel::Email,
+                    recipients: vec!["ops@example.com".into()],
+                    subject: Some("Wave 5 Live Check".into()),
+                    body: "Hello from live HttpApi test".into(),
+                },
+            )
+            .expect("POST draft");
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.status, DraftStatus::Pending);
+
+        let listed = owner_api
+            .list_draft_cards(&group_id, None)
+            .expect("GET drafts");
+        assert!(listed.drafts.iter().any(|d| d.id == created.id));
+
+        // Draft belonging to a second user's bot -> 403 not_bro_owner
+        let foreign_edit = owner_api.patch_draft_card(
+            &foreign_draft,
+            &PatchDraft {
+                revision: 1,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("Not permitted".into()),
+            },
+        );
+        assert!(
+            matches!(foreign_edit, Err(ApiError::NotBroOwner { .. })),
+            "got {foreign_edit:?}"
+        );
+        assert!(matches!(
+            owner_api.send_draft_card(&foreign_draft, &SendDraftBody { revision: Some(1) }),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+        assert!(matches!(
+            owner_api.discard_draft_card(&foreign_draft, &DiscardDraftBody { revision: Some(1) }),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+
+        // Owner edit -> revision 2
+        let edited = owner_api
+            .patch_draft_card(
+                &created.id,
+                &PatchDraft {
+                    revision: 1,
+                    channel: None,
+                    recipients: None,
+                    subject: None,
+                    body: Some("Edited live body".into()),
+                },
+            )
+            .expect("PATCH draft");
+        assert_eq!(edited.revision, 2);
+
+        // Stale revision -> 409 draft_stale
+        let stale = owner_api.patch_draft_card(
+            &created.id,
+            &PatchDraft {
+                revision: 1,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("stale".into()),
+            },
+        );
+        assert_eq!(stale, Err(ApiError::DraftStale));
+
+        // Send once -> Sent
+        let sent = owner_api
+            .send_draft_card(&created.id, &SendDraftBody { revision: Some(2) })
+            .expect("POST draft send");
+        assert_eq!(sent.status, DraftStatus::Sent);
+
+        // Second send -> 409 draft_already_finalized
+        let send_again =
+            owner_api.send_draft_card(&created.id, &SendDraftBody { revision: Some(2) });
+        assert_eq!(send_again, Err(ApiError::DraftAlreadyFinalized));
+
+        // Create second draft and discard -> Discarded, then send -> 409 draft_already_finalized
+        let d2 = owner_api
+            .create_draft_card(
+                &group_id,
+                &CreateDraft {
+                    bot_id: bot_id.clone(),
+                    channel: DraftChannel::Slack,
+                    recipients: vec!["#ops".into()],
+                    subject: None,
+                    body: "Will be discarded".into(),
+                },
+            )
+            .expect("POST draft 2");
+        let discarded = owner_api
+            .discard_draft_card(&d2.id, &DiscardDraftBody { revision: Some(1) })
+            .expect("POST draft discard");
+        assert_eq!(discarded.status, DraftStatus::Discarded);
+        assert_eq!(
+            owner_api.send_draft_card(&d2.id, &SendDraftBody { revision: Some(1) }),
+            Err(ApiError::DraftAlreadyFinalized)
+        );
+
+        // Unknown draft -> 404 draft_not_found
+        assert_eq!(
+            owner_api.send_draft_card("nonexistent-draft-id", &SendDraftBody::default()),
+            Err(ApiError::DraftNotFound)
+        );
+
+        // --- P4-3: Bro runtime isolation ---
+        let rt0 = owner_api.get_bro_runtime(&bot_id).expect("GET bro runtime");
+        assert_eq!(rt0.isolation, RuntimeIsolation::GroupShared);
+
+        let rt1 = owner_api
+            .patch_bro_runtime(
+                &bot_id,
+                &PatchBroRuntime {
+                    isolation: RuntimeIsolation::PerBot,
+                },
+            )
+            .expect("PATCH bro runtime -> per_bot");
+        assert_eq!(rt1.isolation, RuntimeIsolation::PerBot);
+
+        // Non-owner PATCH -> 403 not_bro_owner
+        let rt_forbidden = owner_api.patch_bro_runtime(
+            &foreign_bot,
+            &PatchBroRuntime {
+                isolation: RuntimeIsolation::GroupShared,
+            },
+        );
+        assert!(
+            matches!(rt_forbidden, Err(ApiError::NotBroOwner { .. })),
+            "got {rt_forbidden:?}"
+        );
+    }
 }
