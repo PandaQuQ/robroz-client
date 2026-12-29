@@ -33,11 +33,39 @@ Options:
   -h, --help       Print help
       --fake       Run offline on a canned script
       --gallery    Show every card state for design review
+      --skin NAME  Select desktop skin (solid, macos)
 ";
 
 enum Early {
     Version,
     Help,
+}
+
+/// Value passed via `--skin NAME` or `--skin=NAME`, if any.
+pub fn skin_arg() -> Option<String> {
+    skin_from_args(std::env::args())
+}
+
+fn skin_from_args<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter().skip(1);
+    let mut found = None;
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        if let Some(val) = s.strip_prefix("--skin=") {
+            if !val.is_empty() {
+                found = Some(val.to_string());
+            }
+        } else if s == "--skin" {
+            if let Some(next) = iter.next() {
+                found = Some(next.as_ref().to_string());
+            }
+        }
+    }
+    found
 }
 
 /// If `--version`/`-V` or `--help`/`-h` is present, print and exit 0
@@ -126,7 +154,7 @@ fn write_console(msg: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{early_from_args, format_version, version_string, Early};
+    use super::{early_from_args, format_version, skin_from_args, version_string, Early};
 
     #[test]
     fn version_string_clean_and_dirty() {
@@ -184,5 +212,23 @@ mod tests {
         ));
         assert!(early_from_args(["robroz-client", "--fake"]).is_none());
         assert!(early_from_args(["robroz-client"]).is_none());
+    }
+
+    #[test]
+    fn skin_flag_supports_separate_and_equals_forms() {
+        assert_eq!(skin_from_args(["robroz-client"]), None);
+        assert_eq!(
+            skin_from_args(["robroz-client", "--skin", "macos"]).as_deref(),
+            Some("macos")
+        );
+        assert_eq!(
+            skin_from_args(["robroz-client", "--skin=macos"]).as_deref(),
+            Some("macos")
+        );
+        assert_eq!(
+            skin_from_args(["robroz-client", "--fake", "--skin=solid", "--skin", "macos"])
+                .as_deref(),
+            Some("macos")
+        );
     }
 }

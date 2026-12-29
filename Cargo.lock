@@ -5660,6 +5660,7 @@ dependencies = [
  "robroz-card",
  "robroz-contract 0.3.0",
  "robroz-host",
+ "robroz-skin-macos",
  "robroz-ui",
  "rusqlite",
  "serde",
@@ -5763,6 +5764,14 @@ source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.2#380aaf4e0e6
 dependencies = [
  "robroz-contract 0.2.0",
  "robroz-policy",
+]
+
+[[package]]
+name = "robroz-skin-macos"
+version = "0.4.0"
+dependencies = [
+ "robroz-tokens",
+ "robroz-ui",
 ]
 
 [[package]]
