@@ -1607,6 +1607,8 @@ pub(super) fn text(key: Key) -> &'static str {
         // Needs UI review.
         Key::DraftCardEdit => "Edit",
         // Needs UI review.
+        Key::DraftCardUnavailable => "unavailable",
+        // Needs UI review.
         Key::DraftCardDiscard => "Discard",
         // Needs UI review.
         Key::DraftCardConfirmSend => "Confirm send",

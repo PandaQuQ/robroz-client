@@ -1303,7 +1303,21 @@ fn btn_padded<'a>(
     on_press: Option<Action>,
     pad_h: f32,
 ) -> Element<'a, Action> {
-    btn_sized(t, label, look, leading, on_press, pad_h, false)
+    btn_sized(
+        t,
+        label,
+        look,
+        leading,
+        on_press,
+        pad_h,
+        ButtonLayout::default(),
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct ButtonLayout {
+    full: bool,
+    unavailable: bool,
 }
 
 fn btn_sized<'a>(
@@ -1313,15 +1327,19 @@ fn btn_sized<'a>(
     leading: Leading,
     on_press: Option<Action>,
     pad_h: f32,
-    full: bool,
+    layout: ButtonLayout,
 ) -> Element<'a, Action> {
     let t = *t;
+    let full = layout.full;
+    let unavailable = layout.unavailable;
+    let on_press = if unavailable { None } else { on_press };
     let enabled = on_press.is_some();
     let strong = matches!(
         look,
         Look::Primary | Look::Ink | Look::Selected | Look::Danger
     );
-    let faded_out = look == Look::Disabled
+    let faded_out = unavailable
+        || look == Look::Disabled
         || (!enabled && matches!(look, Look::Primary | Look::Ink | Look::Danger));
     let alpha = if faded_out {
         t.palette.disabled_alpha
@@ -1334,6 +1352,11 @@ fn btn_sized<'a>(
         _ => t.palette.text,
     };
     let fg_color = faded(fg, alpha);
+    let accessible_label = if unavailable {
+        label.clone()
+    } else {
+        String::new()
+    };
     let visual = move |hovered: bool| -> Element<'a, Action> {
         let mut content = row![]
             .spacing(t.metrics.check_gap)
@@ -1422,7 +1445,7 @@ fn btn_sized<'a>(
     } else {
         visual(false)
     };
-    if full {
+    let shown = if full {
         let pad_v = ((t.controls.touch_target - t.controls.button_h) / 2.0).max(0.0);
         button(shown)
             .width(Fill)
@@ -1435,7 +1458,31 @@ fn btn_sized<'a>(
             .into()
     } else {
         hit_area(&t, shown, None, t.controls.button_h, on_press)
+    };
+    if unavailable {
+        crate::disabled_button::unavailable(shown, &accessible_label)
+    } else {
+        shown
     }
+}
+
+fn draft_button<'a>(
+    t: &Skin,
+    label: String,
+    look: Look,
+    on_press: Option<Action>,
+    full: bool,
+    unavailable: bool,
+) -> Element<'a, Action> {
+    btn_sized(
+        t,
+        label,
+        look,
+        Leading::None,
+        on_press,
+        t.controls.button_px,
+        ButtonLayout { full, unavailable },
+    )
 }
 
 fn buttons_row<'a>(t: &Skin, items: Vec<Element<'a, Action>>) -> Element<'a, Action> {
@@ -11353,13 +11400,14 @@ pub fn draft_card<'a>(
                     form.can_discard(card)
                         .then(|| Action::DraftDiscard(card.id.clone())),
                 );
-                let edit_btn = btn(
+                let edit_btn = draft_button(
                     t,
                     Key::DraftCardEdit.into(),
                     Look::Secondary,
-                    Leading::None,
                     form.can_send_or_edit(card)
                         .then(|| Action::DraftStartEdit(card.id.clone())),
+                    false,
+                    form.stale,
                 );
                 let send_label = if form.sending {
                     Key::DraftCardSending.into()
@@ -11369,14 +11417,13 @@ pub fn draft_card<'a>(
                 let send_action = form
                     .can_send_or_edit(card)
                     .then(|| Action::DraftConfirmSend(card.id.clone()));
-                let send_btn = btn_sized(
+                let send_btn = draft_button(
                     t,
                     send_label,
                     Look::Primary,
-                    Leading::None,
                     send_action,
-                    t.controls.button_px,
                     narrow,
+                    form.stale,
                 );
                 let actions: Element<'a, Action> = if narrow {
                     column![

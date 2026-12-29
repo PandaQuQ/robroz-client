@@ -817,6 +817,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DraftCardBodyLabel => "正文",
         Key::DraftCardUntrustedHint => "外部草稿内容，发送前请核对",
         Key::DraftCardEdit => "编辑",
+        Key::DraftCardUnavailable => "不可用",
         Key::DraftCardDiscard => "丢弃",
         Key::DraftCardConfirmSend => "确认发送",
         Key::DraftCardSending => "发送中…",

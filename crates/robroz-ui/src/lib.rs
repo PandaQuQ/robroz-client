@@ -16,6 +16,8 @@ pub mod avatar;
 pub mod avatar_view;
 pub mod cards;
 pub mod conversations;
+#[cfg(feature = "gui")]
+pub mod disabled_button;
 pub mod home;
 pub mod i18n;
 #[cfg(feature = "gui")]
