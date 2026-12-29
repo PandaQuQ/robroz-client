@@ -488,14 +488,188 @@ pub fn create_bro_page<'a>(
     page_frame(t, body)
 }
 
-/// A bro's avatar page (owner only): preview, name, picker; each pick
-/// saves at once. 「用默认头像」 only while an avatar is stored.
+/// Wave 5 P4-3: Per-bot runtime isolation card.
+/// - Owner: interactive 2-option radio group (`group_shared` / `per_bot`).
+/// - Non-owner: read-only display ONLY — never renders a switch control.
+fn bro_runtime_card<'a>(
+    t: &Skin,
+    bot_id: &'a str,
+    is_owner: bool,
+    runtime: &'a crate::cards::v048::BroRuntimeState,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let warn_col = match t.mode {
+        Mode::Light => color(t.palette.accent_pressed),
+        Mode::Dark => color(t.status.blocked),
+    };
+
+    let mut header = row![text(Key::BroRuntimeTitle)
+        .size(14)
+        .font(bold())
+        .color(color(t.palette.text))]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    if is_owner {
+        if runtime.saving {
+            header = header.push(space::horizontal()).push(
+                text(Key::BroRuntimeSaving)
+                    .size(12)
+                    .color(color(t.palette.text3)),
+            );
+        } else if runtime.saved {
+            header = header.push(space::horizontal()).push(
+                text(Key::BroRuntimeSaved)
+                    .size(12)
+                    .color(color(t.status.done)),
+            );
+        }
+    }
+
+    let mut col = column![header].spacing(10).width(Fill);
+
+    if is_owner {
+        for iso in crate::cards::v048::RUNTIME_ISOLATIONS {
+            let selected = runtime.isolation == iso;
+            let (title_key, desc_key) = crate::cards::v048::runtime_isolation_copy(iso);
+            let row_body = row![
+                container(crate::view::radio_dot(t_copy, selected)).padding(Padding {
+                    top: 2.0,
+                    ..Padding::ZERO
+                }),
+                column![
+                    text(title_key)
+                        .size(13)
+                        .font(if selected {
+                            bold()
+                        } else {
+                            iced::Font::DEFAULT
+                        })
+                        .color(color(t.palette.text)),
+                    text(desc_key).size(11.5).color(color(t.palette.text3)),
+                ]
+                .spacing(2)
+                .width(Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Start)
+            .width(Fill);
+
+            let border_col = if selected {
+                t_copy.palette.accent_strong
+            } else {
+                t_copy.palette.border
+            };
+            let fill_col = if selected {
+                t_copy.palette.control_checked
+            } else {
+                t_copy.palette.window
+            };
+
+            let mut opt_btn = button(
+                container(row_body)
+                    .width(Fill)
+                    .padding(Padding::from([9.0, 11.0])),
+            )
+            .padding(0)
+            .width(Fill)
+            .style(move |_, st| {
+                let bg = match st {
+                    button::Status::Hovered if !selected => t_copy.palette.control_hover,
+                    _ => fill_col,
+                };
+                button::Style {
+                    background: Some(color(bg).into()),
+                    text_color: color(t_copy.palette.text),
+                    border: Border {
+                        color: color(border_col),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    shadow: IcedShadow::default(),
+                    snap: false,
+                }
+            });
+            if !runtime.saving && !selected {
+                opt_btn = opt_btn.on_press(Action::BroRuntimeSelect {
+                    bot_id: bot_id.to_string(),
+                    isolation: iso,
+                });
+            }
+            col = col.push(opt_btn);
+        }
+    } else {
+        // Non-owner: read-only display only; do NOT render the switch control.
+        let (title_key, desc_key) = crate::cards::v048::runtime_isolation_copy(runtime.isolation);
+        col = col.push(
+            container(
+                column![
+                    text(title_key)
+                        .size(13)
+                        .font(bold())
+                        .color(color(t.palette.text)),
+                    text(desc_key).size(12).color(color(t.palette.text2)),
+                ]
+                .spacing(4)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding::from([10.0, 12.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.sunken).into()),
+                border: Border {
+                    color: color(t_copy.palette.border),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+        col = col.push(
+            text(Key::BroRuntimeReadOnlyHint)
+                .size(11.5)
+                .color(color(t.palette.text3)),
+        );
+    }
+
+    col = col.push(
+        text(Key::BroRuntimeScopeNote)
+            .size(11.5)
+            .color(color(t.palette.text3)),
+    );
+
+    if let Some(err) = runtime.error.as_deref() {
+        col = col.push(text(err.to_string()).size(12).font(bold()).color(warn_col));
+    }
+
+    container(col)
+        .width(Fill)
+        .padding(Padding::from([14.0, 16.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: color(t_copy.palette.border2),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A bro's profile / avatar page: preview, name, runtime isolation (P4-3),
+/// and (for the bro's owner) the avatar picker.
+#[allow(clippy::too_many_arguments)]
 pub fn avatar_page<'a>(
     t: &Skin,
+    bot_id: &'a str,
     name: &'a str,
     a: BroAvatar,
     stored: bool,
     note: Option<&'a str>,
+    is_owner: bool,
+    runtime: Option<&'a crate::cards::v048::BroRuntimeState>,
 ) -> Element<'a, Action> {
     let back = round_button(t, crate::icons::Glyph::Back, Action::AvatarPageClose);
     let mut body = column![
@@ -510,24 +684,31 @@ pub fn avatar_page<'a>(
         )
         .width(Fill)
         .center_x(Fill),
-        avatar_picker(t, a),
     ]
     .spacing(tok::SECTION_GAP);
-    if stored {
-        body = body.push(
-            button(
-                container(text(Key::AvatarUseDefault.as_str()).size(t.type_.body))
-                    .width(Fill)
-                    .height(Fill)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
-            )
-            .padding(0)
-            .width(Fill)
-            .height(Length::Fixed(tok::NAME_HEIGHT))
-            .style(secondary_style(*t))
-            .on_press(Action::AvatarReset),
-        );
+
+    if let Some(rt) = runtime {
+        body = body.push(bro_runtime_card(t, bot_id, is_owner, rt));
+    }
+
+    if is_owner {
+        body = body.push(avatar_picker(t, a));
+        if stored {
+            body = body.push(
+                button(
+                    container(text(Key::AvatarUseDefault.as_str()).size(t.type_.body))
+                        .width(Fill)
+                        .height(Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .padding(0)
+                .width(Fill)
+                .height(Length::Fixed(tok::NAME_HEIGHT))
+                .style(secondary_style(*t))
+                .on_press(Action::AvatarReset),
+            );
+        }
     }
     page_frame(t, body)
 }

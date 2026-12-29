@@ -776,6 +776,127 @@ pub fn fake_triggers() -> Vec<robroz_contract::Trigger> {
     ]
 }
 
+/// Wave 5 P4-1: channel settings seed data for `--fake`.
+pub fn fake_group_settings() -> Vec<robroz_contract::GroupSettings> {
+    use robroz_contract::{GroupSettings, ReplyPolicy};
+    vec![
+        GroupSettings {
+            group_id: SITE.into(),
+            instructions: Some("回答前先确认改动是否影响移动端首屏；对外文案保持克制简洁。".into()),
+            workdir: Some("docs/site".into()),
+            reply_policy: ReplyPolicy::LeaderFirst,
+        },
+        GroupSettings {
+            group_id: OPS.into(),
+            instructions: Some("日报统一输出摘要、异常项与待确认事项三段。".into()),
+            workdir: Some("reports/daily".into()),
+            reply_policy: ReplyPolicy::MentionOnly,
+        },
+    ]
+}
+
+/// Wave 5 P4-2: draft cards covering active pending, sent terminal,
+/// discarded terminal, and non-owner read-only states.
+pub fn fake_draft_cards() -> Vec<robroz_contract::DraftCard> {
+    use robroz_contract::{
+        DraftCard as ContractDraftCard, DraftChannel as ContractDraftChannel, DraftContent,
+        DraftStatus,
+    };
+    vec![
+        ContractDraftCard {
+            id: "dr-1".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-ada".into(),
+            bot_name: "Ada".into(),
+            content: DraftContent {
+                channel: ContractDraftChannel::Email,
+                recipients: vec!["ops@example.com".into(), "release@example.com".into()],
+                subject: Some("v0.4.8 频道设置与外发草稿上线说明".into()),
+                body: "各位好，\n\nWave 5 已完成频道设置、外发草稿卡与按 bro 独立运行处。\n详情见纯文本链接：https://example.com/release-notes（不会自动点击或执行）。".into(),
+            },
+            status: DraftStatus::Pending,
+            revision: 1,
+            owner_user_id: Some(crate::api::FAKE_ME_ID.into()),
+            owner_name: Some(crate::api::FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T09:30:00Z".into(),
+            updated_at: "2026-12-29T09:30:00Z".into(),
+            finalized_at: None,
+        },
+        ContractDraftCard {
+            id: "dr-2".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-ada".into(),
+            bot_name: "Ada".into(),
+            content: DraftContent {
+                channel: ContractDraftChannel::Slack,
+                recipients: vec!["#release-updates".into()],
+                subject: None,
+                body: "今晚 22:00 进行例行维护，预计耗时 5 分钟，期间只读不受影响。".into(),
+            },
+            status: DraftStatus::Sent,
+            revision: 2,
+            owner_user_id: Some(crate::api::FAKE_ME_ID.into()),
+            owner_name: Some(crate::api::FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T08:40:00Z".into(),
+            updated_at: "2026-12-29T08:45:00Z".into(),
+            finalized_at: Some("2026-12-29T08:45:00Z".into()),
+        },
+        ContractDraftCard {
+            id: "dr-3".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-ada".into(),
+            bot_name: "Ada".into(),
+            content: DraftContent {
+                channel: ContractDraftChannel::Webhook,
+                recipients: vec!["https://hooks.example.com/deploy-notify".into()],
+                subject: None,
+                body: "{\"event\":\"deploy_preview\",\"version\":\"v0.4.8\"}".into(),
+            },
+            status: DraftStatus::Discarded,
+            revision: 1,
+            owner_user_id: Some(crate::api::FAKE_ME_ID.into()),
+            owner_name: Some(crate::api::FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T08:10:00Z".into(),
+            updated_at: "2026-12-29T08:12:00Z".into(),
+            finalized_at: Some("2026-12-29T08:12:00Z".into()),
+        },
+        ContractDraftCard {
+            id: "dr-4".into(),
+            group_id: OPS.into(),
+            bot_id: "bot-bea".into(),
+            bot_name: "Bea".into(),
+            content: DraftContent {
+                channel: ContractDraftChannel::Message,
+                recipients: vec!["值班群".into()],
+                subject: None,
+                body: "已核对监控告警，均为偶发超时，暂无服务中断。".into(),
+            },
+            status: DraftStatus::Pending,
+            revision: 1,
+            owner_user_id: Some("u-other".into()),
+            owner_name: Some("Lin".into()),
+            created_at: "2026-12-29T07:50:00Z".into(),
+            updated_at: "2026-12-29T07:50:00Z".into(),
+            finalized_at: None,
+        },
+    ]
+}
+
+/// Wave 5 P4-3: per-bot runtime isolation seed data for `--fake`.
+pub fn fake_bro_runtimes() -> Vec<robroz_contract::BroRuntime> {
+    use robroz_contract::{BroRuntime, RuntimeIsolation};
+    vec![
+        BroRuntime {
+            bot_id: "bot-ada".into(),
+            isolation: RuntimeIsolation::PerBot,
+        },
+        BroRuntime {
+            bot_id: "bot-bea".into(),
+            isolation: RuntimeIsolation::GroupShared,
+        },
+    ]
+}
+
 fn msg(group: &str, id: &str, kind: MessageKind, body: &str) -> GroupEvent {
     msg_at(group, id, kind, body, "19:00:00")
 }
