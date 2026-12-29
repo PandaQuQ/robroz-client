@@ -20,6 +20,9 @@ on:
   pull_request:
     paths:
       - "mobile/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/mobile.yml"
   push:
     tags: ["v*"]
