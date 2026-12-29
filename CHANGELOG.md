@@ -7,16 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Wave 4 UI (`contract-v0.4.7`; [#60](https://github.com/PandaQuQ/robroz-client/pull/60)): paginated routine run history, run a routine once now, edit routines, rerun an interrupted task, edit or answer routine proposal cards, and manage webhook triggers. A trigger's signing secret is shown once in a card with a Copy button.
+
+### Changed
+
+- The composer microphone button uses a primary-color outline instead of blue ([#60](https://github.com/PandaQuQ/robroz-client/pull/60)).
+
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- Wave 1 (`contract-v0.4.4`): group read watermarks and leader controls, conversation-scoped memory filter, skill scripts UI and approval summary, and the global task overview drawer ([#52](https://github.com/PandaQuQ/robroz-client/pull/52), [#53](https://github.com/PandaQuQ/robroz-client/pull/53), [#54](https://github.com/PandaQuQ/robroz-client/pull/54), [#55](https://github.com/PandaQuQ/robroz-client/pull/55)).
+- Wave 2 (`contract-v0.4.5`): in-group threads, grouped image attachments and a lightbox viewer ([#56](https://github.com/PandaQuQ/robroz-client/pull/56), [#57](https://github.com/PandaQuQ/robroz-client/pull/57)).
+- Wave 3 (`contract-v0.4.6`): in-chat secret request and MCP proposal cards, voice transcription, and compact approval cards on narrow screens ([#58](https://github.com/PandaQuQ/robroz-client/pull/58)).
+
+## [0.2.2] - 2026-12-24
+
 ### Added
 
 - 「关于我」 page (v0.3, host robroz#247), Settings, Bros, About me: 「我的资料」 (`scope: user` + `kind: profile`, kept and pending share 1000 characters, usage bar counted in Unicode scalar values, 「快满了」 from 90%) and 「所有 bro 都记得」 (`scope: shared`, one copy, 2000 characters per entry, a count instead of a bar). Add, edit and delete (asks once, cannot be undone) in each section; pending pre-#247 profile rows are answered through their confirm card. Host refusals `profile_memory_full`, `profile_scope_kind` and `memory_too_long` show the page's own Chinese or English copy. A scope the client does not know is shown as its raw tag with 「bro 暂时读不到这条」, still editable and deletable, never dropped. The Memories page now lists a bro's own memories only. The client stays on `contract-v0.3.1`; the scope is read from the wire string until a tag that has `MemoryScope::Shared` is adopted.
+
+## [0.2.1] - 2026-12-24
+
+### Added
 
 - contract-v0.3.1: the client reads optional `Status.startedAt`, handles the stream `resync` frame, and shows `too_many_streams` in the chat top-bar status slot (same capsule as Reconnecting, `status.blocked` yellow dot). When the host sends `startedAt`, duration is exact: 「用了 38 秒」 / "Worked for 38s". Without it (an older host, or after a reconnect with no field) the 「约」 / "~" prefix stays. Under 1s is still 「用了不到 1 秒」 / "Worked for under 1s". On `resync`, existing cards stay on screen and are swapped all at once when the snapshot is complete (the id-carrying last frame). An empty group has no such frame, so the client completes after 300ms of silence; 「同步中…」 / "Syncing…" appears only if the snapshot is still incomplete after 300ms, so a reconnecting empty group does not flash. `too_many_streams` (host SSE cap, 503 + `Retry-After: 5`) auto-reconnects after `Retry-After` (default 5s) and shows 「连接太多了，稍后自动重试」 / "Too many connections. Retrying shortly." The contract crate is on `contract-v0.3.1` (robroz#208, merge `dd74e0c`). The host dev-dependency stays on `contract-v0.3.0` so the `against_host` tests do not pick up the unrelated host 0.2.0 / only_bro routing on the same tag.
 
 - Home list, floating chat top bar, group menu and group profile: the home list has a `+` on top, 64px rows (group avatars stacked like the title capsule, no empty line under a name without preview) with an 8px unread dot, a floating search capsule and a self-row (Settings, and Sign out on this device, which deletes the token stored on this device only). The chat top bar is floating, with a back button that carries the unread count and a ••• menu that opens 4px under the button. View profile, Find in chat, Rename, Members and Delete group talk to the contract-v0.3.0 group APIs from robroz#195. Rename, Members and Delete group are shown together, and only when the chat is not a DM and the user is an admin or created the group; otherwise the entries are omitted. Delete confirms with: "Messages, tasks and routines are deleted, and running tasks are stopped. Bros are kept." / 「聊天记录、任务和例行任务会删掉，正在跑的任务会停掉。bro 不会删。」 `HostNotGroupCreator` and `HostGroupIsDm` use the already-approved copy. iced has no backdrop-blur, so floating buttons use a translucent surface fill.
 
 - Host Docker image and compose example ([#170](https://github.com/PandaQuQ/robroz/pull/170)): `host/Dockerfile` (`debian:bookworm-slim`, Docker CLI, no Node), `deploy/compose.host.yml`, and [docs/docker-host.md](https://github.com/PandaQuQ/robroz/blob/main/docs/docker-host.md). The host binary release is unchanged.
+
 - Release builds push `ghcr.io/pandaquq/robroz-host:<tag>` next to the runner image ([#171](https://github.com/PandaQuQ/robroz/pull/171)): linux/amd64 only, version tags only, no `latest` tag.
+
 - Bro owners and owner-only approvals (v0.2 accounts, first part): a `users` table with a bootstrap admin (the env token and no-token loopback act as it), `GET /api/me`, `Bro.ownerUserId`, one DM per (user, bro), `ownerUserId` / `ownerName` on approval cards, and `authorUserId` / `authorName` on `message` events. Approval cards stay in the group they were raised in; the owner's DM gets a new `approval_reminder` event. See [docs/permissions.md](https://github.com/PandaQuQ/robroz/blob/main/docs/permissions.md).
 
 - Stable machine codes for what the host used to send only as Chinese text, so the host no longer depends on `robroz-card` and that crate can move to the client repo. Additive: no field is removed or changed. `status` events get `statusCode` (`queued` / `running` / `blocked` / `done` / `no_result`), `failureCode` and `failureDetail` (the raw reason without a prefix, so the client adds exactly one 「没做成：」); `delivery` events get `badge` (`briefing`), `failureCode` and `failureDetail`. Every 4xx/5xx JSON error body has a `code` (`robroz_contract::error_codes`); `error` and `message` are for logs only. The legacy Chinese card copy moved to `robroz_contract::legacy` (deprecated). See [docs/api.md](https://github.com/PandaQuQ/robroz/blob/main/docs/api.md#error-codes-v02).
@@ -30,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat process line: one collapsed line per round with a wall-clock timer. A local timer starts when this session sees a transition into a live run and is exact. Otherwise the fallback is always marked approximate: a live card uses `now − createdAt`, a finished card uses `updatedAt − createdAt`. After a follow-up re-queue, `createdAt` is not reset, so from the second round on the fallback is cumulative. Blocked and queued cards show no timer; a finished card shows the total. A "working" row lists the live bros above the composer. The SSE stream reconnects after 45s with no bytes; the reconnecting banner appears only after more than 30s of continuous failure. A host max-age close reconnects immediately and does not count as a failure. `Last-Event-ID` is sent back verbatim. The contract crate stays on `contract-v0.3.0`. Host `startedAt` is not read in this change; that moves to the small PR after `contract-v0.3.1`.
 
 - Client on `contract-v0.3.0`: failure, progress and approval-reason lines are drawn from `failureCode` + `failureDetail`, `progressCode` + `progressParams` and `reasonCode` with the client's own zh/en copy; host text is never shown. Raw details such as `response_not_json` sit on a monospace detail line under the failure (the old "Show details" toggle is gone). Unknown codes show 「出错了」/ "Something went wrong" (progress: 「进行中」/ "In progress") and are logged.
+
 - `POST /api/approvals/{id}/approve` and `/deny` return 403 `{"code":"approval_forbidden","reason":"not_owner"|"decided"|"expired"}` instead of 409 for an answered or expired card, and for a caller who is not the bro's owner. Renaming a bro, opening its DM or adding it to a group by someone else is 403 `not_bro_owner`. `GET /api/bros` lists the caller's bros. The host no longer writes 「已发到主人私聊」.
 
 ### Fixed
@@ -39,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP title row: the "{0} connected" count and Add sit on the right of ‹ MCP instead of on a second empty-left row. An expanded server uses 16px gaps between the tool list, the group list and the buttons. On a phone the page is read-only (no Add, Edit, Disconnect or Delete). The Slint Connected dot is vertically centred with its label and the group is right-aligned with Connect. The `#MadeWithSlint` badge is removed from Settings (the client is AGPL-3.0-only; Slint is used under GPLv3, which does not require the badge).
 
 - Approve / Reject follow who may answer on the host (`may_answer`): rule and settings cards on the review-rules page show the buttons only to an admin from `/api/me`, and anyone else sees "Waiting for an admin" / 「等管理员确认」 and the rule text, with no "Confirm to add this allow rule" / 「确认后加入放行规则」 line and no buttons; a bro's approval card in a DM shows the buttons only to the bro's owner. If `/api/me` has not loaded, no buttons are shown. No contract change.
+
 - Approval, process and find-in-chat follow-ups from the PR4 review: a non-owner sees "Waiting for this bro's owner" / 「等这个 bro 的主人审批」 (not the owner's account name); a duration under 1s reads "Worked for under 1s" / 「用了不到 1 秒」 (live: "Working under 1s" / 「处理中不到 1 秒」); a task blocked on an approval keeps the `status.blocked` yellow dot; find-in-chat uses the same search capsule as the home list. A truncated sidebar name shows the full name on hover. The sidebar stays 220px.
 
 ## [0.1.1] - 2026-11-25
@@ -80,6 +108,10 @@ Published as a pre-release. First release of robroz: a single-user, self-hosted 
 
 - Windows: an extra command-line window opens when the client starts. Leave it open; closing it also quits the client. Fixed in the next release.
 
-[Unreleased]: https://github.com/PandaQuQ/robroz/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/PandaQuQ/robroz-client/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/PandaQuQ/robroz-client/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/PandaQuQ/robroz-client/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/PandaQuQ/robroz-client/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/PandaQuQ/robroz-client/releases/tag/v0.2.1
 [0.1.1]: https://github.com/PandaQuQ/robroz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/PandaQuQ/robroz/releases/tag/v0.1.0

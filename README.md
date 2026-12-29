@@ -93,7 +93,7 @@ The API, cards, permissions, approvals, memory, skills, search, MCP and the host
 
 ## Status
 
-This repository has not yet published a release; build the client from source (see [Installation](#installation)). v0.1.1 and earlier were published from the [host repository](https://github.com/PandaQuQ/robroz/releases). `main` targets the [v0.2.0 host](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0) and `contract-v0.3.1`.
+The latest release is [v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0), a pre-release built against `contract-v0.4.7`; see [CHANGELOG.md](CHANGELOG.md). It is compatible with the [v0.4.0 host](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0) and adds routine run history, run now, routine proposal card editing, task rerun and webhook trigger management ([#60](https://github.com/PandaQuQ/robroz-client/pull/60)). v0.1.1 and earlier were published from the [host repository](https://github.com/PandaQuQ/robroz/releases). To build the client from source, see [Installation](#installation). `main` is the development branch after v0.4.0.
 
 ## Architecture
 
