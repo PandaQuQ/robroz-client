@@ -73,9 +73,9 @@ use prefs::ThemePref;
 use source::stream::{self, StreamItem};
 use source::{
     approvals_chats, approvals_source, codes_chats, codes_source, fake_active_schedule_runs,
-    fake_chats, fake_rerunnable_tasks, fake_routine_proposals, fake_schedule_runs, fake_schedules,
-    fake_triggers, EventSource, FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource,
-    SourceError,
+    fake_bro_runtimes, fake_chats, fake_draft_cards, fake_group_settings, fake_rerunnable_tasks,
+    fake_routine_proposals, fake_schedule_runs, fake_schedules, fake_triggers, EventSource,
+    FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource, SourceError,
 };
 
 /// How often the conversation list refreshes unread counts.
@@ -295,6 +295,8 @@ enum Page {
     NewBro,
     /// Your own bro's avatar (`…` in its DM).
     BroAvatar,
+    /// A bro's profile: avatar entry and runtime isolation.
+    BroProfile,
     /// Group profile (from the chat `…` menu).
     GroupProfile,
     /// Find in this chat.
@@ -423,6 +425,44 @@ enum Message {
         result: Result<(), ApiError>,
     },
     TriggerSecretCopyReset(u64),
+    /// Wave 5 P4-1: channel / group settings loaded or saved.
+    GroupSettingsLoaded {
+        group_id: String,
+        result: Result<robroz_contract::GroupSettings, ApiError>,
+    },
+    GroupSettingsSaved {
+        group_id: String,
+        result: Result<robroz_contract::GroupSettings, ApiError>,
+    },
+    /// Wave 5 P4-2: draft cards loaded, edited, sent, or discarded.
+    DraftsLoaded {
+        group_id: String,
+        result: Result<robroz_contract::DraftCards, ApiError>,
+    },
+    DraftUpdated {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::DraftCard, ApiError>,
+    },
+    DraftSent {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::DraftCard, ApiError>,
+    },
+    DraftDiscarded {
+        group_id: String,
+        id: String,
+        result: Result<robroz_contract::DraftCard, ApiError>,
+    },
+    /// Wave 5 P4-3: bro runtime isolation loaded or updated.
+    BroRuntimeLoaded {
+        bot_id: String,
+        result: Result<robroz_contract::BroRuntime, ApiError>,
+    },
+    BroRuntimeSaved {
+        bot_id: String,
+        result: Result<robroz_contract::BroRuntime, ApiError>,
+    },
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -730,6 +770,8 @@ struct App {
     new_bro: NewBroDraft,
     /// The bro whose avatar page is open.
     avatar_bro: Option<String>,
+    /// The avatar page was opened from the bro profile and returns there.
+    avatar_from_profile: bool,
     /// Last avatar save error, shown under the preview.
     avatar_note: Option<String>,
     /// Latest avatar save sent; only its failure reverts the preview.
@@ -829,6 +871,15 @@ struct App {
     triggers: robroz_ui::cards::v047::TriggersState,
     /// Wave 4 P3-1: routine proposal cards per group.
     routine_proposals: HashMap<String, Vec<robroz_contract::RoutineProposalCard>>,
+    /// Wave 5 P4-1: per-group channel settings state.
+    group_settings: HashMap<String, robroz_ui::cards::v048::GroupSettingsState>,
+    /// Wave 5 P4-1: fake-only override to render group settings as non-creator read-only.
+    fake_readonly_group: Option<String>,
+    /// Wave 5 P4-2: per-group draft cards and per-card form state.
+    draft_cards: HashMap<String, Vec<robroz_contract::DraftCard>>,
+    draft_forms: HashMap<String, robroz_ui::cards::v048::DraftCardFormState>,
+    /// Wave 5 P4-3: per-bot runtime isolation state.
+    bro_runtimes: HashMap<String, robroz_ui::cards::v048::BroRuntimeState>,
     /// Wave 4 P3-1: per-card form & stale state for routine proposals.
     routine_proposal_forms: HashMap<String, robroz_ui::cards::v047::RoutineProposalFormState>,
     /// Wave 4 P3-1: tasks with a rerun request in flight.
@@ -958,7 +1009,10 @@ impl App {
                         .with_active_schedule_runs(fake_active_schedule_runs())
                         .with_rerunnable_tasks(fake_rerunnable_tasks())
                         .with_routine_proposals(fake_routine_proposals())
-                        .with_triggers(fake_triggers()),
+                        .with_triggers(fake_triggers())
+                        .with_group_settings(fake_group_settings())
+                        .with_drafts(fake_draft_cards())
+                        .with_bro_runtimes(fake_bro_runtimes()),
                 ),
                 Text::ClientFakeOrigin.into(),
                 None,
@@ -1001,6 +1055,7 @@ impl App {
             bros: Vec::new(),
             new_bro: NewBroDraft::default(),
             avatar_bro: None,
+            avatar_from_profile: false,
             avatar_note: None,
             avatar_seq: 0,
             avatar_confirmed: None,
@@ -1060,6 +1115,11 @@ impl App {
             routines_w4: robroz_ui::cards::v047::RoutinesWave4State::default(),
             triggers: robroz_ui::cards::v047::TriggersState::default(),
             routine_proposals: HashMap::new(),
+            group_settings: HashMap::new(),
+            fake_readonly_group: None,
+            draft_cards: HashMap::new(),
+            draft_forms: HashMap::new(),
+            bro_runtimes: HashMap::new(),
             routine_proposal_forms: HashMap::new(),
             rerunning_tasks: std::collections::HashSet::new(),
             rerun_errors: HashMap::new(),
@@ -1217,6 +1277,9 @@ impl App {
     }
 
     fn can_manage(&self, group_id: &str) -> bool {
+        if self.fake && self.fake_readonly_group.as_deref() == Some(group_id) {
+            return false;
+        }
         let tab = self.groups.iter().find(|g| g.id == group_id);
         let conv = self.convs.get(group_id);
         let dm = tab
@@ -1309,6 +1372,51 @@ impl App {
             call(&self.api, |api| api.list_triggers(None)),
             Message::TriggersLoaded,
         )
+    }
+
+    fn load_group_settings(&self, id: String) -> Task<Message> {
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.get_group_settings(&id)),
+            move |result| Message::GroupSettingsLoaded {
+                group_id: gid,
+                result,
+            },
+        )
+    }
+
+    fn load_group_drafts(&self, id: String) -> Task<Message> {
+        let gid = id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.list_draft_cards(&id, None)),
+            move |result| Message::DraftsLoaded {
+                group_id: gid,
+                result,
+            },
+        )
+    }
+
+    fn load_bro_runtime(&self, bot_id: String) -> Task<Message> {
+        let bid = bot_id.clone();
+        Task::perform(
+            call(&self.api, move |api| api.get_bro_runtime(&bot_id)),
+            move |result| Message::BroRuntimeLoaded {
+                bot_id: bid,
+                result,
+            },
+        )
+    }
+
+    fn owns_draft(&self, card: &robroz_contract::DraftCard) -> bool {
+        if let Some(me) = self.me.as_ref() {
+            if let Some(owner_id) = card.owner_user_id.as_deref() {
+                return owner_id == me.id;
+            }
+        }
+        self.bros
+            .iter()
+            .find(|b| b.id == card.bot_id)
+            .is_some_and(|b| self.owns(b))
     }
 
     fn sign_out_local(&mut self) -> Task<Message> {
@@ -3152,6 +3260,253 @@ impl App {
                 self.triggers.dismiss_secret();
                 Task::none()
             }
+            Action::GroupSettingsInstructionsChanged(val) => {
+                if let Some(gid) = self.selected.clone() {
+                    let st = self.group_settings.entry(gid).or_default();
+                    st.instructions_draft = val;
+                    st.saved = false;
+                    st.error = None;
+                }
+                Task::none()
+            }
+            Action::GroupSettingsWorkdirChanged(val) => {
+                if let Some(gid) = self.selected.clone() {
+                    let st = self.group_settings.entry(gid).or_default();
+                    st.workdir_draft = val;
+                    st.saved = false;
+                    st.error = None;
+                }
+                Task::none()
+            }
+            Action::GroupSettingsReplyPolicySelected(policy) => {
+                if let Some(gid) = self.selected.clone() {
+                    let st = self.group_settings.entry(gid).or_default();
+                    st.reply_policy_draft = policy;
+                    st.saved = false;
+                    st.error = None;
+                }
+                Task::none()
+            }
+            Action::GroupSettingsSave => {
+                let Some(gid) = self.selected.clone() else {
+                    return Task::none();
+                };
+                if !self.can_manage(&gid) {
+                    return Task::none();
+                }
+                let patch = {
+                    let st = self.group_settings.entry(gid.clone()).or_default();
+                    if st.saving || st.instructions_over_limit() || !st.workdir_valid() {
+                        return Task::none();
+                    }
+                    let Some(p) = st.build_patch() else {
+                        return Task::none();
+                    };
+                    st.saving = true;
+                    st.saved = false;
+                    st.error = None;
+                    p
+                };
+                let id_for_call = gid.clone();
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.patch_group_settings(&id_for_call, &patch)
+                    }),
+                    move |result| Message::GroupSettingsSaved {
+                        group_id: gid,
+                        result,
+                    },
+                )
+            }
+            Action::DraftStartEdit(id) => {
+                let card = self
+                    .draft_cards
+                    .values()
+                    .flatten()
+                    .find(|d| d.id == id)
+                    .cloned();
+                if let Some(card) = card {
+                    if self.owns_draft(&card) {
+                        self.draft_forms.entry(id).or_default().start_edit(&card);
+                    }
+                }
+                Task::none()
+            }
+            Action::DraftCancelEdit(id) => {
+                if let Some(f) = self.draft_forms.get_mut(&id) {
+                    f.cancel_edit();
+                }
+                Task::none()
+            }
+            Action::DraftEditRecipients { id, value } => {
+                let f = self.draft_forms.entry(id).or_default();
+                f.recipients_input = value;
+                f.error = None;
+                Task::none()
+            }
+            Action::DraftEditSubject { id, value } => {
+                let f = self.draft_forms.entry(id).or_default();
+                f.subject_input = value;
+                f.error = None;
+                Task::none()
+            }
+            Action::DraftEditBody { id, value } => {
+                let f = self.draft_forms.entry(id).or_default();
+                f.body_input = value;
+                f.error = None;
+                Task::none()
+            }
+            Action::DraftSaveEdit(id) => {
+                let card = self
+                    .draft_cards
+                    .values()
+                    .flatten()
+                    .find(|d| d.id == id)
+                    .cloned();
+                let Some(card) = card else {
+                    return Task::none();
+                };
+                let patch = {
+                    let f = self.draft_forms.entry(id.clone()).or_default();
+                    if !f.can_send_or_edit(&card) {
+                        return Task::none();
+                    }
+                    let Some(p) = f.build_patch(&card) else {
+                        return Task::none();
+                    };
+                    f.saving = true;
+                    f.error = None;
+                    p
+                };
+                let gid = card.group_id.clone();
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.patch_draft_card(&cid, &patch)),
+                    move |result| Message::DraftUpdated {
+                        group_id: gid,
+                        id,
+                        result,
+                    },
+                )
+            }
+            Action::DraftConfirmSend(id) => {
+                // One-shot send: disable immediately on click; never auto-retry.
+                let card = self
+                    .draft_cards
+                    .values()
+                    .flatten()
+                    .find(|d| d.id == id)
+                    .cloned();
+                let Some(card) = card else {
+                    return Task::none();
+                };
+                if card.status.is_final() {
+                    return Task::none();
+                }
+                {
+                    let f = self.draft_forms.entry(id.clone()).or_default();
+                    if !f.can_send_or_edit(&card) {
+                        return Task::none();
+                    }
+                    f.sending = true;
+                    f.error = None;
+                }
+                let gid = card.group_id.clone();
+                let body = robroz_contract::SendDraftBody {
+                    revision: Some(card.revision),
+                };
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.send_draft_card(&cid, &body)),
+                    move |result| Message::DraftSent {
+                        group_id: gid,
+                        id,
+                        result,
+                    },
+                )
+            }
+            Action::DraftDiscard(id) => {
+                let card = self
+                    .draft_cards
+                    .values()
+                    .flatten()
+                    .find(|d| d.id == id)
+                    .cloned();
+                let Some(card) = card else {
+                    return Task::none();
+                };
+                if card.status.is_final() {
+                    return Task::none();
+                }
+                {
+                    let f = self.draft_forms.entry(id.clone()).or_default();
+                    if f.is_busy() {
+                        return Task::none();
+                    }
+                    f.discarding = true;
+                    f.error = None;
+                }
+                let gid = card.group_id.clone();
+                // A stale draft can still be discarded; the contract allows
+                // omitting the revision, while an outdated one would fail again.
+                let stale = self.draft_forms.get(&id).is_some_and(|f| f.stale);
+                let body = robroz_contract::DiscardDraftBody {
+                    revision: (!stale).then_some(card.revision),
+                };
+                let cid = id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.discard_draft_card(&cid, &body)),
+                    move |result| Message::DraftDiscarded {
+                        group_id: gid,
+                        id,
+                        result,
+                    },
+                )
+            }
+            Action::DraftRefresh(id) => {
+                if let Some(f) = self.draft_forms.get_mut(&id) {
+                    if f.refreshing {
+                        return Task::none();
+                    }
+                    f.request_refresh();
+                }
+                let gid = self
+                    .draft_cards
+                    .values()
+                    .flatten()
+                    .find(|d| d.id == id)
+                    .map(|d| d.group_id.clone())
+                    .or_else(|| self.selected.clone());
+                match gid {
+                    Some(g) => self.load_group_drafts(g),
+                    None => Task::none(),
+                }
+            }
+            Action::BroRuntimeSelect { bot_id, isolation } => {
+                let is_owner = self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == bot_id)
+                    .is_some_and(|b| self.owns(b));
+                if !is_owner {
+                    return Task::none();
+                }
+                {
+                    let st = self.bro_runtimes.entry(bot_id.clone()).or_default();
+                    if st.saving {
+                        return Task::none();
+                    }
+                    st.saving = true;
+                    st.saved = false;
+                    st.error = None;
+                }
+                let bid = bot_id.clone();
+                let body = robroz_ui::cards::v048::BroRuntimeState::patch_body(isolation);
+                Task::perform(
+                    call(&self.api, move |api| api.patch_bro_runtime(&bid, &body)),
+                    move |result| Message::BroRuntimeSaved { bot_id, result },
+                )
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -3280,6 +3635,8 @@ impl App {
                 if matches!(
                     self.page,
                     Page::GroupProfile
+                        | Page::BroProfile
+                        | Page::BroAvatar
                         | Page::FindInChat
                         | Page::Members
                         | Page::Settings
@@ -3381,6 +3738,12 @@ impl App {
                 )
             }
             Action::AvatarPageClose => {
+                if self.page == Page::BroAvatar && self.avatar_from_profile {
+                    self.avatar_from_profile = false;
+                    self.avatar_note = None;
+                    self.page = Page::BroProfile;
+                    return Task::none();
+                }
                 self.page = Page::Group;
                 self.avatar_bro = None;
                 self.avatar_note = None;
@@ -3389,7 +3752,35 @@ impl App {
                 }
                 Task::none()
             }
+            Action::BroProfileClose => {
+                self.page = Page::Group;
+                self.avatar_from_profile = false;
+                self.avatar_bro = None;
+                self.avatar_note = None;
+                if self.selected.is_none() {
+                    self.narrow_open = false;
+                }
+                Task::none()
+            }
             Action::AvatarPageOpen => {
+                if self.page == Page::BroProfile {
+                    let Some(bro) = self
+                        .avatar_bro
+                        .as_deref()
+                        .and_then(|id| self.bros.iter().find(|b| b.id == id))
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    if !self.owns(&bro) {
+                        return Task::none();
+                    }
+                    self.avatar_confirmed = Some((bro.id.clone(), bro.avatar));
+                    self.avatar_note = None;
+                    self.avatar_from_profile = true;
+                    self.page = Page::BroAvatar;
+                    return Task::none();
+                }
                 let Some(group) = self.selected.clone() else {
                     return Task::none();
                 };
@@ -3402,6 +3793,7 @@ impl App {
                 self.avatar_bro = Some(bro.id.clone());
                 self.avatar_confirmed = Some((bro.id.clone(), bro.avatar));
                 self.avatar_note = None;
+                self.avatar_from_profile = false;
                 self.page = Page::BroAvatar;
                 self.narrow_open = true;
                 Task::none()
@@ -3453,16 +3845,25 @@ impl App {
                 let Some(id) = self.selected.clone() else {
                     return Task::none();
                 };
-                if self.dm_bro(&id).is_some_and(|b| self.owns(b)) {
-                    return self.on_action(Action::AvatarPageOpen);
+                if let Some(bro) = self.dm_bro(&id) {
+                    let bot_id = bro.id.clone();
+                    self.avatar_bro = Some(bot_id.clone());
+                    self.avatar_from_profile = false;
+                    self.avatar_note = None;
+                    self.page = Page::BroProfile;
+                    self.narrow_open = true;
+                    self.bro_runtimes.entry(bot_id.clone()).or_default().loading = true;
+                    return self.load_bro_runtime(bot_id);
                 }
                 self.page = Page::GroupProfile;
                 self.narrow_open = true;
                 self.group_edit = None;
                 self.group_note = None;
+                self.group_settings.entry(id.clone()).or_default().loading = true;
                 Task::batch([
                     self.load_group_members(id.clone()),
-                    self.load_group_schedules(id),
+                    self.load_group_schedules(id.clone()),
+                    self.load_group_settings(id),
                 ])
             }
             Action::GroupRenameOpen => {
@@ -4071,6 +4472,181 @@ impl App {
             Message::TriggerSecretCopyReset(gen) => {
                 if let Some(card) = self.triggers.one_time_secret.as_mut() {
                     card.clear_copied_if(gen);
+                }
+            }
+            Message::GroupSettingsLoaded { group_id, result } => {
+                let st = self.group_settings.entry(group_id).or_default();
+                st.loading = false;
+                match result {
+                    Ok(settings) => st.apply_loaded(settings),
+                    Err(e) => st.error = Some(e.reason()),
+                }
+            }
+            Message::GroupSettingsSaved { group_id, result } => {
+                let st = self.group_settings.entry(group_id).or_default();
+                st.saving = false;
+                match result {
+                    Ok(settings) => {
+                        st.apply_loaded(settings);
+                        st.saved = true;
+                    }
+                    Err(e) => {
+                        st.saved = false;
+                        st.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::DraftsLoaded { group_id, result } => {
+                let previous = self.draft_cards.get(&group_id).cloned().unwrap_or_default();
+                match result {
+                    Ok(list) => {
+                        for old in &previous {
+                            if let Some(f) = self.draft_forms.get_mut(&old.id) {
+                                f.finish_refresh();
+                            }
+                        }
+                        self.draft_cards.insert(group_id, list.drafts);
+                    }
+                    Err(e) => {
+                        for old in &previous {
+                            if let Some(f) = self.draft_forms.get_mut(&old.id) {
+                                if f.refreshing {
+                                    f.refreshing = false;
+                                    f.error = Some(e.reason());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Message::DraftUpdated {
+                group_id,
+                id,
+                result,
+            } => {
+                let f = self.draft_forms.entry(id.clone()).or_default();
+                f.saving = false;
+                match result {
+                    Ok(updated) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        let list = self.draft_cards.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|d| d.id == updated.id) {
+                            *slot = updated;
+                        } else {
+                            list.insert(0, updated);
+                        }
+                    }
+                    Err(ApiError::DraftStale) => {
+                        f.mark_stale();
+                    }
+                    Err(ApiError::DraftAlreadyFinalized) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(ApiError::DraftNotFound) => {
+                        f.editing = false;
+                        f.error = Some(ApiError::DraftNotFound.reason());
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(e) => {
+                        f.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::DraftSent {
+                group_id,
+                id,
+                result,
+            } => {
+                let f = self.draft_forms.entry(id.clone()).or_default();
+                f.sending = false;
+                match result {
+                    Ok(updated) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        let list = self.draft_cards.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|d| d.id == updated.id) {
+                            *slot = updated;
+                        }
+                    }
+                    Err(ApiError::DraftStale) => {
+                        f.mark_stale();
+                    }
+                    Err(ApiError::DraftAlreadyFinalized) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(ApiError::DraftNotFound) => {
+                        f.error = Some(ApiError::DraftNotFound.reason());
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(e) => {
+                        f.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::DraftDiscarded {
+                group_id,
+                id,
+                result,
+            } => {
+                let f = self.draft_forms.entry(id.clone()).or_default();
+                f.discarding = false;
+                match result {
+                    Ok(updated) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        let list = self.draft_cards.entry(group_id).or_default();
+                        if let Some(slot) = list.iter_mut().find(|d| d.id == updated.id) {
+                            *slot = updated;
+                        }
+                    }
+                    Err(ApiError::DraftStale) => {
+                        f.mark_stale();
+                    }
+                    Err(ApiError::DraftAlreadyFinalized) => {
+                        f.editing = false;
+                        f.stale = false;
+                        f.error = None;
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(ApiError::DraftNotFound) => {
+                        f.error = Some(ApiError::DraftNotFound.reason());
+                        return self.load_group_drafts(group_id);
+                    }
+                    Err(e) => {
+                        f.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::BroRuntimeLoaded { bot_id, result } => {
+                let st = self.bro_runtimes.entry(bot_id).or_default();
+                st.loading = false;
+                match result {
+                    Ok(rt) => st.apply_loaded(&rt),
+                    Err(e) => st.error = Some(e.reason()),
+                }
+            }
+            Message::BroRuntimeSaved { bot_id, result } => {
+                let st = self.bro_runtimes.entry(bot_id).or_default();
+                st.saving = false;
+                match result {
+                    Ok(rt) => {
+                        st.apply_loaded(&rt);
+                        st.saved = true;
+                    }
+                    Err(e) => {
+                        st.saved = false;
+                        st.error = Some(e.reason());
+                    }
                 }
             }
             Message::VoiceTranscribed { group_id, result } => {
@@ -5021,6 +5597,70 @@ impl App {
                                     f.prompt = "每周一、四汇总发布变更与依赖告警".into();
                                     f.assignee_bot_id = "bot-ada".into();
                                 }
+                                Some("group-settings-owner") => {
+                                    self.selected = Some("g-site".into());
+                                    self.page = Page::GroupProfile;
+                                    self.narrow_open = true;
+                                    self.fake_readonly_group = None;
+                                    return Task::batch([
+                                        load,
+                                        self.load_group_members("g-site".into()),
+                                        self.load_group_schedules("g-site".into()),
+                                        self.load_group_settings("g-site".into()),
+                                    ]);
+                                }
+                                Some("group-settings-readonly") => {
+                                    self.selected = Some("g-ops".into());
+                                    self.page = Page::GroupProfile;
+                                    self.narrow_open = true;
+                                    self.fake_readonly_group = Some("g-ops".into());
+                                    return Task::batch([
+                                        load,
+                                        self.load_group_members("g-ops".into()),
+                                        self.load_group_schedules("g-ops".into()),
+                                        self.load_group_settings("g-ops".into()),
+                                    ]);
+                                }
+                                Some("drafts") => {
+                                    self.selected = Some("g-ops".into());
+                                    self.page = Page::Group;
+                                    self.narrow_open = true;
+                                    return Task::batch([
+                                        load,
+                                        self.load_group_drafts("g-ops".into()),
+                                    ]);
+                                }
+                                Some("draft-stale") => {
+                                    self.selected = Some("g-ops".into());
+                                    self.page = Page::Group;
+                                    self.narrow_open = true;
+                                    self.draft_forms
+                                        .entry("dr-1".into())
+                                        .or_default()
+                                        .mark_stale();
+                                    return Task::batch([
+                                        load,
+                                        self.load_group_drafts("g-ops".into()),
+                                    ]);
+                                }
+                                Some("runtime-owner") => {
+                                    self.avatar_bro = Some("bot-ada".into());
+                                    self.page = Page::BroProfile;
+                                    self.narrow_open = true;
+                                    return Task::batch([
+                                        load,
+                                        self.load_bro_runtime("bot-ada".into()),
+                                    ]);
+                                }
+                                Some("runtime-readonly") => {
+                                    self.avatar_bro = Some("bot-bea".into());
+                                    self.page = Page::BroProfile;
+                                    self.narrow_open = true;
+                                    return Task::batch([
+                                        load,
+                                        self.load_bro_runtime("bot-bea".into()),
+                                    ]);
+                                }
                                 _ => {}
                             }
                         }
@@ -5390,6 +6030,7 @@ impl App {
                     | Page::FindInChat
                     | Page::Members
                     | Page::BroAvatar
+                    | Page::BroProfile
                     | Page::Settings
                     | Page::SettingsLanguage
                     | Page::SettingsAppearance
@@ -5794,6 +6435,7 @@ impl App {
             tasks.push(self.load_group_secret_requests(g.id.clone()));
             tasks.push(self.load_group_mcp_proposals(g.id.clone()));
             tasks.push(self.load_group_routine_proposals(g.id.clone()));
+            tasks.push(self.load_group_drafts(g.id.clone()));
         }
         let wanted = std::env::var("ROBROZ_OPEN")
             .ok()
@@ -5940,16 +6582,29 @@ impl App {
             )
             .map(Message::Ui);
         }
-        if self.page == Page::BroAvatar {
+        if matches!(self.page, Page::BroAvatar | Page::BroProfile) {
             if let Some(bro) = self
                 .avatar_bro
                 .as_deref()
                 .and_then(|id| self.bros.iter().find(|b| b.id == id))
             {
+                let a = avatar::resolve(bro.avatar, &bro.id);
+                if self.page == Page::BroProfile {
+                    return robroz_ui::avatar_view::bro_profile_page(
+                        t,
+                        &bro.id,
+                        &bro.name,
+                        a,
+                        self.owns(bro),
+                        self.bro_runtimes.get(&bro.id),
+                        self.scale,
+                    )
+                    .map(Message::Ui);
+                }
                 return robroz_ui::avatar_view::avatar_page(
                     t,
                     &bro.name,
-                    avatar::resolve(bro.avatar, &bro.id),
+                    a,
                     bro.avatar.is_some(),
                     self.avatar_note.as_deref(),
                 )
@@ -5981,6 +6636,7 @@ impl App {
                     copied,
                     menu_open: self.group_menu,
                     scale: self.scale,
+                    settings: self.group_settings.get(id),
                 },
             )
             .map(Message::Ui);
@@ -6242,6 +6898,26 @@ impl App {
                     )))
                     .width(Fill)
                     .padding([4.0, 0.0]),
+                );
+            }
+        }
+
+        // Wave 5 P4-2: Draft cards for external sends
+        if let Some(drafts) = self.draft_cards.get(id) {
+            let narrow_vp = self.width < robroz_ui::cards::v046::COMPACT_APPROVAL_BREAKPOINT_PX;
+            static EMPTY_DRAFT_FORM: std::sync::OnceLock<
+                robroz_ui::cards::v048::DraftCardFormState,
+            > = std::sync::OnceLock::new();
+            let empty_draft_form =
+                EMPTY_DRAFT_FORM.get_or_init(robroz_ui::cards::v048::DraftCardFormState::default);
+            for d in drafts {
+                let form = self.draft_forms.get(&d.id).unwrap_or(empty_draft_form);
+                let is_owner = self.owns_draft(d);
+                feed_col = feed_col.push(
+                    container(view::draft_card(t, d, form, is_owner, narrow_vp).map(Message::Ui))
+                        .id(iced::widget::Id::from(format!("draft-card-{}", d.id)))
+                        .width(Fill)
+                        .padding([4.0, 0.0]),
                 );
             }
         }

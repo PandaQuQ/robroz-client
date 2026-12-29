@@ -291,6 +291,40 @@ pub mod paths {
     pub fn trigger(id: &str) -> String {
         format!("/api/triggers/{id}")
     }
+    /// Wave 5 P4-1: channel / group settings.
+    pub fn group_settings(group_id: &str) -> String {
+        format!("/api/groups/{group_id}/settings")
+    }
+    /// Wave 5 P4-2: create or list draft cards for a group.
+    pub fn group_drafts(group_id: &str, status: Option<robroz_contract::DraftStatus>) -> String {
+        match status {
+            Some(s) => {
+                let s_str = match s {
+                    robroz_contract::DraftStatus::Pending => "pending",
+                    robroz_contract::DraftStatus::Sent => "sent",
+                    robroz_contract::DraftStatus::Discarded => "discarded",
+                };
+                format!("/api/groups/{group_id}/drafts?status={s_str}")
+            }
+            None => format!("/api/groups/{group_id}/drafts"),
+        }
+    }
+    /// Wave 5 P4-2: patch a draft card.
+    pub fn draft(id: &str) -> String {
+        format!("/api/drafts/{id}")
+    }
+    /// Wave 5 P4-2: send a draft card (one-shot).
+    pub fn draft_send(id: &str) -> String {
+        format!("/api/drafts/{id}/send")
+    }
+    /// Wave 5 P4-2: discard a draft card.
+    pub fn draft_discard(id: &str) -> String {
+        format!("/api/drafts/{id}/discard")
+    }
+    /// Wave 5 P4-3: per-bot runtime isolation.
+    pub fn bro_runtime(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/runtime")
+    }
     /// robroz#195: find messages in a group.
     pub fn group_search(id: &str, q: &str, limit: usize) -> String {
         format!(
@@ -479,6 +513,14 @@ pub enum ApiError {
     TaskNotRerunnable,
     /// 409 `routine_proposal_stale` on edit/accept of an outdated or superseded card.
     RoutineProposalStale,
+    /// 400 `group_workdir_invalid` on PATCH /api/groups/{id}/settings.
+    GroupWorkdirInvalid,
+    /// 404 `draft_not_found` on draft endpoints.
+    DraftNotFound,
+    /// 409 `draft_stale` on PATCH/send/discard of a draft with outdated revision.
+    DraftStale,
+    /// 409 `draft_already_finalized` on PATCH/send/discard of a sent/discarded draft.
+    DraftAlreadyFinalized,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -514,6 +556,10 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "schedule_run_in_progress" => ApiError::ScheduleRunInProgress,
         "task_not_rerunnable" => ApiError::TaskNotRerunnable,
         "routine_proposal_stale" => ApiError::RoutineProposalStale,
+        "group_workdir_invalid" => ApiError::GroupWorkdirInvalid,
+        "draft_not_found" => ApiError::DraftNotFound,
+        "draft_stale" => ApiError::DraftStale,
+        "draft_already_finalized" => ApiError::DraftAlreadyFinalized,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -585,6 +631,11 @@ fn copy_for_code(code: &str) -> String {
         "webhook_timestamp_outside_window" => Text::HostWebhookTimestampOutsideWindow,
         "webhook_replay" => Text::HostWebhookReplay,
         "webhook_body_too_large" => Text::HostWebhookBodyTooLarge,
+        "instruction_too_long" => Text::HostInstructionTooLong,
+        "group_workdir_invalid" => Text::HostGroupWorkdirInvalid,
+        "draft_not_found" => Text::HostDraftNotFound,
+        "draft_stale" => Text::HostDraftStale,
+        "draft_already_finalized" => Text::HostDraftAlreadyFinalized,
         _ => Text::ClientRequestFailed,
     };
     key.into()
@@ -614,7 +665,11 @@ impl ApiError {
             | ApiError::QueueItemNotQueued
             | ApiError::ScheduleRunInProgress
             | ApiError::TaskNotRerunnable
-            | ApiError::RoutineProposalStale => ConnError::classify(&self.reason()),
+            | ApiError::RoutineProposalStale
+            | ApiError::GroupWorkdirInvalid
+            | ApiError::DraftNotFound
+            | ApiError::DraftStale
+            | ApiError::DraftAlreadyFinalized => ConnError::classify(&self.reason()),
         }
     }
 
@@ -646,6 +701,10 @@ impl ApiError {
             ApiError::ScheduleRunInProgress => Text::HostScheduleRunInProgress.into(),
             ApiError::TaskNotRerunnable => Text::HostTaskNotRerunnable.into(),
             ApiError::RoutineProposalStale => Text::HostRoutineProposalStale.into(),
+            ApiError::GroupWorkdirInvalid => Text::HostGroupWorkdirInvalid.into(),
+            ApiError::DraftNotFound => Text::HostDraftNotFound.into(),
+            ApiError::DraftStale => Text::HostDraftStale.into(),
+            ApiError::DraftAlreadyFinalized => Text::HostDraftAlreadyFinalized.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -677,6 +736,10 @@ impl ApiError {
             ApiError::ScheduleRunInProgress => Note::Copy(Text::HostScheduleRunInProgress.into()),
             ApiError::TaskNotRerunnable => Note::Copy(Text::HostTaskNotRerunnable.into()),
             ApiError::RoutineProposalStale => Note::Copy(Text::HostRoutineProposalStale.into()),
+            ApiError::GroupWorkdirInvalid => Note::Copy(Text::HostGroupWorkdirInvalid.into()),
+            ApiError::DraftNotFound => Note::Copy(Text::HostDraftNotFound.into()),
+            ApiError::DraftStale => Note::Copy(Text::HostDraftStale.into()),
+            ApiError::DraftAlreadyFinalized => Note::Copy(Text::HostDraftAlreadyFinalized.into()),
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -856,6 +919,56 @@ pub trait CardApi: Send + Sync {
     ) -> Result<robroz_contract::Trigger, ApiError>;
     /// Wave 4 P3-2: delete a trigger (204).
     fn delete_trigger(&self, id: &str) -> Result<(), ApiError>;
+    /// Wave 5 P4-1: read channel / group settings.
+    fn get_group_settings(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::GroupSettings, ApiError>;
+    /// Wave 5 P4-1: update channel / group settings (creator or admin).
+    fn patch_group_settings(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::PatchGroupSettings,
+    ) -> Result<robroz_contract::GroupSettings, ApiError>;
+    /// Wave 5 P4-2: list draft cards for a group.
+    fn list_draft_cards(
+        &self,
+        group_id: &str,
+        status: Option<robroz_contract::DraftStatus>,
+    ) -> Result<robroz_contract::DraftCards, ApiError>;
+    /// Wave 5 P4-2: create a draft card for a group.
+    #[allow(dead_code)]
+    fn create_draft_card(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError>;
+    /// Wave 5 P4-2: edit a draft card (requires revision).
+    fn patch_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError>;
+    /// Wave 5 P4-2: send a draft card (one-shot, owner only).
+    fn send_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::SendDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError>;
+    /// Wave 5 P4-2: discard a draft card (owner only).
+    fn discard_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::DiscardDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError>;
+    /// Wave 5 P4-3: read a bro's runtime isolation setting.
+    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError>;
+    /// Wave 5 P4-3: update a bro's runtime isolation setting (owner only).
+    fn patch_bro_runtime(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroRuntime,
+    ) -> Result<robroz_contract::BroRuntime, ApiError>;
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
     /// The person writes one down; the host keeps it at once.
@@ -1826,6 +1939,79 @@ impl CardApi for HttpApi {
         self.delete(&paths::trigger(id))?;
         Ok(())
     }
+
+    fn get_group_settings(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::GroupSettings, ApiError> {
+        decode(&self.get(&paths::group_settings(group_id))?)
+    }
+
+    fn patch_group_settings(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::PatchGroupSettings,
+    ) -> Result<robroz_contract::GroupSettings, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchGroupSettings");
+        decode(&self.patch(&paths::group_settings(group_id), raw)?)
+    }
+
+    fn list_draft_cards(
+        &self,
+        group_id: &str,
+        status: Option<robroz_contract::DraftStatus>,
+    ) -> Result<robroz_contract::DraftCards, ApiError> {
+        decode(&self.get(&paths::group_drafts(group_id, status))?)
+    }
+
+    fn create_draft_card(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateDraft");
+        decode(&self.post(&paths::group_drafts(group_id, None), Some(raw))?)
+    }
+
+    fn patch_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchDraft");
+        decode(&self.patch(&paths::draft(id), raw)?)
+    }
+
+    fn send_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::SendDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize SendDraftBody");
+        decode(&self.post(&paths::draft_send(id), Some(raw))?)
+    }
+
+    fn discard_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::DiscardDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize DiscardDraftBody");
+        decode(&self.post(&paths::draft_discard(id), Some(raw))?)
+    }
+
+    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError> {
+        decode(&self.get(&paths::bro_runtime(bot_id))?)
+    }
+
+    fn patch_bro_runtime(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroRuntime,
+    ) -> Result<robroz_contract::BroRuntime, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchBroRuntime");
+        decode(&self.patch(&paths::bro_runtime(bot_id), raw)?)
+    }
 }
 
 /// The host's refusals for a memory write (robroz#247), for `--fake`: one
@@ -1890,6 +2076,10 @@ pub struct FakeApi {
         Mutex<std::collections::HashMap<String, (robroz_contract::TaskState, bool, u32)>>,
     routine_proposals: Mutex<Vec<robroz_contract::RoutineProposalCard>>,
     triggers: Mutex<Vec<robroz_contract::Trigger>>,
+    group_settings: Mutex<std::collections::HashMap<String, robroz_contract::GroupSettings>>,
+    non_creator_groups: Mutex<std::collections::HashSet<String>>,
+    drafts: Mutex<Vec<robroz_contract::DraftCard>>,
+    bro_runtimes: Mutex<std::collections::HashMap<String, robroz_contract::RuntimeIsolation>>,
 }
 
 impl FakeApi {
@@ -1917,7 +2107,50 @@ impl FakeApi {
             rerunnable_tasks: Mutex::new(std::collections::HashMap::new()),
             routine_proposals: Mutex::new(Vec::new()),
             triggers: Mutex::new(Vec::new()),
+            group_settings: Mutex::new(std::collections::HashMap::new()),
+            non_creator_groups: Mutex::new(std::collections::HashSet::new()),
+            drafts: Mutex::new(Vec::new()),
+            bro_runtimes: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Seed Wave 5 group settings for `--fake` and unit tests.
+    pub fn with_group_settings(self, settings: Vec<robroz_contract::GroupSettings>) -> Self {
+        let mut map = self
+            .group_settings
+            .lock()
+            .expect("fake group_settings lock");
+        for s in settings {
+            map.insert(s.group_id.clone(), s);
+        }
+        drop(map);
+        self
+    }
+
+    /// Mark groups where the fake user is a member but NOT creator/admin (403 on PATCH).
+    #[allow(dead_code)]
+    pub fn with_non_creator_groups(self, groups: Vec<String>) -> Self {
+        *self
+            .non_creator_groups
+            .lock()
+            .expect("fake non_creator_groups lock") = groups.into_iter().collect();
+        self
+    }
+
+    /// Seed Wave 5 draft cards for `--fake` and unit tests.
+    pub fn with_drafts(self, drafts: Vec<robroz_contract::DraftCard>) -> Self {
+        *self.drafts.lock().expect("fake drafts lock") = drafts;
+        self
+    }
+
+    /// Seed Wave 5 bro runtime isolation for `--fake` and unit tests.
+    pub fn with_bro_runtimes(self, runtimes: Vec<robroz_contract::BroRuntime>) -> Self {
+        let mut map = self.bro_runtimes.lock().expect("fake bro_runtimes lock");
+        for r in runtimes {
+            map.insert(r.bot_id, r.isolation);
+        }
+        drop(map);
+        self
     }
 
     /// Seed Wave 4 routine run history for `--fake` and unit tests.
@@ -3653,6 +3886,290 @@ impl CardApi for FakeApi {
         }
         guard.remove(idx);
         Ok(())
+    }
+
+    fn get_group_settings(
+        &self,
+        group_id: &str,
+    ) -> Result<robroz_contract::GroupSettings, ApiError> {
+        let map = self
+            .group_settings
+            .lock()
+            .expect("fake group_settings lock");
+        Ok(map
+            .get(group_id)
+            .cloned()
+            .unwrap_or_else(|| robroz_contract::GroupSettings::defaults(group_id)))
+    }
+
+    fn patch_group_settings(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::PatchGroupSettings,
+    ) -> Result<robroz_contract::GroupSettings, ApiError> {
+        if self
+            .non_creator_groups
+            .lock()
+            .expect("fake non_creator_groups lock")
+            .contains(group_id)
+        {
+            return Err(ApiError::Status(403, copy_for_code("not_group_creator")));
+        }
+        if body.instructions.is_none() && body.workdir.is_none() && body.reply_policy.is_none() {
+            return Err(ApiError::BadRequest(copy_for_code("nothing_to_change")));
+        }
+        let mut map = self
+            .group_settings
+            .lock()
+            .expect("fake group_settings lock");
+        let entry = map
+            .entry(group_id.to_string())
+            .or_insert_with(|| robroz_contract::GroupSettings::defaults(group_id));
+        if let Some(inst) = &body.instructions {
+            match inst.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => entry.instructions = None,
+                Some(s) => {
+                    if s.chars().count() > robroz_contract::GROUP_INSTRUCTIONS_MAX_CHARS {
+                        return Err(ApiError::BadRequest(copy_for_code("instruction_too_long")));
+                    }
+                    entry.instructions = Some(s.to_string());
+                }
+            }
+        }
+        if let Some(wd) = &body.workdir {
+            match wd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => entry.workdir = None,
+                Some(s) => {
+                    if !robroz_contract::validate_relative_workdir(s) {
+                        return Err(ApiError::GroupWorkdirInvalid);
+                    }
+                    entry.workdir = Some(s.to_string());
+                }
+            }
+        }
+        if let Some(policy) = body.reply_policy {
+            entry.reply_policy = policy;
+        }
+        Ok(entry.clone())
+    }
+
+    fn list_draft_cards(
+        &self,
+        group_id: &str,
+        status: Option<robroz_contract::DraftStatus>,
+    ) -> Result<robroz_contract::DraftCards, ApiError> {
+        let guard = self.drafts.lock().expect("fake drafts lock");
+        let drafts = guard
+            .iter()
+            .filter(|d| d.group_id == group_id && status.is_none_or(|s| d.status == s))
+            .cloned()
+            .collect();
+        Ok(robroz_contract::DraftCards {
+            drafts,
+            next_cursor: None,
+        })
+    }
+
+    fn create_draft_card(
+        &self,
+        group_id: &str,
+        body: &robroz_contract::CreateDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let recipients: Vec<String> = body
+            .recipients
+            .iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let text_body = body.body.trim().to_string();
+        if recipients.is_empty() || text_body.is_empty() {
+            return Err(ApiError::BadRequest(copy_for_code("need_text")));
+        }
+        let mut guard = self.drafts.lock().expect("fake drafts lock");
+        let id = format!("d-{}", guard.len() + 1);
+        let card = robroz_contract::DraftCard {
+            id,
+            group_id: group_id.to_string(),
+            bot_id: body.bot_id.clone(),
+            bot_name: body.bot_id.clone(),
+            content: robroz_contract::DraftContent {
+                channel: body.channel,
+                recipients,
+                subject: body
+                    .subject
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+                body: text_body,
+            },
+            status: robroz_contract::DraftStatus::Pending,
+            revision: 1,
+            owner_user_id: Some(FAKE_ME_ID.into()),
+            owner_name: Some(FAKE_ME_NAME.into()),
+            created_at: "2026-12-29T10:00:00Z".into(),
+            updated_at: "2026-12-29T10:00:00Z".into(),
+            finalized_at: None,
+        };
+        guard.insert(0, card.clone());
+        Ok(card)
+    }
+
+    fn patch_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::PatchDraft,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let mut guard = self.drafts.lock().expect("fake drafts lock");
+        let card = guard
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or(ApiError::DraftNotFound)?;
+        if card.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+            return Err(ApiError::NotBroOwner {
+                owner: card.owner_name.clone(),
+            });
+        }
+        if card.status.is_final() {
+            return Err(ApiError::DraftAlreadyFinalized);
+        }
+        if body.revision != card.revision {
+            return Err(ApiError::DraftStale);
+        }
+        if body.channel.is_none()
+            && body.recipients.is_none()
+            && body.subject.is_none()
+            && body.body.is_none()
+        {
+            return Err(ApiError::BadRequest(copy_for_code("nothing_to_change")));
+        }
+        if let Some(ch) = body.channel {
+            card.content.channel = ch;
+        }
+        if let Some(recs) = &body.recipients {
+            let cleaned: Vec<String> = recs
+                .iter()
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
+            if cleaned.is_empty() {
+                return Err(ApiError::BadRequest(copy_for_code("need_text")));
+            }
+            card.content.recipients = cleaned;
+        }
+        if let Some(subj) = &body.subject {
+            card.content.subject = subj
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+        }
+        if let Some(b) = &body.body {
+            let trimmed = b.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest(copy_for_code("need_text")));
+            }
+            card.content.body = trimmed.to_string();
+        }
+        card.revision += 1;
+        card.updated_at = "2026-12-29T10:15:00Z".into();
+        Ok(card.clone())
+    }
+
+    fn send_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::SendDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let mut guard = self.drafts.lock().expect("fake drafts lock");
+        let card = guard
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or(ApiError::DraftNotFound)?;
+        if card.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+            return Err(ApiError::NotBroOwner {
+                owner: card.owner_name.clone(),
+            });
+        }
+        if card.status.is_final() {
+            return Err(ApiError::DraftAlreadyFinalized);
+        }
+        if let Some(rev) = body.revision {
+            if rev != card.revision {
+                return Err(ApiError::DraftStale);
+            }
+        }
+        card.status = robroz_contract::DraftStatus::Sent;
+        card.finalized_at = Some("2026-12-29T10:20:00Z".into());
+        card.updated_at = "2026-12-29T10:20:00Z".into();
+        Ok(card.clone())
+    }
+
+    fn discard_draft_card(
+        &self,
+        id: &str,
+        body: &robroz_contract::DiscardDraftBody,
+    ) -> Result<robroz_contract::DraftCard, ApiError> {
+        let mut guard = self.drafts.lock().expect("fake drafts lock");
+        let card = guard
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or(ApiError::DraftNotFound)?;
+        if card.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+            return Err(ApiError::NotBroOwner {
+                owner: card.owner_name.clone(),
+            });
+        }
+        if card.status.is_final() {
+            return Err(ApiError::DraftAlreadyFinalized);
+        }
+        if let Some(rev) = body.revision {
+            if rev != card.revision {
+                return Err(ApiError::DraftStale);
+            }
+        }
+        card.status = robroz_contract::DraftStatus::Discarded;
+        card.finalized_at = Some("2026-12-29T10:21:00Z".into());
+        card.updated_at = "2026-12-29T10:21:00Z".into();
+        Ok(card.clone())
+    }
+
+    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError> {
+        let bros = self.bros.lock().expect("fake bros lock");
+        if !bros.iter().any(|b| b.id == bot_id) {
+            return Err(ApiError::NotFound(copy_for_code("bro_not_found")));
+        }
+        drop(bros);
+        let map = self.bro_runtimes.lock().expect("fake bro_runtimes lock");
+        let isolation = map.get(bot_id).copied().unwrap_or_default();
+        Ok(robroz_contract::BroRuntime {
+            bot_id: bot_id.to_string(),
+            isolation,
+        })
+    }
+
+    fn patch_bro_runtime(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroRuntime,
+    ) -> Result<robroz_contract::BroRuntime, ApiError> {
+        let bros = self.bros.lock().expect("fake bros lock");
+        let bro = bros
+            .iter()
+            .find(|b| b.id == bot_id)
+            .ok_or_else(|| ApiError::NotFound(copy_for_code("bro_not_found")))?;
+        if bro.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+            return Err(ApiError::NotBroOwner { owner: None });
+        }
+        drop(bros);
+        self.bro_runtimes
+            .lock()
+            .expect("fake bro_runtimes lock")
+            .insert(bot_id.to_string(), body.isolation);
+        Ok(robroz_contract::BroRuntime {
+            bot_id: bot_id.to_string(),
+            isolation: body.isolation,
+        })
     }
 }
 
@@ -5501,5 +6018,492 @@ mod wave4_tests {
             coded_error(forbidden),
             Some(ApiError::NotBroOwner { .. })
         ));
+    }
+
+    #[test]
+    fn wave5_error_codes_have_localized_user_facing_copy() {
+        let codes = [
+            ("group_workdir_invalid", Text::HostGroupWorkdirInvalid),
+            ("draft_not_found", Text::HostDraftNotFound),
+            ("draft_stale", Text::HostDraftStale),
+            ("draft_already_finalized", Text::HostDraftAlreadyFinalized),
+            ("instruction_too_long", Text::HostInstructionTooLong),
+            ("not_group_creator", Text::HostNotGroupCreator),
+            ("not_group_member", Text::HostNotGroupMember),
+        ];
+        for locale in [robroz_ui::i18n::Locale::En, robroz_ui::i18n::Locale::Zh] {
+            let _guard = robroz_ui::i18n::scoped(locale);
+            let generic = robroz_ui::i18n::text_in(locale, Text::ClientRequestFailed);
+            for (code, key) in codes {
+                let copy = copy_for_code(code);
+                assert_eq!(copy, robroz_ui::i18n::text_in(locale, key));
+                assert_ne!(copy, generic);
+                assert!(!copy.contains(code));
+            }
+        }
+        for (code, expected) in [
+            ("group_workdir_invalid", ApiError::GroupWorkdirInvalid),
+            ("draft_not_found", ApiError::DraftNotFound),
+            ("draft_stale", ApiError::DraftStale),
+            ("draft_already_finalized", ApiError::DraftAlreadyFinalized),
+        ] {
+            let body = serde_json::json!({
+                "code": code,
+                "error": "raw backend detail",
+                "requestId": "req-secret-123"
+            });
+            let parsed = coded_error(&body.to_string()).expect("coded error");
+            assert_eq!(parsed, expected);
+            let reason = parsed.reason();
+            assert!(!reason.contains("raw backend detail"));
+            assert!(!reason.contains("req-secret-123"));
+        }
+    }
+
+    #[test]
+    fn wave5_fake_api_group_settings_validation_and_permissions() {
+        use robroz_contract::{GroupSettings, PatchGroupSettings, ReplyPolicy};
+        let api = FakeApi::new(vec![])
+            .with_group_settings(vec![GroupSettings::defaults("g-1")])
+            .with_non_creator_groups(vec!["g-ro".into()]);
+
+        let s = api.get_group_settings("g-1").unwrap();
+        assert_eq!(s.reply_policy, ReplyPolicy::AutoRoute);
+
+        // Invalid workdir -> GroupWorkdirInvalid
+        let bad = api.patch_group_settings(
+            "g-1",
+            &PatchGroupSettings {
+                workdir: Some(Some("../escape".into())),
+                ..Default::default()
+            },
+        );
+        assert_eq!(bad, Err(ApiError::GroupWorkdirInvalid));
+
+        // Valid update
+        let ok = api
+            .patch_group_settings(
+                "g-1",
+                &PatchGroupSettings {
+                    instructions: Some(Some("Keep answers crisp".into())),
+                    workdir: Some(Some("docs/site".into())),
+                    reply_policy: Some(ReplyPolicy::LeaderFirst),
+                },
+            )
+            .unwrap();
+        assert_eq!(ok.workdir.as_deref(), Some("docs/site"));
+        assert_eq!(ok.reply_policy, ReplyPolicy::LeaderFirst);
+
+        // Non-creator -> 403
+        let ro = api.patch_group_settings(
+            "g-ro",
+            &PatchGroupSettings {
+                reply_policy: Some(ReplyPolicy::MentionOnly),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(ro, Err(ApiError::Status(403, _))));
+    }
+
+    #[test]
+    fn wave5_fake_api_draft_lifecycle_stale_and_finalized() {
+        use robroz_contract::{
+            CreateDraft, DiscardDraftBody, DraftChannel, DraftStatus, PatchDraft, SendDraftBody,
+        };
+        let api = FakeApi::new(vec![]);
+        let created = api
+            .create_draft_card(
+                "g-1",
+                &CreateDraft {
+                    bot_id: "bot-ada".into(),
+                    channel: DraftChannel::Email,
+                    recipients: vec!["ops@example.com".into()],
+                    subject: Some("Hello".into()),
+                    body: "Plain text body".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.status, DraftStatus::Pending);
+
+        // Edit bumps revision to 2
+        let edited = api
+            .patch_draft_card(
+                &created.id,
+                &PatchDraft {
+                    revision: 1,
+                    channel: None,
+                    recipients: None,
+                    subject: None,
+                    body: Some("Edited body".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.revision, 2);
+
+        // Stale revision -> DraftStale
+        let stale = api.patch_draft_card(
+            &created.id,
+            &PatchDraft {
+                revision: 1,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("Outdated".into()),
+            },
+        );
+        assert_eq!(stale, Err(ApiError::DraftStale));
+
+        // Send once -> Sent
+        let sent = api
+            .send_draft_card(&created.id, &SendDraftBody { revision: Some(2) })
+            .unwrap();
+        assert_eq!(sent.status, DraftStatus::Sent);
+
+        // Second send or discard -> DraftAlreadyFinalized
+        assert_eq!(
+            api.send_draft_card(&created.id, &SendDraftBody { revision: Some(2) }),
+            Err(ApiError::DraftAlreadyFinalized)
+        );
+        assert_eq!(
+            api.discard_draft_card(&created.id, &DiscardDraftBody { revision: Some(2) }),
+            Err(ApiError::DraftAlreadyFinalized)
+        );
+
+        // Unknown draft -> DraftNotFound
+        assert_eq!(
+            api.send_draft_card("no-such-draft", &SendDraftBody::default()),
+            Err(ApiError::DraftNotFound)
+        );
+    }
+
+    #[test]
+    fn wave5_fake_api_bro_runtime_owner_only() {
+        use robroz_contract::{Bro, PatchBroRuntime, RuntimeIsolation};
+        let bros = vec![
+            Bro {
+                id: "bot-ada".into(),
+                name: "Ada".into(),
+                dm_group_id: Some("dm-ada".into()),
+                avatar: None,
+                owner_user_id: Some(FAKE_ME_ID.into()),
+            },
+            Bro {
+                id: "bot-bea".into(),
+                name: "Bea".into(),
+                dm_group_id: Some("dm-bea".into()),
+                avatar: None,
+                owner_user_id: Some("u-other".into()),
+            },
+        ];
+        let api = FakeApi::new(vec![]).with_chats(vec![], bros);
+        assert_eq!(
+            api.get_bro_runtime("bot-ada").unwrap().isolation,
+            RuntimeIsolation::GroupShared
+        );
+        let updated = api
+            .patch_bro_runtime(
+                "bot-ada",
+                &PatchBroRuntime {
+                    isolation: RuntimeIsolation::PerBot,
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.isolation, RuntimeIsolation::PerBot);
+
+        let forbidden = api.patch_bro_runtime(
+            "bot-bea",
+            &PatchBroRuntime {
+                isolation: RuntimeIsolation::PerBot,
+            },
+        );
+        assert!(matches!(forbidden, Err(ApiError::NotBroOwner { .. })));
+    }
+
+    #[test]
+    fn wave5_stale_draft_disables_send_and_edit_until_refreshed() {
+        use robroz_contract::{DraftStatus, PatchDraft, SendDraftBody};
+        use robroz_ui::cards::v048::DraftCardFormState;
+
+        let api = FakeApi::new(vec![]).with_drafts(crate::source::fake_draft_cards());
+        let card = api
+            .list_draft_cards("g-ops", Some(DraftStatus::Pending))
+            .unwrap()
+            .drafts
+            .into_iter()
+            .find(|d| d.id == "dr-1")
+            .unwrap();
+        let mut form = DraftCardFormState::default();
+        assert!(form.can_send_or_edit(&card));
+
+        // Another client changes the draft first.
+        api.patch_draft_card(
+            &card.id,
+            &PatchDraft {
+                revision: card.revision,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("Changed elsewhere".into()),
+            },
+        )
+        .unwrap();
+        let err = api
+            .send_draft_card(
+                &card.id,
+                &SendDraftBody {
+                    revision: Some(card.revision),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, ApiError::DraftStale);
+        form.mark_stale();
+
+        assert!(form.stale);
+        assert!(!form.can_send_or_edit(&card));
+        assert!(form.can_discard(&card));
+        form.start_edit(&card);
+        assert!(!form.editing);
+
+        // Still disabled while the refresh is in flight.
+        form.request_refresh();
+        assert!(!form.can_send_or_edit(&card));
+
+        let refreshed = api
+            .list_draft_cards("g-ops", None)
+            .unwrap()
+            .drafts
+            .into_iter()
+            .find(|d| d.id == card.id)
+            .unwrap();
+        form.finish_refresh();
+        assert!(!form.stale);
+        assert_eq!(refreshed.revision, card.revision + 1);
+        assert!(form.can_send_or_edit(&refreshed));
+        assert!(form.can_discard(&refreshed));
+        form.start_edit(&refreshed);
+        assert!(form.editing);
+    }
+
+    #[test]
+    #[ignore = "requires live Wave 5 robroz-host via ROBROZ_LIVE_HOST"]
+    fn wave5_http_api_against_real_host() {
+        use robroz_contract::{
+            CreateDraft, DiscardDraftBody, DraftChannel, DraftStatus, PatchBroRuntime, PatchDraft,
+            PatchGroupSettings, ReplyPolicy, RuntimeIsolation, SendDraftBody,
+            GROUP_INSTRUCTIONS_MAX_CHARS,
+        };
+        let host = std::env::var("ROBROZ_LIVE_HOST").expect("ROBROZ_LIVE_HOST");
+        let owner_token =
+            std::env::var("ROBROZ_LIVE_OWNER_TOKEN").expect("ROBROZ_LIVE_OWNER_TOKEN");
+        let foreign_draft =
+            std::env::var("ROBROZ_LIVE_FOREIGN_DRAFT").expect("ROBROZ_LIVE_FOREIGN_DRAFT");
+        let foreign_bot =
+            std::env::var("ROBROZ_LIVE_FOREIGN_BOT").expect("ROBROZ_LIVE_FOREIGN_BOT");
+        let group_id = std::env::var("ROBROZ_LIVE_GROUP_ID").expect("ROBROZ_LIVE_GROUP_ID");
+        let bot_id = std::env::var("ROBROZ_LIVE_BOT_ID").expect("ROBROZ_LIVE_BOT_ID");
+
+        let owner_api = HttpApi::new(crate::conn::Conn::new(host).with_token(Some(owner_token)));
+
+        // --- P4-1: Group settings ---
+        let defaults = owner_api
+            .get_group_settings(&group_id)
+            .expect("GET settings");
+        assert_eq!(defaults.group_id, group_id);
+        assert_eq!(defaults.reply_policy, ReplyPolicy::AutoRoute);
+
+        let patched = owner_api
+            .patch_group_settings(
+                &group_id,
+                &PatchGroupSettings {
+                    instructions: Some(Some("Keep responses concise".into())),
+                    workdir: Some(Some("docs/wave5".into())),
+                    reply_policy: Some(ReplyPolicy::LeaderFirst),
+                },
+            )
+            .expect("PATCH settings");
+        assert_eq!(
+            patched.instructions.as_deref(),
+            Some("Keep responses concise")
+        );
+        assert_eq!(patched.workdir.as_deref(), Some("docs/wave5"));
+        assert_eq!(patched.reply_policy, ReplyPolicy::LeaderFirst);
+
+        // Invalid workdir -> 400 group_workdir_invalid
+        let bad_wd = owner_api.patch_group_settings(
+            &group_id,
+            &PatchGroupSettings {
+                workdir: Some(Some("../escape".into())),
+                ..Default::default()
+            },
+        );
+        assert_eq!(bad_wd, Err(ApiError::GroupWorkdirInvalid));
+
+        // Instructions > 8000 -> 400 instruction_too_long
+        let too_long = owner_api.patch_group_settings(
+            &group_id,
+            &PatchGroupSettings {
+                instructions: Some(Some("x".repeat(GROUP_INSTRUCTIONS_MAX_CHARS + 1))),
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(too_long, Err(ApiError::BadRequest(_))),
+            "got {too_long:?}"
+        );
+
+        // Clear both optional fields with JSON null.
+        let cleared = owner_api
+            .patch_group_settings(
+                &group_id,
+                &PatchGroupSettings {
+                    instructions: Some(None),
+                    workdir: Some(None),
+                    reply_policy: None,
+                },
+            )
+            .expect("PATCH settings clear");
+        assert_eq!(cleared.instructions, None);
+        assert_eq!(cleared.workdir, None);
+        assert_eq!(owner_api.get_group_settings(&group_id).unwrap(), cleared);
+        println!("LIVE P4-1 ok");
+
+        // --- P4-2: Draft cards ---
+        let created = owner_api
+            .create_draft_card(
+                &group_id,
+                &CreateDraft {
+                    bot_id: bot_id.clone(),
+                    channel: DraftChannel::Email,
+                    recipients: vec!["ops@example.com".into()],
+                    subject: Some("Wave 5 Live Check".into()),
+                    body: "Hello from live HttpApi test".into(),
+                },
+            )
+            .expect("POST draft");
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.status, DraftStatus::Pending);
+
+        let listed = owner_api
+            .list_draft_cards(&group_id, None)
+            .expect("GET drafts");
+        assert!(listed.drafts.iter().any(|d| d.id == created.id));
+
+        // Draft belonging to a second user's bot -> 403 not_bro_owner
+        let foreign_edit = owner_api.patch_draft_card(
+            &foreign_draft,
+            &PatchDraft {
+                revision: 1,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("Not permitted".into()),
+            },
+        );
+        assert!(
+            matches!(foreign_edit, Err(ApiError::NotBroOwner { .. })),
+            "got {foreign_edit:?}"
+        );
+        assert!(matches!(
+            owner_api.send_draft_card(&foreign_draft, &SendDraftBody { revision: Some(1) }),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+        assert!(matches!(
+            owner_api.discard_draft_card(&foreign_draft, &DiscardDraftBody { revision: Some(1) }),
+            Err(ApiError::NotBroOwner { .. })
+        ));
+
+        // Owner edit -> revision 2
+        let edited = owner_api
+            .patch_draft_card(
+                &created.id,
+                &PatchDraft {
+                    revision: 1,
+                    channel: None,
+                    recipients: None,
+                    subject: None,
+                    body: Some("Edited live body".into()),
+                },
+            )
+            .expect("PATCH draft");
+        assert_eq!(edited.revision, 2);
+
+        // Stale revision -> 409 draft_stale
+        let stale = owner_api.patch_draft_card(
+            &created.id,
+            &PatchDraft {
+                revision: 1,
+                channel: None,
+                recipients: None,
+                subject: None,
+                body: Some("stale".into()),
+            },
+        );
+        assert_eq!(stale, Err(ApiError::DraftStale));
+
+        // Send once -> Sent
+        let sent = owner_api
+            .send_draft_card(&created.id, &SendDraftBody { revision: Some(2) })
+            .expect("POST draft send");
+        assert_eq!(sent.status, DraftStatus::Sent);
+
+        // Second send -> 409 draft_already_finalized
+        let send_again =
+            owner_api.send_draft_card(&created.id, &SendDraftBody { revision: Some(2) });
+        assert_eq!(send_again, Err(ApiError::DraftAlreadyFinalized));
+
+        // Create second draft and discard -> Discarded, then send -> 409 draft_already_finalized
+        let d2 = owner_api
+            .create_draft_card(
+                &group_id,
+                &CreateDraft {
+                    bot_id: bot_id.clone(),
+                    channel: DraftChannel::Slack,
+                    recipients: vec!["#ops".into()],
+                    subject: None,
+                    body: "Will be discarded".into(),
+                },
+            )
+            .expect("POST draft 2");
+        let discarded = owner_api
+            .discard_draft_card(&d2.id, &DiscardDraftBody { revision: Some(1) })
+            .expect("POST draft discard");
+        assert_eq!(discarded.status, DraftStatus::Discarded);
+        assert_eq!(
+            owner_api.send_draft_card(&d2.id, &SendDraftBody { revision: Some(1) }),
+            Err(ApiError::DraftAlreadyFinalized)
+        );
+
+        // Unknown draft -> 404 draft_not_found
+        assert_eq!(
+            owner_api.send_draft_card("nonexistent-draft-id", &SendDraftBody::default()),
+            Err(ApiError::DraftNotFound)
+        );
+
+        // --- P4-3: Bro runtime isolation ---
+        let rt0 = owner_api.get_bro_runtime(&bot_id).expect("GET bro runtime");
+        assert_eq!(rt0.isolation, RuntimeIsolation::GroupShared);
+
+        let rt1 = owner_api
+            .patch_bro_runtime(
+                &bot_id,
+                &PatchBroRuntime {
+                    isolation: RuntimeIsolation::PerBot,
+                },
+            )
+            .expect("PATCH bro runtime -> per_bot");
+        assert_eq!(rt1.isolation, RuntimeIsolation::PerBot);
+
+        // Non-owner PATCH -> 403 not_bro_owner
+        let rt_forbidden = owner_api.patch_bro_runtime(
+            &foreign_bot,
+            &PatchBroRuntime {
+                isolation: RuntimeIsolation::GroupShared,
+            },
+        );
+        assert!(
+            matches!(rt_forbidden, Err(ApiError::NotBroOwner { .. })),
+            "got {rt_forbidden:?}"
+        );
     }
 }

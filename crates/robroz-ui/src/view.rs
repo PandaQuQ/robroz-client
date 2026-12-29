@@ -170,6 +170,8 @@ pub enum Action {
     AvatarPageClose,
     /// Title capsule `…` in a DM you own: open that bro's avatar page.
     AvatarPageOpen,
+    /// Leave a bro's profile page.
+    BroProfileClose,
     /// Picker: shape `0..12` (create page draft, or a save on the avatar page).
     AvatarShape(u8),
     /// Picker: colour `0..10`.
@@ -549,6 +551,35 @@ pub enum Action {
     TriggerDelete(String),
     TriggerSecretCopy,
     TriggerSecretDismiss,
+    // Wave 5 (contract-v0.4.8) P4-1: channel / group settings
+    GroupSettingsInstructionsChanged(String),
+    GroupSettingsWorkdirChanged(String),
+    GroupSettingsReplyPolicySelected(robroz_contract::ReplyPolicy),
+    GroupSettingsSave,
+    // Wave 5 (contract-v0.4.8) P4-2: draft cards
+    DraftStartEdit(String),
+    DraftCancelEdit(String),
+    DraftEditRecipients {
+        id: String,
+        value: String,
+    },
+    DraftEditSubject {
+        id: String,
+        value: String,
+    },
+    DraftEditBody {
+        id: String,
+        value: String,
+    },
+    DraftSaveEdit(String),
+    DraftConfirmSend(String),
+    DraftDiscard(String),
+    DraftRefresh(String),
+    // Wave 5 (contract-v0.4.8) P4-3: per-bot runtime isolation
+    BroRuntimeSelect {
+        bot_id: String,
+        isolation: robroz_contract::RuntimeIsolation,
+    },
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -1272,13 +1303,43 @@ fn btn_padded<'a>(
     on_press: Option<Action>,
     pad_h: f32,
 ) -> Element<'a, Action> {
+    btn_sized(
+        t,
+        label,
+        look,
+        leading,
+        on_press,
+        pad_h,
+        ButtonLayout::default(),
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct ButtonLayout {
+    full: bool,
+    unavailable: bool,
+}
+
+fn btn_sized<'a>(
+    t: &Skin,
+    label: String,
+    look: Look,
+    leading: Leading,
+    on_press: Option<Action>,
+    pad_h: f32,
+    layout: ButtonLayout,
+) -> Element<'a, Action> {
     let t = *t;
+    let full = layout.full;
+    let unavailable = layout.unavailable;
+    let on_press = if unavailable { None } else { on_press };
     let enabled = on_press.is_some();
     let strong = matches!(
         look,
         Look::Primary | Look::Ink | Look::Selected | Look::Danger
     );
-    let faded_out = look == Look::Disabled
+    let faded_out = unavailable
+        || look == Look::Disabled
         || (!enabled && matches!(look, Look::Primary | Look::Ink | Look::Danger));
     let alpha = if faded_out {
         t.palette.disabled_alpha
@@ -1291,6 +1352,11 @@ fn btn_padded<'a>(
         _ => t.palette.text,
     };
     let fg_color = faded(fg, alpha);
+    let accessible_label = if unavailable {
+        label.clone()
+    } else {
+        String::new()
+    };
     let visual = move |hovered: bool| -> Element<'a, Action> {
         let mut content = row![]
             .spacing(t.metrics.check_gap)
@@ -1358,7 +1424,7 @@ fn btn_padded<'a>(
                     .color(faded(c.border2, alpha)),
             ),
         };
-        container(content)
+        let visual = container(content)
             .height(Length::Fixed(t.controls.button_h))
             .padding(Padding::from([0.0, pad_h]))
             .align_y(Alignment::Center)
@@ -1367,15 +1433,56 @@ fn btn_padded<'a>(
                 border: border.rounded(t.radii.button),
                 shadow: shadow(&t),
                 ..container::Style::default()
-            })
-            .into()
+            });
+        if full {
+            visual.width(Fill).align_x(Alignment::Center).into()
+        } else {
+            visual.into()
+        }
     };
     let shown: Element<'a, Action> = if enabled {
         hover(visual(false), visual(true))
     } else {
         visual(false)
     };
-    hit_area(&t, shown, None, t.controls.button_h, on_press)
+    let shown = if full {
+        let pad_v = ((t.controls.touch_target - t.controls.button_h) / 2.0).max(0.0);
+        button(shown)
+            .width(Fill)
+            .padding(Padding::from([pad_v, 0.0]))
+            .on_press_maybe(on_press)
+            .style(|_, _| button::Style {
+                background: None,
+                ..button::Style::default()
+            })
+            .into()
+    } else {
+        hit_area(&t, shown, None, t.controls.button_h, on_press)
+    };
+    if unavailable {
+        crate::disabled_button::unavailable(shown, &accessible_label)
+    } else {
+        shown
+    }
+}
+
+fn draft_button<'a>(
+    t: &Skin,
+    label: String,
+    look: Look,
+    on_press: Option<Action>,
+    full: bool,
+    unavailable: bool,
+) -> Element<'a, Action> {
+    btn_sized(
+        t,
+        label,
+        look,
+        Leading::None,
+        on_press,
+        t.controls.button_px,
+        ButtonLayout { full, unavailable },
+    )
 }
 
 fn buttons_row<'a>(t: &Skin, items: Vec<Element<'a, Action>>) -> Element<'a, Action> {
@@ -7649,6 +7756,32 @@ pub struct GroupProfile<'a> {
     pub copied: bool,
     pub menu_open: bool,
     pub scale: f32,
+    pub settings: Option<&'a crate::cards::v048::GroupSettingsState>,
+}
+
+pub(crate) fn bro_avatar_row<'a>(t: &Skin, scale: f32) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let t_copy = *t;
+    container(profile_card_row(
+        t,
+        crate::icons::Glyph::Pencil,
+        Key::AvatarTitle.into(),
+        String::new(),
+        scale,
+        Some(Action::AvatarPageOpen),
+    ))
+    .width(Fill)
+    .max_width(h::PROFILE_CARD_MAX)
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.surface).into()),
+        border: Border {
+            color: color(t_copy.palette.border2),
+            width: 1.0,
+            radius: h::CARD_R.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn profile_card_row<'a>(
@@ -7901,8 +8034,25 @@ pub fn group_profile_page<'a>(t: &Skin, p: GroupProfile<'a>) -> Element<'a, Acti
         top: h::PROFILE_CARD_GAP,
         left: h::PROFILE_SIDE,
         right: h::PROFILE_SIDE,
-        bottom: h::PROFILE_SIDE,
+        bottom: if p.settings.is_some() {
+            12.0
+        } else {
+            h::PROFILE_SIDE
+        },
     }));
+    if let Some(settings) = p.settings {
+        col = col.push(
+            container(group_settings_card(&t, settings, p.can_manage))
+                .width(Fill)
+                .center_x(Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    left: h::PROFILE_SIDE,
+                    right: h::PROFILE_SIDE,
+                    bottom: h::PROFILE_SIDE,
+                }),
+        );
+    }
     let page = scrollable(col).height(Fill).width(Fill);
     if p.menu_open {
         iced::widget::stack![
@@ -10510,6 +10660,810 @@ pub fn routine_proposal_card<'a>(
                 radius: 10.0.into(),
             },
             ..Default::default()
+        })
+        .into()
+}
+
+// ---------- Wave 5 (contract-v0.4.8) P4-1 & P4-2 ----------
+
+fn wave5_input_style(t: Skin) -> impl Fn(&IcedTheme, text_input::Status) -> text_input::Style {
+    let radius = t.chrome.map_or(6.0, |c| c.field_radius);
+    let bw = t.chrome.map_or(1.0, |c| c.field_border);
+    move |_, status| {
+        let border = match status {
+            text_input::Status::Focused { .. } => t.palette.focus,
+            _ => t.palette.border2,
+        };
+        let sel = t.palette.selection;
+        text_input::Style {
+            background: color(t.palette.window).into(),
+            border: Border {
+                color: color(border),
+                width: bw,
+                radius: radius.into(),
+            },
+            icon: color(t.palette.text2),
+            placeholder: color(t.palette.text3),
+            value: color(t.palette.text),
+            selection: faded(sel.rgb, sel.alpha),
+        }
+    }
+}
+
+/// Circular radio indicator in brand vermilion (never system blue).
+pub(crate) fn radio_dot<'a>(t: Skin, selected: bool) -> Element<'a, Action> {
+    let outer_color = if selected {
+        t.palette.accent_strong
+    } else {
+        t.palette.border2
+    };
+    let inner: Element<'a, Action> = if selected {
+        container(
+            Space::new()
+                .width(Length::Fixed(8.0))
+                .height(Length::Fixed(8.0)),
+        )
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.accent_strong).into()),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+    } else {
+        Space::new()
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0))
+            .into()
+    };
+    container(inner)
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.surface).into()),
+            border: Border {
+                color: color(outer_color),
+                width: 1.5,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Wave 5 P4-1: Channel / group settings card on `GroupProfile`.
+/// - Creators / admins see editable controls + Save button.
+/// - Non-creators see read-only display with no interactive controls.
+pub fn group_settings_card<'a>(
+    t: &Skin,
+    state: &'a crate::cards::v048::GroupSettingsState,
+    can_manage: bool,
+) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let t_copy = *t;
+    let label_gap = t.chrome.map_or(4.0, |c| c.field_label_gap);
+    let group_gap = t.chrome.map_or(14.0, |c| c.field_group_gap);
+    let save_h = t.chrome.map_or(32.0, |c| c.save_h);
+    let warn_col = wave4_warning_color(t);
+
+    let mut header = row![text(Key::GroupSettingsTitle)
+        .size(14)
+        .font(semibold())
+        .color(color(t.palette.text))]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    if !can_manage {
+        header = header.push(Space::new().width(Fill)).push(
+            container(
+                text(Key::GroupSettingsReadOnlyHint)
+                    .size(11.5)
+                    .color(color(t.palette.text3)),
+            )
+            .padding(Padding::from([2.0, 8.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.sunken).into()),
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    // 1. Shared instructions + char counter (max 8000)
+    let count = state.instructions_char_count();
+    let over_limit = state.instructions_over_limit();
+    let counter_col = if over_limit {
+        warn_col
+    } else {
+        color(t.palette.text3)
+    };
+    let mut inst_header = row![text(Key::GroupSettingsInstructionsLabel)
+        .size(12.5)
+        .font(semibold())
+        .color(color(t.palette.text2))
+        .width(Fill)]
+    .align_y(Alignment::Center)
+    .width(Fill);
+    if can_manage {
+        inst_header = inst_header.push(
+            text(Key::GroupSettingsInstructionsCounter.fill(&[&count]))
+                .size(11.5)
+                .font(Font::MONOSPACE)
+                .color(counter_col),
+        );
+    }
+    let mut inst_col = column![inst_header].spacing(label_gap).width(Fill);
+    if can_manage {
+        let mut inp = text_input(
+            Key::GroupSettingsInstructionsPlaceholder.as_str(),
+            &state.instructions_draft,
+        )
+        .size(13)
+        .padding(Padding::from([8.0, 10.0]))
+        .style(wave5_input_style(t_copy));
+        if !state.saving {
+            inp = inp.on_input(Action::GroupSettingsInstructionsChanged);
+        }
+        inst_col = inst_col.push(inp);
+        if over_limit {
+            inst_col = inst_col.push(
+                text(Key::GroupSettingsInstructionsTooLong)
+                    .size(11.5)
+                    .color(warn_col),
+            );
+        }
+    } else {
+        let val = if state.instructions_draft.trim().is_empty() {
+            crate::i18n::t(Key::GroupSettingsUnset).to_string()
+        } else {
+            state.instructions_draft.clone()
+        };
+        let val_col = if state.instructions_draft.trim().is_empty() {
+            color(t.palette.text3)
+        } else {
+            color(t.palette.text)
+        };
+        inst_col = inst_col.push(text(val).size(13).color(val_col).width(Fill));
+    }
+
+    // 2. Relative workdir (monospace input + relative-path hint)
+    let wd_valid = state.workdir_valid();
+    let mut wd_col = column![text(Key::GroupSettingsWorkdirLabel)
+        .size(12.5)
+        .font(semibold())
+        .color(color(t.palette.text2))]
+    .spacing(label_gap)
+    .width(Fill);
+    if can_manage {
+        let mut inp = text_input(
+            Key::GroupSettingsWorkdirPlaceholder.as_str(),
+            &state.workdir_draft,
+        )
+        .font(Font::MONOSPACE)
+        .size(13)
+        .padding(Padding::from([8.0, 10.0]))
+        .style(wave5_input_style(t_copy));
+        if !state.saving {
+            inp = inp.on_input(Action::GroupSettingsWorkdirChanged);
+        }
+        wd_col = wd_col.push(inp);
+    } else {
+        let val = if state.workdir_draft.trim().is_empty() {
+            crate::i18n::t(Key::GroupSettingsUnset).to_string()
+        } else {
+            state.workdir_draft.clone()
+        };
+        let val_col = if state.workdir_draft.trim().is_empty() {
+            color(t.palette.text3)
+        } else {
+            color(t.palette.text)
+        };
+        wd_col = wd_col.push(
+            text(val)
+                .size(13)
+                .font(Font::MONOSPACE)
+                .color(val_col)
+                .width(Fill),
+        );
+    }
+    if can_manage {
+        wd_col = wd_col.push(
+            text(Key::GroupSettingsWorkdirHint)
+                .size(11.5)
+                .color(color(t.palette.text3)),
+        );
+    }
+    if !wd_valid {
+        wd_col = wd_col.push(
+            text(Key::HostGroupWorkdirInvalid)
+                .size(11.5)
+                .font(semibold())
+                .color(warn_col),
+        );
+    }
+
+    // 3. Reply policy 3-option radio group, each with a one-line explanation
+    let mut policy_col = column![text(Key::GroupSettingsReplyPolicyLabel)
+        .size(12.5)
+        .font(semibold())
+        .color(color(t.palette.text2))]
+    .spacing(6)
+    .width(Fill);
+
+    for policy in crate::cards::v048::REPLY_POLICIES {
+        let selected = state.reply_policy_draft == policy;
+        let (title_key, desc_key) = crate::cards::v048::reply_policy_copy(policy);
+        let row_body = row![
+            container(radio_dot(t_copy, selected)).padding(Padding {
+                top: 2.0,
+                ..Padding::ZERO
+            }),
+            column![
+                text(title_key)
+                    .size(13)
+                    .font(if selected { semibold() } else { regular() })
+                    .color(color(t.palette.text)),
+                text(desc_key).size(11.5).color(color(t.palette.text3)),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Start)
+        .width(Fill);
+
+        let border_col = if selected {
+            t_copy.palette.accent_strong
+        } else {
+            t_copy.palette.border
+        };
+        let fill_col = if selected {
+            t_copy.palette.control_checked
+        } else {
+            t_copy.palette.window
+        };
+
+        if can_manage {
+            let mut opt_btn = button(
+                container(row_body)
+                    .width(Fill)
+                    .padding(Padding::from([8.0, 10.0])),
+            )
+            .padding(0)
+            .width(Fill)
+            .style(move |_, st| {
+                let bg = match st {
+                    button::Status::Hovered if !selected => t_copy.palette.control_hover,
+                    _ => fill_col,
+                };
+                button::Style {
+                    background: Some(color(bg).into()),
+                    text_color: color(t_copy.palette.text),
+                    border: Border {
+                        color: color(border_col),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    shadow: IcedShadow::default(),
+                    snap: false,
+                }
+            });
+            if !state.saving {
+                opt_btn = opt_btn.on_press(Action::GroupSettingsReplyPolicySelected(policy));
+            }
+            policy_col = policy_col.push(opt_btn);
+        }
+    }
+
+    if !can_manage {
+        let (title_key, desc_key) = crate::cards::v048::reply_policy_copy(state.reply_policy_draft);
+        policy_col = policy_col.push(
+            container(
+                column![
+                    text(title_key)
+                        .size(13)
+                        .font(bold())
+                        .color(color(t.palette.text)),
+                    text(desc_key).size(12).color(color(t.palette.text2)),
+                ]
+                .spacing(4)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding::from([10.0, 12.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.sunken).into()),
+                border: Border {
+                    color: color(t_copy.palette.border),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    let mut body = column![header, inst_col, wd_col, policy_col]
+        .spacing(group_gap)
+        .width(Fill);
+
+    if let Some(err) = state.error.as_deref() {
+        body = body.push(
+            text(err.to_string())
+                .size(12)
+                .font(semibold())
+                .color(warn_col),
+        );
+    }
+
+    if can_manage {
+        let can_save = state.can_save(can_manage);
+        let btn_label = if state.saving {
+            crate::i18n::t(Key::GroupSettingsSaving)
+        } else {
+            crate::i18n::t(Key::GroupSettingsSave)
+        };
+        let mut save_btn = button(
+            container(
+                text(btn_label)
+                    .size(13)
+                    .font(semibold())
+                    .color(color(t.palette.on_accent)),
+            )
+            .height(Length::Fixed(save_h))
+            .align_y(Alignment::Center)
+            .padding(Padding::from([0.0, 14.0])),
+        )
+        .padding(0)
+        .style(move |_, st| {
+            let alpha = if can_save { 1.0 } else { 0.45 };
+            let base = match st {
+                button::Status::Pressed if can_save => t_copy.palette.accent_pressed,
+                _ => t_copy.palette.accent_strong,
+            };
+            button::Style {
+                background: Some(faded(base, alpha).into()),
+                text_color: faded(t_copy.palette.on_accent, alpha),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                shadow: IcedShadow::default(),
+                snap: false,
+            }
+        });
+        if can_save {
+            save_btn = save_btn.on_press(Action::GroupSettingsSave);
+        }
+
+        let mut footer = row![save_btn].spacing(10).align_y(Alignment::Center);
+        if state.saved && !state.saving {
+            footer = footer.push(
+                text(Key::GroupSettingsSaved)
+                    .size(12)
+                    .color(color(t.status.done)),
+            );
+        }
+        body = body.push(footer);
+    }
+
+    container(body)
+        .width(Fill)
+        .max_width(h::PROFILE_CARD_MAX)
+        .padding(Padding::from([16.0, 16.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: color(t_copy.palette.border2),
+                width: 1.0,
+                radius: h::CARD_R.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Wave 5 P4-2: In-chat Draft Card (`DraftCard`) for external send approval.
+/// - Shows send target (channel + recipients, optional subject) and `revision` at top.
+/// - Body is untrusted external content: rendered strictly as plain text (no markdown links).
+/// - In-place editing for bro owner; bottom actions: 「丢弃」「编辑」「确认发送」 (owner only).
+/// - Sent / discarded: entire card greyed read-only with terminal badge, all buttons hidden.
+/// - 409 `draft_stale`: dark vermilion (#9f4217) banner at card top with Refresh button.
+/// - Send is one-shot: button disabled immediately on click, never auto-retried.
+pub fn draft_card<'a>(
+    t: &Skin,
+    card: &'a robroz_contract::DraftCard,
+    form: &'a crate::cards::v048::DraftCardFormState,
+    is_owner: bool,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let is_final = card.status.is_final();
+    let bg = color(if is_final {
+        t.palette.sunken
+    } else {
+        t.palette.surface
+    });
+    let bd = color(t.palette.border);
+    let primary_text = color(if is_final {
+        t.palette.text3
+    } else {
+        t.palette.text
+    });
+    let secondary_text = color(if is_final {
+        t.palette.text3
+    } else {
+        t.palette.text2
+    });
+    let muted = color(t.palette.text3);
+    let warn_col = wave4_warning_color(t);
+
+    let mut col = column![].spacing(8).width(Fill);
+
+    // 409 draft_stale banner at top of card (dark vermilion #9f4217 on light)
+    if form.stale && !is_final {
+        let refresh_btn = compact_action_btn(
+            t_copy,
+            crate::i18n::t(Key::DraftCardRefresh).to_string(),
+            !form.is_busy() && !form.refreshing,
+            Action::DraftRefresh(card.id.clone()),
+        );
+        col = col.push(
+            container(
+                row![
+                    text(Key::DraftCardStaleBanner)
+                        .size(12)
+                        .font(semibold())
+                        .color(warn_col)
+                        .width(Fill),
+                    refresh_btn,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding::from([6.0, 10.0]))
+            .style(move |_| container::Style {
+                background: Some(faded(t_copy.palette.accent_pressed, 0.08).into()),
+                border: Border {
+                    color: warn_col,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    // Header: bot name + title + revision badge + status pill
+    let rev_text = Key::DraftCardRevision.fill(&[&card.revision]);
+    let status_key = crate::cards::v048::draft_status_key(card.status);
+    let status_pill_bg = match card.status {
+        robroz_contract::DraftStatus::Pending => faded(t.palette.accent_strong, 0.12),
+        robroz_contract::DraftStatus::Sent => faded(t.status.done, 0.14),
+        robroz_contract::DraftStatus::Discarded => color(t.palette.border),
+    };
+    let status_pill_fg = match card.status {
+        robroz_contract::DraftStatus::Pending => color(t.palette.accent_pressed),
+        robroz_contract::DraftStatus::Sent => color(t.status.done),
+        robroz_contract::DraftStatus::Discarded => muted,
+    };
+
+    let rev_badge = container(
+        text(rev_text)
+            .size(11)
+            .font(Font::MONOSPACE)
+            .color(muted)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([2.0, 6.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.sunken).into()),
+        border: Border {
+            color: bd,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..container::Style::default()
+    });
+
+    let status_badge = container(
+        text(status_key)
+            .size(11)
+            .font(semibold())
+            .color(status_pill_fg)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([2.0, 7.0]))
+    .style(move |_| container::Style {
+        background: Some(status_pill_bg.into()),
+        border: Border {
+            radius: 999.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let title_el = text(format!(
+        "{} · {}",
+        card.bot_name,
+        crate::i18n::t(Key::DraftCardTitle)
+    ))
+    .size(13)
+    .font(semibold())
+    .color(primary_text);
+
+    let header: Element<'a, Action> = if narrow {
+        column![
+            title_el,
+            row![rev_badge, status_badge]
+                .spacing(6)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(4)
+        .width(Fill)
+        .into()
+    } else {
+        row![title_el, Space::new().width(Fill), rev_badge, status_badge,]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into()
+    };
+    col = col.push(header);
+
+    // Send target row: channel badge + recipients
+    let ch_key = crate::cards::v048::draft_channel_key(card.content.channel);
+    let ch_pill = container(
+        text(ch_key)
+            .size(11)
+            .font(semibold())
+            .color(secondary_text)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([2.0, 7.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.window).into()),
+        border: Border {
+            color: bd,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..container::Style::default()
+    });
+
+    if form.editing && is_owner && !is_final {
+        let id = card.id.clone();
+        let id_r = id.clone();
+        let id_s = id.clone();
+        let id_b = id.clone();
+
+        let rec_input = text_input(
+            Key::DraftCardRecipientsPlaceholder.as_str(),
+            &form.recipients_input,
+        )
+        .size(12.5)
+        .padding(Padding::from([6.0, 8.0]))
+        .style(wave5_input_style(t_copy))
+        .on_input(move |value| Action::DraftEditRecipients {
+            id: id_r.clone(),
+            value,
+        });
+
+        let subj_input = text_input(
+            Key::DraftCardSubjectPlaceholder.as_str(),
+            &form.subject_input,
+        )
+        .size(12.5)
+        .padding(Padding::from([6.0, 8.0]))
+        .style(wave5_input_style(t_copy))
+        .on_input(move |value| Action::DraftEditSubject {
+            id: id_s.clone(),
+            value,
+        });
+
+        let body_input = text_input(Key::DraftCardBodyPlaceholder.as_str(), &form.body_input)
+            .size(13)
+            .padding(Padding::from([8.0, 10.0]))
+            .style(wave5_input_style(t_copy))
+            .on_input(move |value| Action::DraftEditBody {
+                id: id_b.clone(),
+                value,
+            });
+
+        col = col.push(
+            column![
+                row![
+                    ch_pill,
+                    text(Key::DraftCardTargetLabel).size(11.5).color(muted)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                rec_input,
+                text(Key::DraftCardSubjectLabel).size(11.5).color(muted),
+                subj_input,
+                text(Key::DraftCardBodyLabel).size(11.5).color(muted),
+                body_input,
+            ]
+            .spacing(6)
+            .width(Fill),
+        );
+
+        let can_save = !form.is_busy() && form.build_patch(card).is_some();
+        let save_btn = btn(
+            t,
+            Key::DraftCardSaveEdit.into(),
+            Look::Primary,
+            Leading::None,
+            can_save.then_some(Action::DraftSaveEdit(card.id.clone())),
+        );
+        let cancel_btn = btn(
+            t,
+            Key::DraftCardCancelEdit.into(),
+            Look::Secondary,
+            Leading::None,
+            (!form.is_busy()).then_some(Action::DraftCancelEdit(card.id.clone())),
+        );
+        col = col.push(
+            row![save_btn, cancel_btn]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        );
+    } else {
+        // Read view: target (channel + recipients) + optional subject + plain-text body
+        let target_text = card.content.recipients.join(", ");
+        col = col.push(
+            row![
+                ch_pill,
+                text(format!(
+                    "{}: {}",
+                    crate::i18n::t(Key::DraftCardTargetLabel),
+                    target_text
+                ))
+                .size(12.5)
+                .color(secondary_text)
+                .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        );
+
+        if let Some(subj) = card.content.subject.as_deref() {
+            if !subj.trim().is_empty() {
+                col = col.push(
+                    text(format!(
+                        "{}: {}",
+                        crate::i18n::t(Key::DraftCardSubjectLabel),
+                        subj
+                    ))
+                    .size(12.5)
+                    .font(semibold())
+                    .color(primary_text),
+                );
+            }
+        }
+
+        // Untrusted external draft body: strictly plain text, never parsed as markdown.
+        col = col.push(
+            container(text(card.content.body.clone()).size(13).color(primary_text))
+                .width(Fill)
+                .padding(Padding::from([8.0, 10.0]))
+                .style(move |_| container::Style {
+                    background: Some(
+                        color(if is_final {
+                            t_copy.palette.sunken
+                        } else {
+                            t_copy.palette.window
+                        })
+                        .into(),
+                    ),
+                    border: Border {
+                        color: bd,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        );
+
+        if !is_final {
+            col = col.push(text(Key::DraftCardUntrustedHint).size(11).color(muted));
+        }
+
+        // Inline error (never raw backend message or requestId)
+        if let Some(err) = form.error.as_deref() {
+            col = col.push(
+                text(err.to_string())
+                    .size(12)
+                    .font(semibold())
+                    .color(warn_col),
+            );
+        }
+
+        // Bottom actions: hidden when sent/discarded; owner-only when pending.
+        if !is_final {
+            if is_owner {
+                let discard_btn = btn(
+                    t,
+                    Key::DraftCardDiscard.into(),
+                    Look::Secondary,
+                    Leading::None,
+                    form.can_discard(card)
+                        .then(|| Action::DraftDiscard(card.id.clone())),
+                );
+                let edit_btn = draft_button(
+                    t,
+                    Key::DraftCardEdit.into(),
+                    Look::Secondary,
+                    form.can_send_or_edit(card)
+                        .then(|| Action::DraftStartEdit(card.id.clone())),
+                    false,
+                    form.stale,
+                );
+                let send_label = if form.sending {
+                    Key::DraftCardSending.into()
+                } else {
+                    Key::DraftCardConfirmSend.into()
+                };
+                let send_action = form
+                    .can_send_or_edit(card)
+                    .then(|| Action::DraftConfirmSend(card.id.clone()));
+                let send_btn = draft_button(
+                    t,
+                    send_label,
+                    Look::Primary,
+                    send_action,
+                    narrow,
+                    form.stale,
+                );
+                let actions: Element<'a, Action> = if narrow {
+                    column![
+                        row![discard_btn, edit_btn]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        send_btn,
+                    ]
+                    .spacing(6)
+                    .width(Fill)
+                    .into()
+                } else {
+                    row![discard_btn, edit_btn, Space::new().width(Fill), send_btn]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Fill)
+                        .into()
+                };
+                col = col.push(actions);
+            } else {
+                col = col.push(
+                    text(Key::DraftCardOwnerOnlyHint.fill(&[&card.bot_name]))
+                        .size(11.5)
+                        .color(muted),
+                );
+            }
+        }
+    }
+
+    container(col)
+        .width(Fill)
+        .padding(Padding::from([12.0, 14.0]))
+        .style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: t_copy.radii.card.into(),
+            },
+            ..container::Style::default()
         })
         .into()
 }

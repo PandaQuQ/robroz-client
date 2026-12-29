@@ -664,7 +664,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5645,7 +5645,7 @@ dependencies = [
 name = "robroz-card"
 version = "0.4.0"
 dependencies = [
- "robroz-contract 0.3.0",
+ "robroz-contract 0.4.0",
 ]
 
 [[package]]
@@ -5658,7 +5658,7 @@ dependencies = [
  "keyring",
  "png",
  "robroz-card",
- "robroz-contract 0.3.0",
+ "robroz-contract 0.4.0",
  "robroz-host",
  "robroz-skin-macos",
  "robroz-ui",
@@ -5681,8 +5681,8 @@ dependencies = [
 
 [[package]]
 name = "robroz-contract"
-version = "0.3.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.7#4030331cf419e5a2975c8ea5d97b6f5dec5c59c0"
+version = "0.4.0"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.8#43f9479d6e3ccfb5f1386d4d9907c7ea6def3ce8"
 dependencies = [
  "serde",
  "serde_json",
@@ -5730,7 +5730,7 @@ name = "robroz-mobile"
 version = "0.4.0"
 dependencies = [
  "robroz-card",
- "robroz-contract 0.3.0",
+ "robroz-contract 0.4.0",
  "robroz-tokens",
  "robroz-ui",
  "serde",
@@ -5788,7 +5788,7 @@ dependencies = [
  "chrono",
  "iced",
  "robroz-card",
- "robroz-contract 0.3.0",
+ "robroz-contract 0.4.0",
  "robroz-tokens",
  "serde",
  "serde_json",

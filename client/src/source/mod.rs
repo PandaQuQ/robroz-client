@@ -12,8 +12,9 @@ mod http;
 pub mod stream;
 
 pub use fake::{
-    fake_active_schedule_runs, fake_chats, fake_rerunnable_tasks, fake_routine_proposals,
-    fake_schedule_runs, fake_schedules, fake_triggers, FakeSource, DRAFT_BODY, FAKE_NOW,
+    fake_active_schedule_runs, fake_bro_runtimes, fake_chats, fake_draft_cards,
+    fake_group_settings, fake_rerunnable_tasks, fake_routine_proposals, fake_schedule_runs,
+    fake_schedules, fake_triggers, FakeSource, DRAFT_BODY, FAKE_NOW,
 };
 pub use fake_approvals::{approvals_chats, approvals_source};
 pub use fake_codes::{codes_chats, codes_source};

@@ -1536,5 +1536,123 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::WebhookSecretWarning => "Cannot be viewed again after closing",
         // Needs UI review.
         Key::WebhookSecretSavedBtn => "I've saved it",
+        // Needs UI review.
+        Key::HostGroupWorkdirInvalid => "Working directory must be a relative path inside the group workspace",
+        // Needs UI review.
+        Key::HostDraftNotFound => "Draft card not found",
+        // Needs UI review.
+        Key::HostDraftStale => "Draft card was updated — please refresh and try again",
+        // Needs UI review.
+        Key::HostDraftAlreadyFinalized => "Draft card is already sent or discarded",
+        // Needs UI review.
+        Key::GroupSettingsTitle => "Channel settings",
+        // Needs UI review.
+        Key::GroupSettingsReadOnlyHint => "Only the group creator or an admin can edit",
+        // Needs UI review.
+        Key::GroupSettingsInstructionsLabel => "Shared instructions",
+        // Needs UI review.
+        Key::GroupSettingsInstructionsPlaceholder => "Shared instructions for all bros in this channel (leave blank to clear)",
+        // Needs UI review.
+        Key::GroupSettingsInstructionsCounter => "{0} / 8000",
+        // Needs UI review.
+        Key::GroupSettingsInstructionsTooLong => "Exceeds the 8,000-character limit",
+        // Needs UI review.
+        Key::GroupSettingsWorkdirLabel => "Working directory",
+        // Needs UI review.
+        Key::GroupSettingsWorkdirPlaceholder => "e.g. docs or projects/site",
+        // Needs UI review.
+        Key::GroupSettingsWorkdirHint => "Relative paths only (no leading / or ..); leave blank for group root",
+        // Needs UI review.
+        Key::GroupSettingsReplyPolicyLabel => "Reply policy",
+        // Needs UI review.
+        Key::GroupSettingsPolicyAutoRoute => "Auto route (default)",
+        // Needs UI review.
+        Key::GroupSettingsPolicyAutoRouteDesc => "When no bro is @mentioned, automatically picks the best bro to reply",
+        // Needs UI review.
+        Key::GroupSettingsPolicyLeaderFirst => "Leader first",
+        // Needs UI review.
+        Key::GroupSettingsPolicyLeaderFirstDesc => "Group leader replies when no bro is @mentioned; falls back to auto route if none",
+        // Needs UI review.
+        Key::GroupSettingsPolicyMentionOnly => "Mention only",
+        // Needs UI review.
+        Key::GroupSettingsPolicyMentionOnlyDesc => "Only replies when a message starts with @bro; other messages stay quiet",
+        // Needs UI review.
+        Key::GroupSettingsSave => "Save settings",
+        // Needs UI review.
+        Key::GroupSettingsSaving => "Saving…",
+        // Needs UI review.
+        Key::GroupSettingsSaved => "Saved",
+        // Needs UI review.
+        Key::GroupSettingsUnset => "Not set",
+        // Needs UI review.
+        Key::DraftCardTitle => "Outgoing draft",
+        // Needs UI review.
+        Key::DraftCardRevision => "Rev #{0}",
+        // Needs UI review.
+        Key::DraftChannelEmail => "Email",
+        // Needs UI review.
+        Key::DraftChannelSlack => "Slack",
+        // Needs UI review.
+        Key::DraftChannelMessage => "Message",
+        // Needs UI review.
+        Key::DraftChannelWebhook => "Webhook",
+        // Needs UI review.
+        Key::DraftCardTargetLabel => "Send to",
+        // Needs UI review.
+        Key::DraftCardSubjectLabel => "Subject",
+        // Needs UI review.
+        Key::DraftCardBodyLabel => "Body",
+        // Needs UI review.
+        Key::DraftCardUntrustedHint => "External draft content — review before sending",
+        // Needs UI review.
+        Key::DraftCardEdit => "Edit",
+        // Needs UI review.
+        Key::DraftCardUnavailable => "unavailable",
+        // Needs UI review.
+        Key::DraftCardDiscard => "Discard",
+        // Needs UI review.
+        Key::DraftCardConfirmSend => "Confirm send",
+        // Needs UI review.
+        Key::DraftCardSending => "Sending…",
+        // Needs UI review.
+        Key::DraftCardSaveEdit => "Save changes",
+        // Needs UI review.
+        Key::DraftCardCancelEdit => "Cancel",
+        // Needs UI review.
+        Key::DraftCardRefresh => "Refresh",
+        // Needs UI review.
+        Key::DraftCardStatusPending => "Pending",
+        // Needs UI review.
+        Key::DraftCardStatusSent => "Sent",
+        // Needs UI review.
+        Key::DraftCardStatusDiscarded => "Discarded",
+        // Needs UI review.
+        Key::DraftCardStaleBanner => "Content updated — please refresh for the latest draft",
+        // Needs UI review.
+        Key::DraftCardOwnerOnlyHint => "Only {0}'s owner can edit, send, or discard",
+        // Needs UI review.
+        Key::DraftCardRecipientsPlaceholder => "Recipients or target (comma-separated)",
+        // Needs UI review.
+        Key::DraftCardSubjectPlaceholder => "Subject (optional, leave blank to clear)",
+        // Needs UI review.
+        Key::DraftCardBodyPlaceholder => "Message body",
+        // Needs UI review.
+        Key::BroRuntimeTitle => "Runtime isolation",
+        // Needs UI review.
+        Key::BroRuntimeScopeNote => "Applies only to tasks started after this change; running tasks are unaffected",
+        // Needs UI review.
+        Key::BroRuntimeGroupShared => "Group shared (default)",
+        // Needs UI review.
+        Key::BroRuntimeGroupSharedDesc => "Shares the group workspace directory and runtime with other bros in the group",
+        // Needs UI review.
+        Key::BroRuntimePerBot => "Per-bot isolated",
+        // Needs UI review.
+        Key::BroRuntimePerBotDesc => "Gives this bro its own isolated runtime and dedicated workspace",
+        // Needs UI review.
+        Key::BroRuntimeReadOnlyHint => "Only this bro's owner can change runtime isolation",
+        // Needs UI review.
+        Key::BroRuntimeSaving => "Saving…",
+        // Needs UI review.
+        Key::BroRuntimeSaved => "Saved",
     }
 }

@@ -128,6 +128,10 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::TRIGGER_NOT_FOUND, Key::HostTriggerNotFound),
     (ht::TRIGGER_DISABLED, Key::HostTriggerDisabled),
     (ht::QUIET_HOURS_INVALID, Key::HostQuietHoursInvalid),
+    (ht::GROUP_WORKDIR_INVALID, Key::HostGroupWorkdirInvalid),
+    (ht::DRAFT_NOT_FOUND, Key::HostDraftNotFound),
+    (ht::DRAFT_STALE, Key::HostDraftStale),
+    (ht::DRAFT_ALREADY_FINALIZED, Key::HostDraftAlreadyFinalized),
     (ht::WEBHOOK_BAD_SIGNATURE, Key::HostWebhookBadSignature),
     (
         ht::WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW,

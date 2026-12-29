@@ -30,6 +30,7 @@ pub mod tasks;
 pub mod threads;
 pub mod v046;
 pub mod v047;
+pub mod v048;
 
 use robroz_contract::{ApprovalAction, ApprovalDecision, ChoiceOption, Event};
 
