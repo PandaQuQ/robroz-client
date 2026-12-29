@@ -93,7 +93,7 @@ The API, cards, permissions, approvals, memory, skills, search, MCP and the host
 
 ## Status
 
-The latest release is [v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0), a pre-release built against `contract-v0.4.7`; see [CHANGELOG.md](CHANGELOG.md). It is compatible with the [v0.4.0 host](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0) and adds routine run history, run now, routine proposal card editing, task rerun and webhook trigger management ([#60](https://github.com/PandaQuQ/robroz-client/pull/60)). v0.1.1 and earlier were published from the [host repository](https://github.com/PandaQuQ/robroz/releases). To build the client from source, see [Installation](#installation). `main` is the development branch after v0.4.0.
+The latest release is [v0.5.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.5.0), a pre-release built against `contract-v0.4.8`; see [CHANGELOG.md](CHANGELOG.md). It is compatible with the [v0.5.0 host](https://github.com/PandaQuQ/robroz/releases/tag/v0.5.0) and adds the macOS desktop skin ([#62](https://github.com/PandaQuQ/robroz-client/pull/62)), group settings, draft cards, per-bro runtime isolation and the bro profile page ([#63](https://github.com/PandaQuQ/robroz-client/pull/63)). v0.1.1 and earlier were published from the [host repository](https://github.com/PandaQuQ/robroz/releases). To build the client from source, see [Installation](#installation). `main` is the development branch after v0.5.0.
 
 ## Architecture
 
