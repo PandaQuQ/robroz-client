@@ -853,6 +853,8 @@ struct App {
 
     /// The appearance chosen in Settings (or `ROBROZ_THEME` in fake runs).
     theme_pref: ThemePref,
+    /// Active desktop skin (`--skin`, `ROBROZ_SKIN`, or platform default).
+    skin_id: robroz_ui::SkinId,
     /// The operating system's scheme; used while `theme_pref` is System.
     system_mode: Mode,
     width: f32,
@@ -1072,6 +1074,10 @@ impl App {
             conn_form: ConnForm::from_config(conn::load()),
 
             theme_pref,
+            skin_id: robroz_ui::SkinId::resolve(
+                cli::skin_arg().as_deref(),
+                std::env::var("ROBROZ_SKIN").ok().as_deref(),
+            ),
             system_mode: Mode::Light,
             width: env_size().map_or(1040.0, |s| s.0),
             loaded: false,
@@ -1123,8 +1129,11 @@ impl App {
     }
 
     fn skin(&self) -> Skin {
-        Skin::for_mode(self.mode())
-            .for_input(self.touch, self.width)
+        let base = match self.skin_id {
+            robroz_ui::SkinId::Solid => Skin::for_mode(self.mode()),
+            robroz_ui::SkinId::Macos => robroz_skin_macos::skin(self.mode()),
+        };
+        base.for_input(self.touch, self.width)
             .with_phone(self.phone)
     }
 

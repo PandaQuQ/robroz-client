@@ -1,0 +1,11 @@
+[package]
+name = "robroz-skin-macos"
+version = "0.4.0"
+edition = "2021"
+publish = false
+license.workspace = true
+description = "macOS desktop skin for robroz-ui (vibrancy material, warm hairline chrome, brand palette)"
+
+[dependencies]
+robroz-tokens = { path = "../robroz-tokens" }
+robroz-ui = { path = "../robroz-ui", default-features = false }

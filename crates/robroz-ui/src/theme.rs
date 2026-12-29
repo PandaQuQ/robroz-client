@@ -42,6 +42,57 @@ impl Mode {
     }
 }
 
+/// Identifies a desktop/platform skin.
+///
+/// `Solid` is the built-in default in `robroz-ui`; platform skins
+/// (`robroz-skin-macos`, and future `fluent` / `adwaita` crates) plug into
+/// the same selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkinId {
+    #[default]
+    Solid,
+    Macos,
+}
+
+impl SkinId {
+    /// Parse a skin name from `--skin` or `ROBROZ_SKIN`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "solid" | "default" => Some(Self::Solid),
+            "macos" | "mac" => Some(Self::Macos),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase name for this skin.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Macos => "macos",
+        }
+    }
+
+    /// Default skin for the current operating system.
+    pub fn platform_default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Solid
+        }
+    }
+
+    /// Resolve the active skin: CLI `--skin` wins over `ROBROZ_SKIN`,
+    /// falling back to [`Self::platform_default`].
+    pub fn resolve(cli: Option<&str>, env: Option<&str>) -> Self {
+        cli.and_then(Self::parse)
+            .or_else(|| env.and_then(Self::parse))
+            .unwrap_or_else(Self::platform_default)
+    }
+}
+
 /// Surface material (THEMES.md `material.material_kind`). The solid skin
 /// is `Solid`; platform skins set the others and do the system calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -816,5 +867,24 @@ mod tests {
         assert_eq!(Mode::from_env_value(None), Mode::Light);
         assert_eq!(Mode::Light.toggled(), Mode::Dark);
         assert_eq!(Skin::for_mode(Mode::Dark).mode, Mode::Dark);
+    }
+
+    #[test]
+    fn skin_id_parses_and_resolves_precedence() {
+        assert_eq!(SkinId::parse("macos"), Some(SkinId::Macos));
+        assert_eq!(SkinId::parse("  MACOS "), Some(SkinId::Macos));
+        assert_eq!(SkinId::parse("mac"), Some(SkinId::Macos));
+        assert_eq!(SkinId::parse("solid"), Some(SkinId::Solid));
+        assert_eq!(SkinId::parse("default"), Some(SkinId::Solid));
+        assert_eq!(SkinId::parse("unknown"), None);
+        assert_eq!(SkinId::Macos.code(), "macos");
+        assert_eq!(SkinId::Solid.code(), "solid");
+
+        // CLI wins over env; env wins over platform default.
+        assert_eq!(SkinId::resolve(Some("macos"), Some("solid")), SkinId::Macos);
+        assert_eq!(SkinId::resolve(Some("solid"), Some("macos")), SkinId::Solid);
+        assert_eq!(SkinId::resolve(None, Some("macos")), SkinId::Macos);
+        assert_eq!(SkinId::resolve(Some("bogus"), Some("macos")), SkinId::Macos);
+        assert_eq!(SkinId::resolve(None, None), SkinId::platform_default());
     }
 }
