@@ -8945,11 +8945,39 @@ pub fn voice_composer_controls<'a>(
     let on_accent = color(t.palette.on_accent);
 
     let main_ctrl: Element<'a, Action> = match voice.phase {
-        VoicePhase::Idle => button(text("🎤").size(15).color(ink))
+        VoicePhase::Idle => {
+            let skin = *t;
+            button(
+                container(text("🎤").size(15).color(ink))
+                    .width(Fill)
+                    .height(Fill)
+                    .center_x(Fill)
+                    .center_y(Fill),
+            )
+            .padding(0)
             .width(Length::Fixed(36.0))
             .height(Length::Fixed(36.0))
+            .style(move |_, st| button::Style {
+                background: Some(
+                    color(match st {
+                        button::Status::Hovered | button::Status::Pressed => {
+                            skin.palette.control_hover
+                        }
+                        _ => skin.palette.surface,
+                    })
+                    .into(),
+                ),
+                border: Border {
+                    color: color(skin.palette.accent_strong),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                text_color: color(skin.palette.text),
+                ..button::Style::default()
+            })
             .on_press(Action::VoiceStartRecord)
-            .into(),
+            .into()
+        }
         VoicePhase::Recording { elapsed_ms } => {
             let timer = format_voice_timer(elapsed_ms);
             let label = Key::VoiceRecording.fill(&[&timer]);
@@ -8963,6 +8991,7 @@ pub fn voice_composer_controls<'a>(
                             .color(muted)
                     )
                     .padding([4, 8])
+                    .style(float_button_style(*t))
                     .on_press(Action::VoiceCancelRecord),
                     button(
                         text(crate::i18n::t(Key::ConversationsSend))
@@ -8970,6 +8999,15 @@ pub fn voice_composer_controls<'a>(
                             .color(on_accent)
                     )
                     .padding([4, 10])
+                    .style({
+                        let skin = *t;
+                        move |_, _| button::Style {
+                            background: Some(color(skin.palette.accent_strong).into()),
+                            border: Border::default().rounded(8.0),
+                            text_color: color(skin.palette.on_accent),
+                            ..button::Style::default()
+                        }
+                    })
                     .on_press(Action::VoiceStopAndTranscribe),
                 ]
                 .spacing(8)
@@ -9114,6 +9152,53 @@ pub struct Wave4BroInfo {
     pub owner_user_id: Option<String>,
 }
 
+/// Warning text color. The yellow status dot color is too light for text on
+/// light backgrounds; the dark primary color keeps at least 4.5:1 contrast.
+fn wave4_warning_color(t: &Skin) -> iced::Color {
+    match t.mode {
+        Mode::Light => color(t.palette.accent_pressed),
+        Mode::Dark => color(t.status.blocked),
+    }
+}
+
+/// Signing instructions. Each identifier is its own non-wrapping text, and
+/// only the row itself wraps between identifiers.
+fn webhook_signing_hint<'a>(t: &Skin) -> Element<'a, Action> {
+    let hint = crate::i18n::t(Key::TriggersWebhookSigningHint);
+    let mut parts = Vec::new();
+    for (i, part) in hint.split(" · ").enumerate() {
+        if i == 0 {
+            if let Some(idx) = part.find('：') {
+                parts.push(part[..idx + '：'.len_utf8()].trim());
+                parts.push(part[idx + '：'.len_utf8()..].trim());
+                continue;
+            } else if let Some(idx) = part.find(": ") {
+                parts.push(&part[..idx + 1]);
+                parts.push(part[idx + 2..].trim());
+                continue;
+            }
+        }
+        parts.push(part);
+    }
+    let items: Vec<Element<'a, Action>> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let label = if i >= 2 {
+                format!("· {part}")
+            } else {
+                part.to_string()
+            };
+            text(label)
+                .size(11.5)
+                .color(color(t.palette.text2))
+                .wrapping(Wrapping::None)
+                .into()
+        })
+        .collect();
+    row(items).spacing(6).wrap().vertical_spacing(4).into()
+}
+
 /// Inline one-time webhook secret card (UI review rules):
 /// - Inline in place (never a toast, never a backdrop-dismissable modal).
 /// - Full secret in monospace + 「复制」 button (becomes 「已复制」 for 2s).
@@ -9125,7 +9210,7 @@ pub fn webhook_secret_once_card<'a>(
     narrow: bool,
 ) -> Element<'a, Action> {
     let t_copy = *t;
-    let warn_col = color(t.status.blocked);
+    let warn_col = wave4_warning_color(t);
     let copy_label = if card.copied {
         crate::i18n::t(Key::WebhookSecretCopied)
     } else {
@@ -9235,9 +9320,7 @@ pub fn webhook_secret_once_card<'a>(
             .font(Font::MONOSPACE)
             .color(color(t.palette.text2)),
         secret_row,
-        text(Key::TriggersWebhookSigningHint)
-            .size(11.5)
-            .color(color(t.palette.text3)),
+        webhook_signing_hint(t),
         text(Key::WebhookSecretWarning)
             .size(12.5)
             .font(semibold())
@@ -9462,11 +9545,11 @@ pub fn routines_wave4_panel<'a>(
                     actions_row = actions_row.push(
                         text(Key::RoutineRunInProgressInline)
                             .size(12)
-                            .color(color(t.status.blocked)),
+                            .color(wave4_warning_color(t)),
                     );
                 } else if let Some(err) = rn.and_then(|s| s.error.as_deref()) {
                     actions_row =
-                        actions_row.push(text(err).size(12).color(color(t.status.blocked)));
+                        actions_row.push(text(err).size(12).color(wave4_warning_color(t)));
                 }
                 actions_row = actions_row.push(edit_btn).push(hist_btn);
 
@@ -9519,7 +9602,7 @@ pub fn routines_wave4_panel<'a>(
                         .spacing(6)
                         .width(Fill);
                     if let Some(err) = form.error.as_deref() {
-                        edit_box = edit_box.push(text(err).size(12).color(color(t.status.blocked)));
+                        edit_box = edit_box.push(text(err).size(12).color(wave4_warning_color(t)));
                     }
                     let save_btn = compact_action_btn(
                         t_copy,
@@ -9560,7 +9643,7 @@ pub fn routines_wave4_panel<'a>(
                                 .color(color(t.palette.text3)),
                         );
                     } else if let Some(err) = h.error.as_deref() {
-                        list_col = list_col.push(text(err).size(12).color(color(t.status.blocked)));
+                        list_col = list_col.push(text(err).size(12).color(wave4_warning_color(t)));
                     } else if h.runs.is_empty() {
                         list_col = list_col.push(
                             text(Key::RoutineHistoryEmpty)
@@ -9580,21 +9663,43 @@ pub fn routines_wave4_panel<'a>(
                                 text(rel).size(12.5).color(color(t.palette.text)).into(),
                                 full_ts,
                             );
-                            let dur = v047::format_run_duration(
-                                &run.started_at,
-                                run.finished_at.as_deref(),
-                                now,
-                            );
+                            let dur = v047::format_run_duration_for(run, now);
+                            // Monospace digits with regular text for units, so CJK
+                            // units keep normal spacing.
+                            let mut dur_el = row![].spacing(4).align_y(Alignment::Center);
+                            for part in dur.split(' ') {
+                                let cut = part
+                                    .find(|c: char| !c.is_ascii_digit())
+                                    .unwrap_or(part.len());
+                                let (digits, unit) = part.split_at(cut);
+                                let mut piece = row![].align_y(Alignment::Center);
+                                if !digits.is_empty() {
+                                    piece = piece.push(
+                                        text(digits.to_string())
+                                            .size(12)
+                                            .font(Font::MONOSPACE)
+                                            .color(color(t.palette.text2))
+                                            .wrapping(Wrapping::None),
+                                    );
+                                }
+                                if !unit.is_empty() {
+                                    piece = piece.push(
+                                        text(unit.to_string())
+                                            .size(12)
+                                            .font(regular())
+                                            .color(color(t.palette.text2))
+                                            .wrapping(Wrapping::None),
+                                    );
+                                }
+                                dur_el = dur_el.push(piece);
+                            }
                             let status_lbl = v047::run_status_label(run.status);
                             let run_row = row![
                                 dot,
                                 time_el,
                                 text(status_lbl).size(11.5).color(color(t.palette.text3)),
                                 Space::new().width(Fill),
-                                text(dur)
-                                    .size(12)
-                                    .font(Font::MONOSPACE)
-                                    .color(color(t.palette.text2)),
+                                dur_el,
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center)
@@ -9725,11 +9830,12 @@ pub fn routines_wave4_panel<'a>(
                 } else {
                     row![qs_in, qe_in, qtz_in].spacing(6).into()
                 };
-                let mut fcol = column![bro_row, name_in, prompt_in, qh_row]
-                    .spacing(6)
-                    .width(Fill);
+                let mut fcol =
+                    column![bro_row, name_in, prompt_in, qh_row, webhook_signing_hint(t)]
+                        .spacing(6)
+                        .width(Fill);
                 if let Some(err) = f.error.as_deref() {
-                    fcol = fcol.push(text(err).size(12).color(color(t.status.blocked)));
+                    fcol = fcol.push(text(err).size(12).color(wave4_warning_color(t)));
                 }
                 fcol = fcol.push(
                     row![
@@ -9765,7 +9871,7 @@ pub fn routines_wave4_panel<'a>(
             }
 
             if let Some(err) = triggers.error.as_deref() {
-                body = body.push(text(err).size(12).color(color(t.status.blocked)));
+                body = body.push(text(err).size(12).color(wave4_warning_color(t)));
             }
 
             if triggers.triggers.is_empty() {
@@ -9834,12 +9940,6 @@ pub fn routines_wave4_panel<'a>(
                                 .color(color(t.palette.text2)),
                         );
                     }
-                    left = left.push(
-                        text(Key::TriggersWebhookSigningHint)
-                            .size(11)
-                            .color(color(t.palette.text3)),
-                    );
-
                     // Strictly hide toggle / delete for non-bro-owners (read-only list).
                     let row_el: Element<'a, Action> = if is_owner {
                         let toggling = triggers.toggling.contains(&trg.id);
@@ -9939,7 +10039,7 @@ pub fn routine_proposal_card<'a>(
         t.palette.text2
     });
     let muted = color(t.palette.text3);
-    let warn_col = color(t.status.blocked);
+    let warn_col = wave4_warning_color(t);
 
     let mut col = column![].spacing(8).width(Fill);
 

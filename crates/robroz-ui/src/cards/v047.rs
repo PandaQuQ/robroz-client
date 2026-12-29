@@ -462,6 +462,14 @@ pub fn format_run_duration(started_at: &str, finished_at: Option<&str>, now_unix
     }
 }
 
+/// Duration shown for a run. A skipped run did not execute, so it has none.
+pub fn format_run_duration_for(run: &ScheduleRun, now_unix: i64) -> String {
+    if run.status == ScheduleRunStatus::Skipped {
+        return "—".into();
+    }
+    format_run_duration(&run.started_at, run.finished_at.as_deref(), now_unix)
+}
+
 /// Quiet hours text formatted per UI spec: 「23:00–07:00 静默（Europe/London）」.
 pub fn format_quiet_hours(qh: &QuietHours) -> String {
     Key::TriggersQuietHours.fill(&[&qh.start, &qh.end, &qh.timezone])

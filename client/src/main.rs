@@ -4980,10 +4980,27 @@ impl App {
                                     return Task::batch([load, self.load_routines()]);
                                 }
                                 Some("proposal-stale") => {
-                                    self.routine_proposal_forms
-                                        .entry("rp-2".into())
-                                        .or_default()
-                                        .mark_stale();
+                                    // Submit the superseded card so the host returns 409
+                                    // routine_proposal_stale for that card.
+                                    if let Some(old) = fake_routine_proposals().into_iter().find(|p| {
+                                        p.status == robroz_contract::RoutineProposalStatus::Superseded
+                                    }) {
+                                        let id = old.id.clone();
+                                        let body = robroz_contract::AcceptRoutineProposalBody {
+                                            revision: Some(old.revision),
+                                        };
+                                        let accept = Task::perform(
+                                            call(&self.api, move |api| {
+                                                api.accept_routine_proposal(&id, &body)
+                                            }),
+                                            move |result| Message::RoutineProposalAccepted {
+                                                group_id: old.group_id,
+                                                id: old.id,
+                                                result,
+                                            },
+                                        );
+                                        return Task::batch([load, accept]);
+                                    }
                                 }
                                 Some("proposal-edit") => {
                                     let f = self
