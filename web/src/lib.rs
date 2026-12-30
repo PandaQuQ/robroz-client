@@ -8,5 +8,6 @@ pub mod ime;
 pub mod ime_state;
 pub mod ime_widget;
 pub mod protocol;
+pub mod push;
 pub mod sse;
 pub mod storage;

@@ -102,6 +102,8 @@ pub enum Message {
     SayFinished(String, Result<(), ApiError>),
     ApprovalFinished(String, bool, Result<(), ApiError>),
     StreamEvent(StreamUpdate),
+    /// Notification click: open this group (and optional event).
+    DeepLink(crate::push::DeepLink),
     Ime(ImeBridgeEvent),
 }
 
@@ -144,6 +146,10 @@ pub struct App {
     sending: bool,
     status_banner: Option<Note>,
     next_demo_seq: u32,
+    /// Deep link from the URL or a notification click, applied once groups load.
+    pending_link: Option<crate::push::DeepLink>,
+    /// Event to reveal after the linked group's events load.
+    pending_event: Option<String>,
     card_ui: CardUi,
     local_store: BrowserStore,
     session_store: BrowserStore,
@@ -232,6 +238,8 @@ impl App {
             sending: false,
             status_banner: None,
             next_demo_seq: 10,
+            pending_link: None,
+            pending_event: None,
             card_ui: CardUi::default(),
             local_store,
             session_store,
@@ -274,6 +282,7 @@ impl App {
             }
         }
 
+        app.pending_link = current_deep_link();
         app.sync_ime_all();
         (app, Task::none())
     }
@@ -441,7 +450,7 @@ impl App {
         let sse = Subscription::none();
 
         let ime_sub = ime::subscription().map(Message::Ime);
-        Subscription::batch([resize, sse, ime_sub])
+        Subscription::batch([resize, sse, ime_sub, sw_messages()])
     }
 
     fn select_group(&mut self, gid: String) -> Task<Message> {
@@ -608,7 +617,18 @@ impl App {
                     async move { bros_api.get_bros().await },
                     Message::BrosLoaded,
                 );
-                let first = self.groups.first().map(|g| g.id.clone());
+                let linked = self
+                    .pending_link
+                    .take()
+                    .filter(|l| self.groups.iter().any(|g| g.id == l.group_id));
+                let first = match linked {
+                    Some(link) => {
+                        self.pending_event = link.event_id;
+                        self.narrow_pane = NarrowPane::Conversation;
+                        Some(link.group_id)
+                    }
+                    None => self.groups.first().map(|g| g.id.clone()),
+                };
                 self.active_group = first.clone();
                 if let Some(gid) = first {
                     let api = self.api();
@@ -742,6 +762,17 @@ impl App {
                 self.sending = false;
                 self.status_banner = Some(Note::WithDetail(Key::WebSendFailed, err.to_string()));
                 Task::none()
+            }
+            Message::DeepLink(link) => {
+                if self.screen != Screen::Chat || self.demo_mode {
+                    self.pending_link = Some(link);
+                    return Task::none();
+                }
+                if !self.groups.iter().any(|g| g.id == link.group_id) {
+                    return Task::none();
+                }
+                self.pending_event = link.event_id;
+                self.select_group(link.group_id)
             }
             Message::UiAction(action) => self.ui_action(action),
             Message::ApprovalFinished(card, approve, Ok(())) => {
@@ -1735,6 +1766,74 @@ fn browser_language() -> Option<String> {
     {
         None
     }
+}
+
+fn current_deep_link() -> Option<crate::push::DeepLink> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let search = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .unwrap_or_default();
+        crate::push::parse_deep_link(&search)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+/// Messages posted by the service worker when a notification is clicked.
+fn sw_messages() -> Subscription<Message> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Subscription::run(sw_message_stream)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Subscription::none()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sw_message_stream() -> impl futures::Stream<Item = Message> {
+    iced::stream::channel(8, async |mut output: futures::channel::mpsc::Sender<Message>| {
+        use futures::{SinkExt, StreamExt};
+        use wasm_bindgen::JsCast;
+        let Some(container) = web_sys::window()
+            .map(|w| w.navigator())
+            .and_then(|n| js_sys::Reflect::get(&n, &"serviceWorker".into()).ok())
+            .filter(|v| !v.is_undefined() && !v.is_null())
+        else {
+            return;
+        };
+        let Ok(target) = container.dyn_into::<web_sys::EventTarget>() else {
+            return;
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<crate::push::DeepLink>();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+            move |ev: web_sys::MessageEvent| {
+                let data = ev.data();
+                let get = |k: &str| {
+                    js_sys::Reflect::get(&data, &k.into())
+                        .ok()
+                        .and_then(|v| v.as_string())
+                };
+                if get("type").as_deref() != Some("robroz-open") {
+                    return;
+                }
+                let Some(group_id) = get("groupId").filter(|g| crate::push::valid_push_id(g)) else {
+                    return;
+                };
+                let event_id = get("eventId").filter(|e| crate::push::valid_push_id(e));
+                let _ = tx.unbounded_send(crate::push::DeepLink { group_id, event_id });
+            },
+        );
+        let _ = target.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref());
+        cb.forget();
+        while let Some(link) = rx.next().await {
+            let _ = output.send(Message::DeepLink(link)).await;
+        }
+    })
 }
 
 fn url_query_params() -> HashMap<String, String> {

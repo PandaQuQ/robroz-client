@@ -41,6 +41,7 @@ web-sys = { version = "0.3", features = [
     "KeyboardEvent",
     "Location",
     "MediaQueryList",
+    "MessageEvent",
     "Navigator",
     "PointerEvent",
     "ReadableStream",
