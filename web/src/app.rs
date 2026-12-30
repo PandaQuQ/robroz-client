@@ -912,7 +912,7 @@ impl App {
                 .color(color(t.palette.text)),
             space::horizontal(),
             button(
-                text("⋯")
+                text("···")
                     .size(20)
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center)
