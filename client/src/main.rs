@@ -311,6 +311,24 @@ enum Page {
     SettingsAppearance,
     /// Settings → Connection: host address and token.
     SettingsConnection,
+    /// Settings → Users & Tokens (admin only, Wave 6 contract-v0.4.9).
+    SettingsUsersTokens,
+}
+
+/// Wrapper around `CreatedUserToken` whose `Debug` impl redacts the
+/// plaintext token so it can never appear in logs or debug output.
+#[derive(Clone)]
+struct RedactedCreatedToken(robroz_contract::CreatedUserToken);
+
+impl std::fmt::Debug for RedactedCreatedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedactedCreatedToken")
+            .field("id", &self.0.meta.id)
+            .field("user_id", &self.0.meta.user_id)
+            .field("last4", &self.0.meta.last4)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -463,6 +481,19 @@ enum Message {
         bot_id: String,
         result: Result<robroz_contract::BroRuntime, ApiError>,
     },
+    /// Wave 6 (`contract-v0.4.9`): admin users & tokens management.
+    AdminUsersLoaded(Result<robroz_contract::Users, ApiError>),
+    AdminUserCreated(Result<robroz_contract::User, ApiError>),
+    AdminTokensLoaded {
+        user_id: String,
+        result: Result<robroz_contract::UserTokens, ApiError>,
+    },
+    AdminTokenCreated(Result<RedactedCreatedToken, ApiError>),
+    AdminTokenRevoked {
+        user_id: String,
+        result: Result<(), ApiError>,
+    },
+    AdminPlaintextCopyReset(u64),
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -901,6 +932,8 @@ struct App {
     model_settings: ModelPage,
     /// Host and token form (offline pane and Settings).
     conn_form: ConnForm,
+    /// Wave 6 (`contract-v0.4.9`): admin Users & Tokens page state.
+    admin_tokens: robroz_ui::cards::v049::AdminTokensPageState,
 
     /// The appearance chosen in Settings (or `ROBROZ_THEME` in fake runs).
     theme_pref: ThemePref,
@@ -1132,6 +1165,7 @@ impl App {
             review_rules: ReviewRulesPage::default(),
             model_settings: ModelPage::default(),
             conn_form: ConnForm::from_config(conn::load()),
+            admin_tokens: robroz_ui::cards::v049::AdminTokensPageState::default(),
 
             theme_pref,
             skin_id: robroz_ui::SkinId::resolve(
@@ -1435,6 +1469,7 @@ impl App {
         self.too_many_streams = false;
         self.resync = None;
         self.me = None;
+        self.admin_tokens.reset_for_session();
         self.groups.clear();
         self.convs = Conversations::default();
         self.feeds.clear();
@@ -1578,6 +1613,44 @@ impl App {
                     }
                 }
                 task
+            }
+            Some("admin-tokens")
+            | Some("admin-tokens-empty")
+            | Some("admin-tokens-revoke")
+            | Some("admin-tokens-dialog")
+            | Some("admin-tokens-create-user") => {
+                let variant = std::env::var("ROBROZ_PAGE").unwrap_or_default();
+                self.page = Page::SettingsUsersTokens;
+                self.narrow_open = true;
+                self.settings_return = true;
+                if let Ok(users) = self.api.list_users() {
+                    self.admin_tokens.on_users_loaded(users.users);
+                    if variant == "admin-tokens-empty" {
+                        self.admin_tokens.selected_user_id = Some("u-ops".into());
+                    }
+                    if let Some(uid) = self.admin_tokens.selected_user_id.clone() {
+                        if let Ok(toks) = self.api.list_user_tokens(&uid) {
+                            self.admin_tokens.on_tokens_loaded(&uid, toks.tokens);
+                        }
+                    }
+                    if variant == "admin-tokens-revoke" {
+                        self.admin_tokens.ask_revoke("tok-admin-1");
+                    } else if variant == "admin-tokens-dialog" {
+                        self.admin_tokens.plaintext_dialog =
+                            Some(robroz_ui::cards::v049::PlaintextTokenDialog::new(
+                                "tok-demo".into(),
+                                Some("办公电脑".into()),
+                                "rbzu_FAKE_DO_NOT_USE_DEMO_SCREENSHOT_0001".into(),
+                            ));
+                    } else if variant == "admin-tokens-create-user" {
+                        self.admin_tokens.create_user.open_fresh();
+                        if std::env::var("ROBROZ_FAKE_DUP_USER").as_deref() == Ok("1") {
+                            self.admin_tokens.create_user.name = "alice".into();
+                            self.admin_tokens.create_user.set_name_taken();
+                        }
+                    }
+                }
+                Task::none()
             }
             _ => Task::none(),
         }
@@ -3508,6 +3581,149 @@ impl App {
                     move |result| Message::BroRuntimeSaved { bot_id, result },
                 )
             }
+            Action::AdminSelectUser(user_id) => {
+                self.admin_tokens.select_user(user_id.clone());
+                let uid = user_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.list_user_tokens(&uid)),
+                    move |result| Message::AdminTokensLoaded { user_id, result },
+                )
+            }
+            Action::AdminOpenCreateUser => {
+                self.admin_tokens.create_user.open_fresh();
+                Task::none()
+            }
+            Action::AdminCloseCreateUser => {
+                self.admin_tokens.create_user.close();
+                Task::none()
+            }
+            Action::AdminCreateUserName(name) => {
+                self.admin_tokens.create_user.name = name;
+                self.admin_tokens.create_user.error = None;
+                Task::none()
+            }
+            Action::AdminCreateUserRole(role) => {
+                self.admin_tokens.create_user.role = role;
+                Task::none()
+            }
+            Action::AdminSubmitCreateUser => {
+                if self.admin_tokens.create_user.submitting {
+                    return Task::none();
+                }
+                match self.admin_tokens.create_user.validate_and_build() {
+                    Ok(body) => {
+                        self.admin_tokens.create_user.submitting = true;
+                        self.admin_tokens.create_user.error = None;
+                        Task::perform(
+                            call(&self.api, move |api| api.create_user(&body)),
+                            Message::AdminUserCreated,
+                        )
+                    }
+                    Err(key) => {
+                        self.admin_tokens.create_user.error = Some(i18n::t(key).to_string());
+                        Task::none()
+                    }
+                }
+            }
+            Action::AdminOpenCreateToken => {
+                self.admin_tokens.create_token.open_fresh();
+                Task::none()
+            }
+            Action::AdminCloseCreateToken => {
+                self.admin_tokens.create_token.close();
+                Task::none()
+            }
+            Action::AdminCreateTokenLabel(label) => {
+                self.admin_tokens.create_token.label = label;
+                self.admin_tokens.create_token.error = None;
+                Task::none()
+            }
+            Action::AdminCreateTokenExpiry(preset) => {
+                self.admin_tokens.create_token.expiry = preset;
+                self.admin_tokens.create_token.error = None;
+                Task::none()
+            }
+            Action::AdminCreateTokenCustomExpiry(val) => {
+                self.admin_tokens.create_token.custom_expires_at = val;
+                self.admin_tokens.create_token.error = None;
+                Task::none()
+            }
+            Action::AdminSubmitCreateToken => {
+                if self.admin_tokens.create_token.submitting {
+                    return Task::none();
+                }
+                let Some(uid) = self.admin_tokens.selected_user_id.clone() else {
+                    return Task::none();
+                };
+                match self
+                    .admin_tokens
+                    .create_token
+                    .validate_and_build(chrono::Utc::now())
+                {
+                    Ok(body) => {
+                        self.admin_tokens.create_token.submitting = true;
+                        self.admin_tokens.create_token.error = None;
+                        Task::perform(
+                            call(&self.api, move |api| {
+                                api.create_user_token(&uid, &body).map(RedactedCreatedToken)
+                            }),
+                            Message::AdminTokenCreated,
+                        )
+                    }
+                    Err(key) => {
+                        self.admin_tokens.create_token.error = Some(i18n::t(key).to_string());
+                        Task::none()
+                    }
+                }
+            }
+            Action::AdminAskRevokeToken(token_id) => {
+                self.admin_tokens.ask_revoke(&token_id);
+                Task::none()
+            }
+            Action::AdminCancelRevokeToken => {
+                self.admin_tokens.cancel_revoke();
+                Task::none()
+            }
+            Action::AdminConfirmRevokeToken => {
+                let Some(dlg) = self.admin_tokens.revoke_confirm.as_mut() else {
+                    return Task::none();
+                };
+                if dlg.revoking {
+                    return Task::none();
+                }
+                dlg.revoking = true;
+                dlg.error = None;
+                let token_id = dlg.token_id.clone();
+                let user_id = self
+                    .admin_tokens
+                    .selected_user_id
+                    .clone()
+                    .unwrap_or_default();
+                Task::perform(
+                    call(&self.api, move |api| api.revoke_token(&token_id)),
+                    move |result| Message::AdminTokenRevoked { user_id, result },
+                )
+            }
+            Action::AdminCopyPlaintextToken => {
+                if let Some(dlg) = self.admin_tokens.plaintext_dialog.as_mut() {
+                    let tok = dlg.plaintext().to_string();
+                    let gen = dlg.mark_copied();
+                    return Task::batch([
+                        iced::clipboard::write(tok),
+                        Task::perform(
+                            tokio_sleep(Duration::from_millis(
+                                robroz_ui::cards::v049::COPY_FEEDBACK_MS,
+                            )),
+                            move |_| Message::AdminPlaintextCopyReset(gen),
+                        ),
+                    ]);
+                }
+                Task::none()
+            }
+            Action::AdminDismissPlaintextToken => {
+                self.admin_tokens.dismiss_plaintext();
+                Task::none()
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -3644,6 +3860,7 @@ impl App {
                         | Page::SettingsLanguage
                         | Page::SettingsAppearance
                         | Page::SettingsConnection
+                        | Page::SettingsUsersTokens
                         | Page::Model
                         | Page::Search
                         | Page::Mcp
@@ -4049,6 +4266,8 @@ impl App {
                 Task::none()
             }
             Action::SettingsBack => {
+                self.admin_tokens.dismiss_plaintext();
+                self.admin_tokens.cancel_revoke();
                 self.page = Page::Settings;
                 self.narrow_open = true;
                 Task::none()
@@ -4061,6 +4280,22 @@ impl App {
                     Dest::Language => Page::SettingsLanguage,
                     Dest::Appearance => Page::SettingsAppearance,
                     Dest::Connection => Page::SettingsConnection,
+                    Dest::UsersTokens => {
+                        if !self
+                            .admin_tokens
+                            .can_access(self.me.as_ref().map(|m| m.role))
+                        {
+                            return Task::none();
+                        }
+                        self.page = Page::SettingsUsersTokens;
+                        self.narrow_open = true;
+                        self.admin_tokens.users_loading = true;
+                        self.admin_tokens.users_error = None;
+                        return Task::perform(
+                            call(&self.api, |api| api.list_users()),
+                            Message::AdminUsersLoaded,
+                        );
+                    }
                     Dest::Model => return Task::done(Message::OpenModel),
                     Dest::Search => return Task::done(Message::OpenSearch),
                     Dest::Mcp => return Task::done(Message::OpenMcp),
@@ -4648,6 +4883,112 @@ impl App {
                         st.saved = false;
                         st.error = Some(e.reason());
                     }
+                }
+            }
+            Message::AdminUsersLoaded(result) => match result {
+                Ok(res) => {
+                    self.admin_tokens.on_users_loaded(res.users);
+                    if let Some(uid) = self.admin_tokens.selected_user_id.clone() {
+                        self.admin_tokens.tokens_loading = true;
+                        self.admin_tokens.tokens_error = None;
+                        let u = uid.clone();
+                        return Task::perform(
+                            call(&self.api, move |api| api.list_user_tokens(&u)),
+                            move |result| Message::AdminTokensLoaded {
+                                user_id: uid,
+                                result,
+                            },
+                        );
+                    }
+                }
+                Err(ApiError::NotAdmin) => {
+                    self.admin_tokens.on_forbidden();
+                    self.page = Page::Settings;
+                }
+                Err(e) => {
+                    self.admin_tokens.users_loading = false;
+                    self.admin_tokens.users_error = Some(e.reason());
+                }
+            },
+            Message::AdminUserCreated(result) => match result {
+                Ok(user) => {
+                    let uid = user.id.clone();
+                    self.admin_tokens.on_user_created(user);
+                    self.admin_tokens.tokens_loading = true;
+                    let u = uid.clone();
+                    return Task::perform(
+                        call(&self.api, move |api| api.list_user_tokens(&u)),
+                        move |result| Message::AdminTokensLoaded {
+                            user_id: uid,
+                            result,
+                        },
+                    );
+                }
+                Err(ApiError::NotAdmin) => {
+                    self.admin_tokens.on_forbidden();
+                    self.page = Page::Settings;
+                }
+                Err(ApiError::UserNameTaken) => {
+                    self.admin_tokens.create_user.set_name_taken();
+                }
+                Err(e) => {
+                    self.admin_tokens.create_user.submitting = false;
+                    self.admin_tokens.create_user.error = Some(e.reason());
+                }
+            },
+            Message::AdminTokensLoaded { user_id, result } => match result {
+                Ok(res) => {
+                    self.admin_tokens.on_tokens_loaded(&user_id, res.tokens);
+                }
+                Err(ApiError::NotAdmin) => {
+                    self.admin_tokens.on_forbidden();
+                    self.page = Page::Settings;
+                }
+                Err(e) => {
+                    if self.admin_tokens.selected_user_id.as_deref() == Some(user_id.as_str()) {
+                        self.admin_tokens.tokens_loading = false;
+                        self.admin_tokens.tokens_error = Some(e.reason());
+                    }
+                }
+            },
+            Message::AdminTokenCreated(result) => match result {
+                Ok(RedactedCreatedToken(created)) => {
+                    self.admin_tokens.on_token_created(created);
+                }
+                Err(ApiError::NotAdmin) => {
+                    self.admin_tokens.on_forbidden();
+                    self.page = Page::Settings;
+                }
+                Err(e) => {
+                    self.admin_tokens.create_token.submitting = false;
+                    self.admin_tokens.create_token.error = Some(e.reason());
+                }
+            },
+            Message::AdminTokenRevoked { user_id, result } => match result {
+                Ok(()) => {
+                    self.admin_tokens.cancel_revoke();
+                    if !user_id.is_empty() {
+                        let u = user_id.clone();
+                        return Task::perform(
+                            call(&self.api, move |api| api.list_user_tokens(&u)),
+                            move |result| Message::AdminTokensLoaded { user_id, result },
+                        );
+                    }
+                }
+                Err(ApiError::NotAdmin) => {
+                    self.admin_tokens.on_forbidden();
+                    self.page = Page::Settings;
+                }
+                Err(e) => {
+                    if let Some(dlg) = self.admin_tokens.revoke_confirm.as_mut() {
+                        dlg.revoking = false;
+                        dlg.error = Some(e.reason());
+                    }
+                }
+            },
+            Message::AdminPlaintextCopyReset(gen) => {
+                if let Some(dlg) = self.admin_tokens.plaintext_dialog.as_mut() {
+                    dlg.clear_copied_if(gen);
                 }
             }
             Message::VoiceTranscribed { group_id, result } => {
@@ -6236,13 +6577,18 @@ impl App {
                         Dest::Memories => robroz_ui::cards::memories::TITLE.into(),
                         Dest::Routines => robroz_ui::cards::routines::TITLE.into(),
                         Dest::ReviewRules => review_rules::TITLE.into(),
+                        Dest::UsersTokens => Text::AdminUsersTokensTitle.into(),
                         Dest::Connection => Text::ConnHostLabel.into(),
                     }
                 };
-                let groups = st::landing(
+                let is_admin = self
+                    .admin_tokens
+                    .can_access(self.me.as_ref().map(|m| m.role));
+                let groups = st::landing_for_role(
                     i18n::locale().native_name().to_string(),
                     theme_label(self.theme_pref).to_string(),
                     st::host_value(&self.origin),
+                    is_admin,
                 )
                 .into_iter()
                 .map(|g| view::SettingsGroupView {
@@ -6301,6 +6647,9 @@ impl App {
                 self.connection_form(t, false),
                 Message::Ui,
             ),
+            Page::SettingsUsersTokens => {
+                view::admin_tokens_page(t, &self.admin_tokens, self.narrow()).map(Message::Ui)
+            }
             _ => return None,
         };
         Some(el)

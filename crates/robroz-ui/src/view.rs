@@ -580,6 +580,24 @@ pub enum Action {
         bot_id: String,
         isolation: robroz_contract::RuntimeIsolation,
     },
+    // Wave 6 (contract-v0.4.9): admin users & per-user tokens
+    AdminSelectUser(String),
+    AdminOpenCreateUser,
+    AdminCloseCreateUser,
+    AdminCreateUserName(String),
+    AdminCreateUserRole(robroz_contract::UserRole),
+    AdminSubmitCreateUser,
+    AdminOpenCreateToken,
+    AdminCloseCreateToken,
+    AdminCreateTokenLabel(String),
+    AdminCreateTokenExpiry(crate::cards::v049::ExpiryPreset),
+    AdminCreateTokenCustomExpiry(String),
+    AdminSubmitCreateToken,
+    AdminAskRevokeToken(String),
+    AdminCancelRevokeToken,
+    AdminConfirmRevokeToken,
+    AdminCopyPlaintextToken,
+    AdminDismissPlaintextToken,
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -11544,4 +11562,1037 @@ pub fn draft_card<'a>(
             ..container::Style::default()
         })
         .into()
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6 (contract-v0.4.9): Admin Users & Tokens management page
+// ---------------------------------------------------------------------------
+
+fn admin_warning_color(t: &Skin) -> Color {
+    match t.mode {
+        Mode::Light => Color::from_rgb8(0x9f, 0x42, 0x17),
+        Mode::Dark => Color::from_rgb8(0xf0, 0x91, 0x5f),
+    }
+}
+
+fn admin_warning_banner_bg() -> Color {
+    Color::from_rgb8(0x9f, 0x42, 0x17)
+}
+
+fn admin_primary_btn<'a, M: Clone + 'a>(
+    t: Skin,
+    label: String,
+    enabled: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    let mut b = button(
+        text(label)
+            .size(13)
+            .font(semibold())
+            .color(color(if enabled {
+                t.palette.on_accent
+            } else {
+                t.palette.text3
+            }))
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([6.0, 14.0]))
+    .style(move |_, status| {
+        if !enabled {
+            return button::Style {
+                background: Some(color(t.palette.sunken).into()),
+                border: Border {
+                    color: color(t.palette.border),
+                    width: 1.0,
+                    radius: t.control_radius(8.0).into(),
+                },
+                text_color: color(t.palette.text3),
+                ..button::Style::default()
+            };
+        }
+        let fill = fluent_primary_fill(&t, status).unwrap_or(match status {
+            button::Status::Hovered => t.palette.accent_hover,
+            button::Status::Pressed => t.palette.accent_pressed,
+            _ => t.palette.accent_strong,
+        });
+        button::Style {
+            background: Some(color(fill).into()),
+            border: Border {
+                color: color(fill),
+                width: 1.0,
+                radius: t.control_radius(8.0).into(),
+            },
+            text_color: color(t.palette.on_accent),
+            ..button::Style::default()
+        }
+    });
+    if enabled {
+        b = b.on_press(on_press);
+    }
+    b.into()
+}
+
+fn admin_outline_btn<'a, M: Clone + 'a>(
+    t: Skin,
+    label: String,
+    text_col: Color,
+    border_col: Color,
+    enabled: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    let mut b = button(
+        text(label)
+            .size(12.5)
+            .font(semibold())
+            .color(if enabled {
+                text_col
+            } else {
+                color(t.palette.text3)
+            })
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([5.0, 12.0]))
+    .style(move |_, status| button::Style {
+        background: Some(match status {
+            button::Status::Hovered if enabled => color(t.palette.control_hover).into(),
+            _ => Color::TRANSPARENT.into(),
+        }),
+        border: Border {
+            color: if enabled {
+                border_col
+            } else {
+                color(t.palette.border)
+            },
+            width: 1.0,
+            radius: t.control_radius(8.0).into(),
+        },
+        text_color: if enabled {
+            text_col
+        } else {
+            color(t.palette.text3)
+        },
+        ..button::Style::default()
+    });
+    if enabled {
+        b = b.on_press(on_press);
+    }
+    b.into()
+}
+
+fn admin_chip_btn<'a>(
+    t: Skin,
+    label: String,
+    active: bool,
+    on_press: Action,
+) -> Element<'a, Action> {
+    let text_col = if active {
+        color(t.palette.on_accent)
+    } else {
+        color(t.palette.text2)
+    };
+    button(
+        text(label)
+            .size(12)
+            .color(text_col)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([4.0, 10.0]))
+    .style(move |_, status| {
+        let bg = if active {
+            color(fluent_primary_fill(&t, status).unwrap_or(t.palette.accent_strong))
+        } else if matches!(status, button::Status::Hovered) {
+            color(t.palette.control_hover)
+        } else {
+            color(t.palette.surface)
+        };
+        let bd = if active {
+            color(t.palette.accent_strong)
+        } else {
+            color(t.palette.border2)
+        };
+        button::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: t.control_radius(6.0).into(),
+            },
+            text_color: text_col,
+            ..button::Style::default()
+        }
+    })
+    .on_press(on_press)
+    .into()
+}
+
+fn admin_users_panel<'a>(
+    t: Skin,
+    state: &'a crate::cards::v049::AdminTokensPageState,
+) -> Element<'a, Action> {
+    let warn = admin_warning_color(&t);
+    let header = row![
+        text(Key::AdminUsersSectionTitle)
+            .size(14)
+            .font(semibold())
+            .color(color(t.palette.text)),
+        Space::new().width(Fill),
+        admin_outline_btn(
+            t,
+            crate::i18n::t(Key::AdminCreateUserBtn).to_string(),
+            color(t.palette.text),
+            color(t.palette.border2),
+            !state.create_user.open,
+            Action::AdminOpenCreateUser,
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut col = column![header].spacing(10).width(Fill);
+
+    if state.create_user.open {
+        let name_input = text_input(
+            Key::AdminCreateUserNamePlaceholder.as_str(),
+            &state.create_user.name,
+        )
+        .on_input(Action::AdminCreateUserName)
+        .padding(Padding::from([6.0, 10.0]))
+        .size(13)
+        .style(field_input_style(t));
+
+        let role_row = row![
+            text(Key::AdminCreateUserRoleLabel)
+                .size(12)
+                .color(color(t.palette.text2)),
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminRoleMember).to_string(),
+                state.create_user.role == robroz_contract::UserRole::Member,
+                Action::AdminCreateUserRole(robroz_contract::UserRole::Member),
+            ),
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminRoleAdmin).to_string(),
+                state.create_user.role == robroz_contract::UserRole::Admin,
+                Action::AdminCreateUserRole(robroz_contract::UserRole::Admin),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut form_col = column![
+            text(Key::AdminCreateUserNameLabel)
+                .size(12)
+                .color(color(t.palette.text2)),
+            name_input,
+            role_row,
+        ]
+        .spacing(8)
+        .width(Fill);
+
+        if let Some(err) = &state.create_user.error {
+            form_col = form_col.push(text(err.as_str()).size(12).color(warn));
+        }
+
+        let submit_label = if state.create_user.submitting {
+            crate::i18n::t(Key::AdminCreateUserSubmitting).to_string()
+        } else {
+            crate::i18n::t(Key::AdminCreateUserSubmit).to_string()
+        };
+        form_col = form_col.push(
+            row![
+                Space::new().width(Fill),
+                admin_outline_btn(
+                    t,
+                    crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                    color(t.palette.text2),
+                    color(t.palette.border2),
+                    !state.create_user.submitting,
+                    Action::AdminCloseCreateUser,
+                ),
+                admin_primary_btn(
+                    t,
+                    submit_label,
+                    state.create_user.can_submit(),
+                    Action::AdminSubmitCreateUser,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        col = col.push(
+            container(form_col)
+                .width(Fill)
+                .padding(Padding::from([10.0, 12.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t.palette.sunken).into()),
+                    border: Border {
+                        color: color(t.palette.border2),
+                        width: 1.0,
+                        radius: t.radii.card.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        );
+    }
+
+    if let Some(err) = &state.users_error {
+        col = col.push(text(err.as_str()).size(12.5).color(warn));
+    }
+
+    if state.users.is_empty() && !state.users_loading {
+        col = col.push(
+            text(Key::AdminUsersEmpty)
+                .size(13)
+                .color(color(t.palette.text3)),
+        );
+    } else {
+        let mut list = column![].spacing(4).width(Fill);
+        for user in &state.users {
+            let selected = state.selected_user_id.as_deref() == Some(user.id.as_str());
+            let role_text = match user.role {
+                robroz_contract::UserRole::Admin => crate::i18n::t(Key::AdminRoleAdmin),
+                robroz_contract::UserRole::Member => crate::i18n::t(Key::AdminRoleMember),
+            };
+            let role_pill = container(
+                text(role_text)
+                    .size(11)
+                    .color(color(if user.role == robroz_contract::UserRole::Admin {
+                        t.palette.accent_strong
+                    } else {
+                        t.palette.text2
+                    }))
+                    .wrapping(Wrapping::None),
+            )
+            .padding(Padding::from([2.0, 6.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t.palette.sunken).into()),
+                border: Border {
+                    color: color(t.palette.border),
+                    width: 1.0,
+                    radius: t.control_radius(4.0).into(),
+                },
+                ..container::Style::default()
+            });
+
+            let mut inner = row![].spacing(8).align_y(Alignment::Center).width(Fill);
+            if selected && t.chrome.and_then(|c| c.selected_pill).is_some() {
+                inner = inner.push(
+                    container(
+                        Space::new()
+                            .width(Length::Fixed(3.0))
+                            .height(Length::Fixed(16.0)),
+                    )
+                    .style(move |_| container::Style {
+                        background: Some(color(t.palette.accent_strong).into()),
+                        border: Border {
+                            radius: 1.5.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+                );
+            }
+            inner = inner
+                .push(
+                    text(user.name.as_str())
+                        .size(13.5)
+                        .font(if selected { semibold() } else { regular() })
+                        .color(color(t.palette.text)),
+                )
+                .push(Space::new().width(Fill))
+                .push(role_pill);
+
+            let row_btn = button(inner)
+                .width(Fill)
+                .padding(Padding::from([8.0, 10.0]))
+                .style(move |_, status| {
+                    let bg = if selected {
+                        color(t.palette.sunken)
+                    } else if matches!(status, button::Status::Hovered) {
+                        color(t.palette.control_hover)
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    button::Style {
+                        background: Some(bg.into()),
+                        border: Border {
+                            color: if selected {
+                                color(t.palette.border)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            width: if selected { 1.0 } else { 0.0 },
+                            radius: t.control_radius(8.0).into(),
+                        },
+                        text_color: color(t.palette.text),
+                        ..button::Style::default()
+                    }
+                })
+                .on_press(Action::AdminSelectUser(user.id.clone()));
+            list = list.push(row_btn);
+        }
+        col = col.push(list);
+    }
+
+    container(col)
+        .width(Fill)
+        .padding(Padding::from([12.0, 14.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.surface).into()),
+            border: Border {
+                color: color(t.palette.border),
+                width: 1.0,
+                radius: t.radii.card.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Reusable per-user token row widget (not tied to admin/user-id state).
+/// Active rows show label, monospace `••••last4`, created/expiry times, and an
+/// outline `#9f4217` revoke button; revoked rows are greyed out with 「已吊销」
+/// and never render a revoke button.
+pub fn token_row<'a, M: Clone + 'a>(
+    t: Skin,
+    tok: &'a robroz_contract::UserToken,
+    narrow: bool,
+    on_revoke: impl Fn(String) -> M,
+) -> Element<'a, M> {
+    let revoked = crate::cards::v049::is_revoked(tok);
+    let warn = admin_warning_color(&t);
+    let label_text: String = tok
+        .label
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::i18n::t(Key::AdminTokenUnnamed).to_string());
+    let masked = crate::cards::v049::masked_last4(&tok.last4);
+    let created =
+        Key::AdminTokenCreatedAt.fill(&[&crate::cards::v049::format_timestamp(&tok.created_at)]);
+    let expires = match tok.expires_at.as_deref() {
+        Some(exp) => Key::AdminTokenExpiresAt.fill(&[&crate::cards::v049::format_timestamp(exp)]),
+        None => crate::i18n::t(Key::AdminTokenNeverExpires).to_string(),
+    };
+
+    let title_col = color(if revoked {
+        t.palette.text3
+    } else {
+        t.palette.text
+    });
+    let meta_col = color(if revoked {
+        t.palette.text3
+    } else {
+        t.palette.text2
+    });
+    let mono_col = color(if revoked {
+        t.palette.text3
+    } else {
+        t.palette.text2
+    });
+
+    let masked_badge = container(
+        text(masked)
+            .size(12.5)
+            .font(Font::MONOSPACE)
+            .color(mono_col)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([2.0, 6.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t.palette.sunken).into()),
+        border: Border {
+            color: color(t.palette.border),
+            width: 1.0,
+            radius: t.control_radius(4.0).into(),
+        },
+        ..container::Style::default()
+    });
+
+    let mut head_left = row![
+        text(label_text).size(14).font(semibold()).color(title_col),
+        masked_badge,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if revoked {
+        let revoked_pill = container(
+            text(Key::AdminTokenRevokedBadge)
+                .size(11.5)
+                .color(color(t.palette.text3))
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::from([2.0, 7.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.sunken).into()),
+            border: Border {
+                color: color(t.palette.border),
+                width: 1.0,
+                radius: t.control_radius(4.0).into(),
+            },
+            ..container::Style::default()
+        });
+        head_left = head_left.push(revoked_pill);
+    }
+
+    let top_row: Element<'a, M> = if crate::cards::v049::shows_revoke_button(tok) {
+        let revoke_btn = admin_outline_btn(
+            t,
+            crate::i18n::t(Key::AdminTokenRevokeBtn).to_string(),
+            warn,
+            warn,
+            true,
+            on_revoke(tok.id.clone()),
+        );
+        row![head_left, Space::new().width(Fill), revoke_btn]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into()
+    } else {
+        head_left.width(Fill).into()
+    };
+
+    let meta_row: Element<'a, M> = if narrow {
+        column![
+            text(created).size(12).color(meta_col),
+            text(expires).size(12).color(meta_col),
+        ]
+        .spacing(2)
+        .into()
+    } else {
+        row![
+            text(created).size(12).color(meta_col),
+            text("·").size(12).color(color(t.palette.text3)),
+            text(expires).size(12).color(meta_col),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
+    container(column![top_row, meta_row].spacing(6).width(Fill))
+        .width(Fill)
+        .padding(Padding::from([10.0, 12.0]))
+        .style(move |_| container::Style {
+            background: Some(
+                color(if revoked {
+                    t.palette.sunken
+                } else {
+                    t.palette.surface
+                })
+                .into(),
+            ),
+            border: Border {
+                color: color(t.palette.border),
+                width: 1.0,
+                radius: t.radii.card.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn admin_tokens_panel<'a>(
+    t: Skin,
+    state: &'a crate::cards::v049::AdminTokensPageState,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let warn = admin_warning_color(&t);
+    let Some(user) = state.selected_user() else {
+        return container(
+            text(Key::AdminSelectUserHint)
+                .size(13.5)
+                .color(color(t.palette.text3)),
+        )
+        .width(Fill)
+        .padding(Padding::from([24.0, 16.0]))
+        .into();
+    };
+
+    let heading = format!(
+        "{} · {}",
+        user.name,
+        crate::i18n::t(Key::AdminTokensSectionTitle)
+    );
+    let mut header = row![
+        text(heading)
+            .size(14.5)
+            .font(semibold())
+            .color(color(t.palette.text)),
+        Space::new().width(Fill),
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    if !state.tokens.is_empty() && !state.create_token.open {
+        header = header.push(admin_primary_btn(
+            t,
+            crate::i18n::t(Key::AdminNewTokenBtn).to_string(),
+            true,
+            Action::AdminOpenCreateToken,
+        ));
+    }
+
+    let mut col = column![header].spacing(12).width(Fill);
+
+    if state.create_token.open {
+        use crate::cards::v049::ExpiryPreset;
+        let label_input = text_input(
+            Key::AdminCreateTokenLabelPlaceholder.as_str(),
+            &state.create_token.label,
+        )
+        .on_input(Action::AdminCreateTokenLabel)
+        .padding(Padding::from([6.0, 10.0]))
+        .size(13)
+        .style(field_input_style(t));
+
+        let expiry_chips = row![
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminCreateTokenExpiryNever).to_string(),
+                state.create_token.expiry == ExpiryPreset::Never,
+                Action::AdminCreateTokenExpiry(ExpiryPreset::Never),
+            ),
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminCreateTokenExpiry30d).to_string(),
+                state.create_token.expiry == ExpiryPreset::Days30,
+                Action::AdminCreateTokenExpiry(ExpiryPreset::Days30),
+            ),
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminCreateTokenExpiry90d).to_string(),
+                state.create_token.expiry == ExpiryPreset::Days90,
+                Action::AdminCreateTokenExpiry(ExpiryPreset::Days90),
+            ),
+            admin_chip_btn(
+                t,
+                crate::i18n::t(Key::AdminCreateTokenExpiryCustom).to_string(),
+                state.create_token.expiry == ExpiryPreset::Custom,
+                Action::AdminCreateTokenExpiry(ExpiryPreset::Custom),
+            ),
+        ]
+        .spacing(6)
+        .wrap();
+
+        let mut form_col = column![
+            text(Key::AdminCreateTokenLabel)
+                .size(12)
+                .color(color(t.palette.text2)),
+            label_input,
+            text(Key::AdminCreateTokenExpiry)
+                .size(12)
+                .color(color(t.palette.text2)),
+            expiry_chips,
+        ]
+        .spacing(8)
+        .width(Fill);
+
+        if state.create_token.expiry == ExpiryPreset::Custom {
+            let custom_input = text_input(
+                Key::AdminCreateTokenExpiryPlaceholder.as_str(),
+                &state.create_token.custom_expires_at,
+            )
+            .on_input(Action::AdminCreateTokenCustomExpiry)
+            .padding(Padding::from([6.0, 10.0]))
+            .size(13)
+            .style(field_input_style(t));
+            form_col = form_col.push(custom_input);
+        }
+
+        if let Some(err) = &state.create_token.error {
+            form_col = form_col.push(text(err.as_str()).size(12).color(warn));
+        }
+
+        let submit_label = if state.create_token.submitting {
+            crate::i18n::t(Key::AdminCreateTokenSubmitting).to_string()
+        } else {
+            crate::i18n::t(Key::AdminCreateTokenSubmit).to_string()
+        };
+        form_col = form_col.push(
+            row![
+                Space::new().width(Fill),
+                admin_outline_btn(
+                    t,
+                    crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                    color(t.palette.text2),
+                    color(t.palette.border2),
+                    !state.create_token.submitting,
+                    Action::AdminCloseCreateToken,
+                ),
+                admin_primary_btn(
+                    t,
+                    submit_label,
+                    !state.create_token.submitting,
+                    Action::AdminSubmitCreateToken,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        col = col.push(
+            container(form_col)
+                .width(Fill)
+                .padding(Padding::from([12.0, 14.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t.palette.surface).into()),
+                    border: Border {
+                        color: color(t.palette.border2),
+                        width: 1.0,
+                        radius: t.radii.card.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        );
+    }
+
+    if let Some(err) = &state.tokens_error {
+        col = col.push(text(err.as_str()).size(12.5).color(warn));
+    }
+
+    if state.tokens.is_empty() && !state.tokens_loading {
+        // Rule #4: empty state = one sentence + 「新建 token」 primary button, no illustration.
+        let empty = container(
+            column![
+                text(Key::AdminTokenEmptyHint)
+                    .size(13.5)
+                    .color(color(t.palette.text2)),
+                admin_primary_btn(
+                    t,
+                    crate::i18n::t(Key::AdminNewTokenBtn).to_string(),
+                    !state.create_token.open,
+                    Action::AdminOpenCreateToken,
+                ),
+            ]
+            .spacing(12)
+            .align_x(Alignment::Center)
+            .width(Fill),
+        )
+        .width(Fill)
+        .padding(Padding::from([28.0, 16.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.surface).into()),
+            border: Border {
+                color: color(t.palette.border),
+                width: 1.0,
+                radius: t.radii.card.into(),
+            },
+            ..container::Style::default()
+        });
+        col = col.push(empty);
+    } else {
+        let mut list = column![].spacing(8).width(Fill);
+        for tok in &state.tokens {
+            list = list.push(token_row(t, tok, narrow, Action::AdminAskRevokeToken));
+        }
+        col = col.push(list);
+    }
+
+    col.into()
+}
+
+/// Rule #2: Reusable secondary confirmation modal before revoking a token
+/// (not tied to admin/user-id state).
+pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
+    t: Skin,
+    dlg: &'a crate::cards::v049::RevokeConfirmDialog,
+    on_cancel: M,
+    on_confirm: M,
+) -> Element<'a, M> {
+    let warn = admin_warning_color(&t);
+    let label_text: String = dlg
+        .label
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::i18n::t(Key::AdminTokenUnnamed).to_string());
+    let masked = crate::cards::v049::masked_last4(&dlg.last4);
+
+    let mut body = column![
+        text(Key::AdminTokenRevokeConfirmTitle)
+            .size(16)
+            .font(semibold())
+            .color(color(t.palette.text)),
+        row![
+            text(label_text)
+                .size(13.5)
+                .font(semibold())
+                .color(color(t.palette.text)),
+            text(masked)
+                .size(13)
+                .font(Font::MONOSPACE)
+                .color(color(t.palette.text2)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        text(Key::AdminTokenRevokeConfirmBody)
+            .size(13)
+            .color(color(t.palette.text2)),
+    ]
+    .spacing(10)
+    .width(Fill);
+
+    if let Some(err) = &dlg.error {
+        body = body.push(text(err.as_str()).size(12.5).color(warn));
+    }
+
+    let confirm_label = if dlg.revoking {
+        crate::i18n::t(Key::AdminTokenRevoking).to_string()
+    } else {
+        crate::i18n::t(Key::AdminTokenRevokeConfirmBtn).to_string()
+    };
+    let mut confirm_btn = button(
+        text(confirm_label)
+            .size(13)
+            .font(semibold())
+            .color(Color::WHITE)
+            .wrapping(Wrapping::None),
+    )
+    .padding(Padding::from([6.0, 14.0]))
+    .style(move |_, _| button::Style {
+        background: Some(admin_warning_banner_bg().into()),
+        border: Border {
+            color: admin_warning_banner_bg(),
+            width: 1.0,
+            radius: t.control_radius(8.0).into(),
+        },
+        text_color: Color::WHITE,
+        ..button::Style::default()
+    });
+    if !dlg.revoking {
+        confirm_btn = confirm_btn.on_press(on_confirm);
+    }
+
+    body = body.push(
+        row![
+            Space::new().width(Fill),
+            admin_outline_btn(
+                t,
+                crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                color(t.palette.text2),
+                color(t.palette.border2),
+                !dlg.revoking,
+                on_cancel,
+            ),
+            confirm_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let card = container(body)
+        .max_width(420.0)
+        .width(Fill)
+        .padding(Padding::from([18.0, 20.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.surface).into()),
+            border: Border {
+                color: color(t.palette.border2),
+                width: 1.0,
+                radius: t.radii.card.into(),
+            },
+            ..container::Style::default()
+        });
+
+    iced::widget::opaque(
+        container(card)
+            .width(Fill)
+            .height(Fill)
+            .padding(16)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba8(0, 0, 0, 0.45).into()),
+                ..container::Style::default()
+            }),
+    )
+}
+
+/// Rule #3: Reusable one-time plaintext token modal dialog
+/// (not tied to admin/user-id state; reusable by future self-service token views).
+/// - Top banner in #9f4217: 「关掉后再也看不到」.
+/// - Plaintext token in monospace read-only field + primary 「复制」 button (2s 「已复制」).
+/// - Close button 「我已保存」 only; NO ×; clicking backdrop does NOT close.
+pub fn plaintext_token_modal<'a, M: Clone + 'a>(
+    t: Skin,
+    dlg: &'a crate::cards::v049::PlaintextTokenDialog,
+    on_copy: M,
+    on_dismiss: M,
+) -> Element<'a, M> {
+    let banner = container(
+        text(Key::AdminTokenDialogBanner)
+            .size(13)
+            .font(semibold())
+            .color(Color::WHITE),
+    )
+    .width(Fill)
+    .padding(Padding::from([8.0, 14.0]))
+    .style(move |_| container::Style {
+        background: Some(admin_warning_banner_bg().into()),
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: t.radii.card,
+                top_right: t.radii.card,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let token_field = container(
+        text(dlg.plaintext())
+            .size(12.5)
+            .font(Font::MONOSPACE)
+            .color(color(t.palette.text))
+            .wrapping(Wrapping::WordOrGlyph),
+    )
+    .width(Fill)
+    .padding(Padding::from([8.0, 10.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t.palette.sunken).into()),
+        border: Border {
+            color: color(t.palette.border2),
+            width: 1.0,
+            radius: t.control_radius(6.0).into(),
+        },
+        ..container::Style::default()
+    });
+
+    let copy_label = if dlg.copied {
+        crate::i18n::t(Key::AdminTokenDialogCopied).to_string()
+    } else {
+        crate::i18n::t(Key::AdminTokenDialogCopy).to_string()
+    };
+    let copy_btn = admin_primary_btn(t, copy_label, true, on_copy);
+
+    let token_row = row![token_field, copy_btn]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+    let mut inner = column![text(Key::AdminTokenDialogTitle)
+        .size(16)
+        .font(semibold())
+        .color(color(t.palette.text)),]
+    .spacing(12)
+    .width(Fill);
+
+    if let Some(lbl) = dlg.label.as_deref().filter(|s| !s.trim().is_empty()) {
+        inner = inner.push(text(lbl).size(13).color(color(t.palette.text2)));
+    }
+
+    inner = inner.push(token_row);
+
+    let saved_btn = admin_outline_btn(
+        t,
+        crate::i18n::t(Key::AdminTokenDialogSaved).to_string(),
+        color(t.palette.text),
+        color(t.palette.border2),
+        true,
+        on_dismiss,
+    );
+    inner = inner.push(row![Space::new().width(Fill), saved_btn].align_y(Alignment::Center));
+
+    let card = container(
+        column![
+            banner,
+            container(inner)
+                .width(Fill)
+                .padding(Padding::from([16.0, 18.0])),
+        ]
+        .width(Fill),
+    )
+    .max_width(480.0)
+    .width(Fill)
+    .style(move |_| container::Style {
+        background: Some(color(t.palette.surface).into()),
+        border: Border {
+            color: color(t.palette.border2),
+            width: 1.0,
+            radius: t.radii.card.into(),
+        },
+        ..container::Style::default()
+    });
+
+    // Opaque full-window backdrop: clicking outside does NOT close the dialog.
+    iced::widget::opaque(
+        container(card)
+            .width(Fill)
+            .height(Fill)
+            .padding(16)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba8(0, 0, 0, 0.55).into()),
+                ..container::Style::default()
+            }),
+    )
+}
+
+/// Wave 6 (`contract-v0.4.9`): Admin Users & Tokens management page.
+pub fn admin_tokens_page<'a>(
+    t: &Skin,
+    state: &'a crate::cards::v049::AdminTokensPageState,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let body: Element<'a, Action> = if narrow {
+        column![
+            admin_users_panel(t_copy, state),
+            admin_tokens_panel(t_copy, state, true),
+        ]
+        .spacing(16)
+        .width(Fill)
+        .into()
+    } else {
+        row![
+            container(admin_users_panel(t_copy, state)).width(Length::Fixed(270.0)),
+            container(admin_tokens_panel(t_copy, state, false)).width(Fill),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Start)
+        .width(Fill)
+        .into()
+    };
+
+    let base = settings_sub_page(
+        t,
+        crate::i18n::t(Key::AdminUsersTokensTitle).to_string(),
+        Action::SettingsBack,
+        body,
+        |a| a,
+    );
+
+    if let Some(dlg) = &state.plaintext_dialog {
+        return iced::widget::stack![
+            base,
+            plaintext_token_modal(
+                t_copy,
+                dlg,
+                Action::AdminCopyPlaintextToken,
+                Action::AdminDismissPlaintextToken,
+            )
+        ]
+        .into();
+    }
+    if let Some(confirm) = &state.revoke_confirm {
+        return iced::widget::stack![
+            base,
+            revoke_confirm_modal(
+                t_copy,
+                confirm,
+                Action::AdminCancelRevokeToken,
+                Action::AdminConfirmRevokeToken,
+            )
+        ]
+        .into();
+    }
+    base
 }
