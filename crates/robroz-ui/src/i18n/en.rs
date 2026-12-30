@@ -1992,6 +1992,24 @@ pub(super) fn text(key: Key) -> &'static str {
         // Needs UI review.
         Key::HostOptionBoardNotFound => "This option board does not exist",
         // Needs UI review.
+        Key::HostPushEndpointTooLong => "The push subscription address must not exceed 2048 bytes",
+        // Needs UI review.
+        Key::HostPushEndpointInvalid => "The push subscription address is invalid",
+        // Needs UI review.
+        Key::HostPushEndpointForbidden => "The push subscription address must not point to localhost, a private network or an IP address",
+        // Needs UI review.
+        Key::HostPushKeysInvalid => "The push subscription keys are invalid",
+        // Needs UI review.
+        Key::HostPushExpirationInvalid => "The push subscription has expired",
+        // Needs UI review.
+        Key::HostPushSubscriptionNotFound => "This push subscription does not exist",
+        // Needs UI review.
+        Key::HostPushSubscriptionConflict => "This push subscription belongs to another user",
+        // Needs UI review.
+        Key::HostPushSubscriptionLimitReached => "The push subscription limit has been reached",
+        // Needs UI review.
+        Key::HostPushUserRecordMissing => "There is no record of the current user, so push is unavailable",
+        // Needs UI review.
         Key::HostOptionBoardAlreadyAnswered => "This option board has already been answered",
         // Needs UI review.
         Key::HostOptionBoardAnswerInvalid => "The option board selection is not valid",
