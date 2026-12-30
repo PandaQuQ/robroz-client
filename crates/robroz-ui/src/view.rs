@@ -598,6 +598,18 @@ pub enum Action {
     AdminConfirmRevokeToken,
     AdminCopyPlaintextToken,
     AdminDismissPlaintextToken,
+    // contract-v0.4.10: 「我的令牌」 self-service
+    MyOpenCreateToken,
+    MyCloseCreateToken,
+    MyCreateTokenLabel(String),
+    MyCreateTokenExpiry(crate::cards::v049::ExpiryPreset),
+    MyCreateTokenCustomExpiry(String),
+    MySubmitCreateToken,
+    MyAskRevokeToken(String),
+    MyCancelRevokeToken,
+    MyConfirmRevokeToken,
+    MyCopyPlaintextToken,
+    MyDismissPlaintextToken,
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -12348,6 +12360,15 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
     .spacing(10)
     .width(Fill);
 
+    if dlg.warn_current {
+        body = body.push(
+            text(Key::MyTokensRevokeCurrentWarning)
+                .size(13)
+                .font(semibold())
+                .color(warn),
+        );
+    }
+
     if let Some(err) = &dlg.error {
         body = body.push(text(err.as_str()).size(12.5).color(warn));
     }
@@ -12548,6 +12569,244 @@ pub fn plaintext_token_modal<'a, M: Clone + 'a>(
 }
 
 /// Wave 6 (`contract-v0.4.9`): Admin Users & Tokens management page.
+/// 「我的令牌」 self-service page (`contract-v0.4.10`). Reuses the admin
+/// page's token row, create form layout, revoke confirmation and one-time
+/// plaintext dialog.
+pub fn my_tokens_page<'a>(
+    t: &Skin,
+    state: &'a crate::cards::v0410::MyTokensPageState,
+    narrow: bool,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let warn = admin_warning_color(&t_copy);
+    let mut col = column![].spacing(12).width(Fill);
+
+    if state.unavailable {
+        col = col.push(
+            container(
+                text(Key::MyTokensUnavailable)
+                    .size(13.5)
+                    .color(color(t_copy.palette.text2)),
+            )
+            .width(Fill)
+            .padding(Padding::from([24.0, 16.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.surface).into()),
+                border: Border {
+                    color: color(t_copy.palette.border),
+                    width: 1.0,
+                    radius: t_copy.radii.card.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    } else {
+        let mut header = row![Space::new().width(Fill)]
+            .align_y(Alignment::Center)
+            .width(Fill);
+        if !state.tokens.is_empty() && !state.create.open {
+            header = header.push(admin_primary_btn(
+                t_copy,
+                crate::i18n::t(Key::AdminNewTokenBtn).to_string(),
+                true,
+                Action::MyOpenCreateToken,
+            ));
+        }
+        if !state.tokens.is_empty() || state.create.open {
+            col = col.push(header);
+        }
+
+        if state.create.open {
+            use crate::cards::v049::ExpiryPreset;
+            let label_input = text_input(
+                Key::AdminCreateTokenLabelPlaceholder.as_str(),
+                &state.create.label,
+            )
+            .on_input(Action::MyCreateTokenLabel)
+            .padding(Padding::from([6.0, 10.0]))
+            .size(13)
+            .style(field_input_style(t_copy));
+
+            let expiry_chips = row![
+                admin_chip_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateTokenExpiryNever).to_string(),
+                    state.create.expiry == ExpiryPreset::Never,
+                    Action::MyCreateTokenExpiry(ExpiryPreset::Never),
+                ),
+                admin_chip_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateTokenExpiry30d).to_string(),
+                    state.create.expiry == ExpiryPreset::Days30,
+                    Action::MyCreateTokenExpiry(ExpiryPreset::Days30),
+                ),
+                admin_chip_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateTokenExpiry90d).to_string(),
+                    state.create.expiry == ExpiryPreset::Days90,
+                    Action::MyCreateTokenExpiry(ExpiryPreset::Days90),
+                ),
+                admin_chip_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateTokenExpiryCustom).to_string(),
+                    state.create.expiry == ExpiryPreset::Custom,
+                    Action::MyCreateTokenExpiry(ExpiryPreset::Custom),
+                ),
+            ]
+            .spacing(6)
+            .wrap();
+
+            let mut form_col = column![
+                text(Key::AdminCreateTokenLabel)
+                    .size(12)
+                    .color(color(t_copy.palette.text2)),
+                label_input,
+                text(Key::AdminCreateTokenExpiry)
+                    .size(12)
+                    .color(color(t_copy.palette.text2)),
+                expiry_chips,
+            ]
+            .spacing(8)
+            .width(Fill);
+
+            if state.create.expiry == ExpiryPreset::Custom {
+                let custom_input = text_input(
+                    Key::AdminCreateTokenExpiryPlaceholder.as_str(),
+                    &state.create.custom_expires_at,
+                )
+                .on_input(Action::MyCreateTokenCustomExpiry)
+                .padding(Padding::from([6.0, 10.0]))
+                .size(13)
+                .style(field_input_style(t_copy));
+                form_col = form_col.push(custom_input);
+            }
+
+            if let Some(err) = &state.create.error {
+                form_col = form_col.push(text(err.as_str()).size(12).color(warn));
+            }
+
+            let submit_label = if state.create.submitting {
+                crate::i18n::t(Key::AdminCreateTokenSubmitting).to_string()
+            } else {
+                crate::i18n::t(Key::AdminCreateTokenSubmit).to_string()
+            };
+            form_col = form_col.push(
+                row![
+                    Space::new().width(Fill),
+                    admin_outline_btn(
+                        t_copy,
+                        crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                        color(t_copy.palette.text2),
+                        color(t_copy.palette.border2),
+                        !state.create.submitting,
+                        Action::MyCloseCreateToken,
+                    ),
+                    admin_primary_btn(
+                        t_copy,
+                        submit_label,
+                        !state.create.submitting,
+                        Action::MySubmitCreateToken,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+
+            col = col.push(
+                container(form_col)
+                    .width(Fill)
+                    .padding(Padding::from([12.0, 14.0]))
+                    .style(move |_| container::Style {
+                        background: Some(color(t_copy.palette.surface).into()),
+                        border: Border {
+                            color: color(t_copy.palette.border2),
+                            width: 1.0,
+                            radius: t_copy.radii.card.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        if let Some(err) = &state.error {
+            col = col.push(text(err.as_str()).size(12.5).color(warn));
+        }
+
+        if state.tokens.is_empty() && !state.loading && state.loaded {
+            if !state.create.open {
+                let empty = container(
+                    column![
+                        text(Key::MyTokensEmptyHint)
+                            .size(13.5)
+                            .color(color(t_copy.palette.text2)),
+                        admin_primary_btn(
+                            t_copy,
+                            crate::i18n::t(Key::AdminNewTokenBtn).to_string(),
+                            true,
+                            Action::MyOpenCreateToken,
+                        ),
+                    ]
+                    .spacing(12)
+                    .align_x(Alignment::Center)
+                    .width(Fill),
+                )
+                .width(Fill)
+                .padding(Padding::from([28.0, 16.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t_copy.palette.surface).into()),
+                    border: Border {
+                        color: color(t_copy.palette.border),
+                        width: 1.0,
+                        radius: t_copy.radii.card.into(),
+                    },
+                    ..container::Style::default()
+                });
+                col = col.push(empty);
+            }
+        } else {
+            let mut list = column![].spacing(8).width(Fill);
+            for tok in &state.tokens {
+                list = list.push(token_row(t_copy, tok, narrow, Action::MyAskRevokeToken));
+            }
+            col = col.push(list);
+        }
+    }
+
+    let base = settings_sub_page(
+        t,
+        crate::i18n::t(Key::MyTokensTitle).to_string(),
+        Action::SettingsBack,
+        col.into(),
+        |a| a,
+    );
+
+    if let Some(dlg) = &state.plaintext_dialog {
+        return iced::widget::stack![
+            base,
+            plaintext_token_modal(
+                t_copy,
+                dlg,
+                Action::MyCopyPlaintextToken,
+                Action::MyDismissPlaintextToken,
+            )
+        ]
+        .into();
+    }
+    if let Some(confirm) = &state.revoke_confirm {
+        return iced::widget::stack![
+            base,
+            revoke_confirm_modal(
+                t_copy,
+                confirm,
+                Action::MyCancelRevokeToken,
+                Action::MyConfirmRevokeToken,
+            )
+        ]
+        .into();
+    }
+    base
+}
+
 pub fn admin_tokens_page<'a>(
     t: &Skin,
     state: &'a crate::cards::v049::AdminTokensPageState,

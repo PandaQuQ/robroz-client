@@ -183,6 +183,39 @@ impl Conn {
         self.token.is_some()
     }
 
+    /// Last four characters of the configured token, only when it is a
+    /// per-user token (`rbzu_…`). Used by 「我的令牌」 to recognise the
+    /// token this client is signed in with. Never returns the token.
+    pub fn user_token_last4(&self) -> Option<String> {
+        let token = self.token.as_deref()?;
+        if !token.starts_with(robroz_contract::USER_TOKEN_PREFIX) {
+            return None;
+        }
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() < 4 {
+            return None;
+        }
+        Some(chars[chars.len() - 4..].iter().collect())
+    }
+
+    /// Whether `candidate` is exactly the configured token. Compared
+    /// locally in constant time; neither value is returned or logged.
+    pub fn token_equals(&self, candidate: &str) -> bool {
+        let Some(token) = self.token.as_deref() else {
+            return false;
+        };
+        let a = token.as_bytes();
+        let b = candidate.as_bytes();
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (x, y) in a.iter().zip(b) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }

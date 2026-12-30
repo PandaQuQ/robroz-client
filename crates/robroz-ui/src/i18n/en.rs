@@ -1756,5 +1756,19 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::AdminUserNameTooLong => "Username must be 80 characters or fewer",
         // Needs UI review.
         Key::AdminTokenExpiryInvalid => "Enter a future RFC 3339 timestamp",
+        // Needs UI review.
+        Key::MyTokensTitle => "My tokens",
+        // Needs UI review.
+        Key::MyTokensEmptyHint => "No tokens yet. Create one to sign in from a client.",
+        // Needs UI review.
+        Key::MyTokensLimitReached => "At most 20 active tokens",
+        // Needs UI review.
+        Key::MyTokensUnavailable => "This connection has no user record, so personal tokens cannot be managed.",
+        // Needs UI review.
+        Key::MyTokensRevokeCurrentWarning => "Revoking it will disconnect this client immediately",
+        // Needs UI review.
+        Key::HostNotTokenOwner => "You can only manage your own tokens",
+        // Needs UI review.
+        Key::HostTokenLimitReached => "Active token limit reached",
     }
 }

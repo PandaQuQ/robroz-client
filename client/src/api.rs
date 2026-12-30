@@ -331,6 +331,8 @@ pub mod paths {
     pub fn user_tokens(user_id: &str) -> String {
         format!("/api/users/{user_id}/tokens")
     }
+    /// `contract-v0.4.10`: the caller's own tokens (GET list, POST create).
+    pub const ME_TOKENS: &str = "/api/me/tokens";
     /// Wave 6 (`contract-v0.4.9`): admin revoke a per-user token.
     pub fn token(token_id: &str) -> String {
         format!("/api/tokens/{token_id}")
@@ -539,6 +541,11 @@ pub enum ApiError {
     TokenNotFound,
     /// 409 `user_name_taken` on POST /api/users (`contract-v0.4.9`).
     UserNameTaken,
+    /// 403 `not_token_owner` (`contract-v0.4.10`): not the token owner, or
+    /// the caller has no user record.
+    NotTokenOwner,
+    /// 409 `token_limit_reached` on POST /api/me/tokens (`contract-v0.4.10`).
+    TokenLimitReached,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -582,6 +589,8 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "user_not_found" => ApiError::UserNotFound,
         "token_not_found" => ApiError::TokenNotFound,
         "user_name_taken" => ApiError::UserNameTaken,
+        "not_token_owner" => ApiError::NotTokenOwner,
+        "token_limit_reached" => ApiError::TokenLimitReached,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -700,7 +709,9 @@ impl ApiError {
             | ApiError::NotAdmin
             | ApiError::UserNotFound
             | ApiError::TokenNotFound
-            | ApiError::UserNameTaken => ConnError::classify(&self.reason()),
+            | ApiError::UserNameTaken
+            | ApiError::NotTokenOwner
+            | ApiError::TokenLimitReached => ConnError::classify(&self.reason()),
         }
     }
 
@@ -740,6 +751,8 @@ impl ApiError {
             ApiError::UserNotFound => Text::HostUserNotFound.into(),
             ApiError::TokenNotFound => Text::HostTokenNotFound.into(),
             ApiError::UserNameTaken => Text::HostUserNameTaken.into(),
+            ApiError::NotTokenOwner => Text::HostNotTokenOwner.into(),
+            ApiError::TokenLimitReached => Text::MyTokensLimitReached.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -779,6 +792,8 @@ impl ApiError {
             ApiError::UserNotFound => Note::Copy(Text::HostUserNotFound.into()),
             ApiError::TokenNotFound => Note::Copy(Text::HostTokenNotFound.into()),
             ApiError::UserNameTaken => Note::Copy(Text::HostUserNameTaken.into()),
+            ApiError::NotTokenOwner => Note::Copy(Text::HostNotTokenOwner.into()),
+            ApiError::TokenLimitReached => Note::Copy(Text::MyTokensLimitReached.into()),
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -1025,6 +1040,25 @@ pub trait CardApi: Send + Sync {
     ) -> Result<robroz_contract::CreatedUserToken, ApiError>;
     /// Wave 6 (`contract-v0.4.9`): revoke a per-user token (admin only; 204 idempotent).
     fn revoke_token(&self, token_id: &str) -> Result<(), ApiError>;
+    /// `contract-v0.4.10`: list the caller's own tokens, revoked included, `last4` only.
+    fn list_my_tokens(&self) -> Result<robroz_contract::UserTokens, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    /// `contract-v0.4.10`: create a token for the caller (201 plaintext once; 409 limit).
+    fn create_my_token(
+        &self,
+        _body: &robroz_contract::CreateMyToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    /// Last four characters of the configured per-user token, if any.
+    fn configured_token_last4(&self) -> Option<String> {
+        None
+    }
+    /// Whether `plaintext` is the token this client is signed in with.
+    fn configured_token_equals(&self, _plaintext: &str) -> bool {
+        false
+    }
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
     /// The person writes one down; the host keeps it at once.
@@ -2097,6 +2131,26 @@ impl CardApi for HttpApi {
     fn revoke_token(&self, token_id: &str) -> Result<(), ApiError> {
         let _ = self.delete(&paths::token(token_id))?;
         Ok(())
+    }
+
+    fn list_my_tokens(&self) -> Result<robroz_contract::UserTokens, ApiError> {
+        decode(&self.get(paths::ME_TOKENS)?)
+    }
+
+    fn create_my_token(
+        &self,
+        body: &robroz_contract::CreateMyToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateMyToken");
+        decode(&self.post(paths::ME_TOKENS, Some(raw))?)
+    }
+
+    fn configured_token_last4(&self) -> Option<String> {
+        self.conn.user_token_last4()
+    }
+
+    fn configured_token_equals(&self, plaintext: &str) -> bool {
+        self.conn.token_equals(plaintext)
     }
 }
 
@@ -4466,6 +4520,49 @@ impl CardApi for FakeApi {
         }
         Ok(())
     }
+
+    fn list_my_tokens(&self) -> Result<robroz_contract::UserTokens, ApiError> {
+        if std::env::var("ROBROZ_FAKE_NO_USER_RECORD").as_deref() == Ok("1") {
+            return Err(ApiError::NotTokenOwner);
+        }
+        let tokens = self.user_tokens.lock().expect("fake user_tokens lock");
+        let list = tokens
+            .iter()
+            .filter(|t| t.user_id == FAKE_ME_ID)
+            .cloned()
+            .collect();
+        Ok(robroz_contract::UserTokens { tokens: list })
+    }
+
+    fn create_my_token(
+        &self,
+        body: &robroz_contract::CreateMyToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError> {
+        if std::env::var("ROBROZ_FAKE_NO_USER_RECORD").as_deref() == Ok("1") {
+            return Err(ApiError::NotTokenOwner);
+        }
+        let active = {
+            let tokens = self.user_tokens.lock().expect("fake user_tokens lock");
+            tokens
+                .iter()
+                .filter(|t| t.user_id == FAKE_ME_ID && t.revoked_at.is_none())
+                .count()
+        };
+        if robroz_contract::self_token_limit_reached(active) {
+            return Err(ApiError::TokenLimitReached);
+        }
+        let admin_body = robroz_contract::CreateUserToken {
+            label: body.label.clone(),
+            expires_at: body.expires_at.clone(),
+        };
+        self.create_user_token(FAKE_ME_ID, &admin_body)
+    }
+
+    fn configured_token_last4(&self) -> Option<String> {
+        // Offline mode has no configured token; pretend the first seeded
+        // token of the fake user is the one in use.
+        Some("9f2a".into())
+    }
 }
 
 fn fake_mcp_tools() -> Vec<McpTool> {
@@ -6799,6 +6896,171 @@ mod wave4_tests {
         assert!(
             matches!(rt_forbidden, Err(ApiError::NotBroOwner { .. })),
             "got {rt_forbidden:?}"
+        );
+    }
+
+    #[test]
+    #[test]
+    #[ignore = "requires live robroz host (contract-v0.4.10) via ROBROZ_LIVE_HOST + ROBROZ_TOKEN"]
+    fn v0410_my_tokens_against_real_host() {
+        let host = std::env::var("ROBROZ_LIVE_HOST").expect("ROBROZ_LIVE_HOST");
+        let admin_token = std::env::var("ROBROZ_TOKEN").expect("ROBROZ_TOKEN");
+        let admin = HttpApi::new(
+            crate::conn::Conn::new(host.clone()).with_token(Some(admin_token.clone())),
+        );
+
+        // Env admin token maps to bootstrap local-admin, which has no user
+        // record on a fresh host: friendly 403 not_token_owner, not a crash.
+        let admin_self = admin.list_my_tokens();
+        println!("admin GET /api/me/tokens -> {admin_self:?}");
+
+        let b = admin
+            .create_user(&robroz_contract::CreateUser {
+                name: format!(
+                    "user-b-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ),
+                role: None,
+            })
+            .expect("create user B");
+        let b_first = admin
+            .create_user_token(
+                &b.id,
+                &robroz_contract::CreateUserToken {
+                    label: Some("B laptop".into()),
+                    expires_at: None,
+                },
+            )
+            .expect("admin issues B token");
+        let b_plain = b_first.token.clone();
+        let b_api =
+            HttpApi::new(crate::conn::Conn::new(host.clone()).with_token(Some(b_plain.clone())));
+        assert_eq!(b_api.me().expect("B me").id, b.id);
+        let last4 = b_api.configured_token_last4().expect("B last4");
+        assert_eq!(last4, b_first.meta.last4);
+        assert!(b_api.configured_token_equals(&b_plain));
+
+        // list own
+        let list = b_api.list_my_tokens().expect("B list own").tokens;
+        assert_eq!(list.len(), 1);
+        println!("B list own: {} token(s)", list.len());
+
+        // create own
+        let mine = b_api
+            .create_my_token(&robroz_contract::CreateMyToken {
+                label: Some("B phone".into()),
+                expires_at: None,
+            })
+            .expect("B create own");
+        assert!(mine.token.starts_with(robroz_contract::USER_TOKEN_PREFIX));
+        let list = b_api.list_my_tokens().unwrap().tokens;
+        assert_eq!(list.len(), 2);
+        println!("B create own ok; list now {} token(s)", list.len());
+
+        // revoke own (not the current one)
+        b_api.revoke_token(&mine.meta.id).expect("B revoke own");
+        let list = b_api.list_my_tokens().unwrap().tokens;
+        assert!(list
+            .iter()
+            .any(|t| t.id == mine.meta.id && t.revoked_at.is_some()));
+        println!("B revoke own ok");
+
+        // revoke someone else's token -> 403 not_token_owner
+        let admin_list_before = admin.list_users().unwrap();
+        let other = admin_list_before
+            .users
+            .iter()
+            .find(|u| u.id != b.id)
+            .map(|u| u.id.clone());
+        if let Some(other) = other {
+            if let Ok(created) =
+                admin.create_user_token(&other, &robroz_contract::CreateUserToken::default())
+            {
+                let r = b_api.revoke_token(&created.meta.id);
+                assert_eq!(r, Err(ApiError::NotTokenOwner));
+                println!("B revoke other user's token -> {r:?}");
+            }
+        }
+        let r = b_api.revoke_token("no-such-token");
+        assert_eq!(r, Err(ApiError::NotTokenOwner));
+        println!("B revoke unknown id -> {r:?}");
+
+        // fill up to 20 active (admin-issued included), then the 21st -> 409
+        loop {
+            let active = b_api
+                .list_my_tokens()
+                .unwrap()
+                .tokens
+                .iter()
+                .filter(|t| t.revoked_at.is_none())
+                .count();
+            if active >= robroz_contract::SELF_TOKEN_ACTIVE_MAX {
+                println!("B active tokens: {active}");
+                break;
+            }
+            b_api
+                .create_my_token(&robroz_contract::CreateMyToken::default())
+                .expect("B create under limit");
+        }
+        let over = b_api.create_my_token(&robroz_contract::CreateMyToken::default());
+        assert_eq!(over.err(), Some(ApiError::TokenLimitReached));
+        println!("B 21st create -> 409 token_limit_reached");
+
+        // revoke the token B is signed in with -> later requests 401
+        b_api
+            .revoke_token(&b_first.meta.id)
+            .expect("B revoke current");
+        let after = b_api.list_my_tokens();
+        println!("after revoking current token: {after:?}");
+        assert!(matches!(
+            after,
+            Err(ApiError::TokenRejected) | Err(ApiError::Status(401, _))
+        ));
+        assert!(b_api.me().is_err());
+    }
+
+    #[test]
+    fn v0410_coded_errors_map_to_client_copy() {
+        let _zh = robroz_ui::i18n::scoped(robroz_ui::i18n::Locale::Zh);
+        assert_eq!(
+            coded_error(r#"{"code":"not_token_owner","error":"raw"}"#),
+            Some(ApiError::NotTokenOwner)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"token_limit_reached","error":"raw"}"#),
+            Some(ApiError::TokenLimitReached)
+        );
+        assert_eq!(ApiError::TokenLimitReached.reason(), "最多 20 个有效令牌");
+        assert_eq!(ApiError::NotTokenOwner.reason(), "只能管理自己的令牌");
+    }
+
+    #[test]
+    fn v0410_fake_my_tokens_limit_and_unavailable() {
+        let api = FakeApi::new(vec![]);
+        let mine = api.list_my_tokens().unwrap().tokens;
+        assert!(mine.iter().all(|t| t.user_id == FAKE_ME_ID));
+        assert_eq!(api.configured_token_last4().as_deref(), Some("9f2a"));
+        let body = robroz_contract::CreateMyToken::default();
+        loop {
+            let active = api
+                .list_my_tokens()
+                .unwrap()
+                .tokens
+                .iter()
+                .filter(|t| t.revoked_at.is_none())
+                .count();
+            if active >= robroz_contract::SELF_TOKEN_ACTIVE_MAX {
+                break;
+            }
+            let created = api.create_my_token(&body).unwrap();
+            assert!(created.token.starts_with("rbzu_FAKE_"));
+        }
+        assert_eq!(
+            api.create_my_token(&body).err(),
+            Some(ApiError::TokenLimitReached)
         );
     }
 

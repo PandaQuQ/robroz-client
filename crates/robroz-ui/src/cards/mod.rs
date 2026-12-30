@@ -28,6 +28,7 @@ pub mod skills;
 pub mod status;
 pub mod tasks;
 pub mod threads;
+pub mod v0410;
 pub mod v046;
 pub mod v047;
 pub mod v048;
