@@ -1,0 +1,11 @@
+[package]
+name = "robroz-skin-web"
+version = "0.5.0"
+edition = "2021"
+publish = false
+license.workspace = true
+description = "Web browser skin for robroz-ui (crisp web surfaces, responsive touch targets, brand palette)"
+
+[dependencies]
+robroz-tokens = { path = "../robroz-tokens" }
+robroz-ui = { path = "../robroz-ui", default-features = false }

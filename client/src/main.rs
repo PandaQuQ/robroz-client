@@ -1311,6 +1311,7 @@ impl App {
             robroz_ui::SkinId::Macos => robroz_skin_macos::skin(self.mode()),
             robroz_ui::SkinId::Fluent => robroz_skin_fluent::skin(self.mode()),
             robroz_ui::SkinId::Adwaita => robroz_skin_adwaita::skin(self.mode()),
+            robroz_ui::SkinId::Web => robroz_skin_web::skin(self.mode()),
         };
         base.for_input(self.touch, self.width)
             .with_phone(self.phone)

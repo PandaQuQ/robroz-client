@@ -32,6 +32,7 @@ pub mod process;
 pub mod protocol_status;
 pub mod runs;
 pub mod settings;
+pub mod storage;
 pub mod theme;
 #[cfg(feature = "gui")]
 pub mod view;

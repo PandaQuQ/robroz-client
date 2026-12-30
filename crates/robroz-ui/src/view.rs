@@ -666,15 +666,19 @@ pub(crate) fn faded(c: Rgb, alpha: f32) -> Color {
 /// On Windows this is Microsoft YaHei UI. Elsewhere (Linux) it stays
 /// the generic sans-serif.
 pub const fn ui_family() -> font::Family {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_arch = "wasm32")]
+    {
+        font::Family::Name("Fira Sans")
+    }
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
     {
         font::Family::Name("Hiragino Sans GB")
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
     {
         font::Family::Name("Microsoft YaHei UI")
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
     {
         font::Family::SansSerif
     }
@@ -690,19 +694,48 @@ pub const fn regular() -> Font {
 
 /// Bold UI font, same family as [`regular`]. On macOS, `Weight::Bold`
 /// should resolve to the W6 face in `Hiragino Sans GB.ttc`.
+/// On `wasm32`, iced's bundled Fira Sans only ships the regular face, so
+/// we keep `regular()` to avoid blank glyphs.
 pub fn bold() -> Font {
-    Font {
-        weight: font::Weight::Bold,
-        ..regular()
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font {
+            weight: font::Weight::Bold,
+            ..regular()
+        }
     }
 }
 
 /// Weight 600, same family as [`regular`]. Primary buttons use this so
 /// the face stays the UI font (Bold can pick a heavier, different face).
 pub fn semibold() -> Font {
-    Font {
-        weight: font::Weight::Semibold,
-        ..regular()
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font {
+            weight: font::Weight::Semibold,
+            ..regular()
+        }
+    }
+}
+
+/// Monospace font for paths and codes. Falls back to [`regular`] on `wasm32`
+/// where no system monospace font is discoverable.
+pub fn monospace_font() -> Font {
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font::MONOSPACE
     }
 }
 
@@ -1086,7 +1119,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
                 .size(t.type_.foot)
                 .color(color(t.palette.accent)),
             text(sp.script_name)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .size(t.type_.mono)
                 .color(color(t.palette.text)),
         ]
@@ -1096,7 +1129,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
             meta = meta.push(
                 container(
                     text(rt)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text2)),
                 )
@@ -1158,7 +1191,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
             .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
             .color(color(t.palette.text)),
         text(parts.tool)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .size(t.type_.mono)
             .color(color(t.palette.text)),
     ]
@@ -1254,7 +1287,7 @@ fn path_chip<'a, M: 'a>(t: &Skin, s: &'a str, width: f32) -> Element<'a, M> {
     let r = t.radii.path_chip;
     container(
         text(s)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .size(t.type_.mono)
             .wrapping(Wrapping::None)
             .color(color(t.palette.text2)),
@@ -1284,7 +1317,7 @@ pub fn display_path(t: &Skin, path: &str, width: f32) -> String {
 
 fn mono<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
     text(s)
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(t.type_.mono)
         .color(color(t.palette.text2))
         .into()
@@ -1293,7 +1326,7 @@ fn mono<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
 /// Command or arg: monospace, wraps instead of truncating.
 fn mono_wrap<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
     text(s)
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(t.type_.mono)
         .wrapping(Wrapping::WordOrGlyph)
         .color(color(t.palette.text))
@@ -3053,7 +3086,7 @@ fn scope_chip<'a, M: 'a>(t: &Skin, label: &'a str) -> Element<'a, M> {
     container(
         text(label)
             .size(t.type_.tag)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text2)),
     )
     .padding(Padding::from([2.0, t.metrics.tag_pad_h]))
@@ -3221,7 +3254,7 @@ pub fn composer_image_strip<'a>(t: &Skin, strip: &'a ComposerImages) -> Element<
                 container(
                     text("IMG")
                         .size(t.type_.foot)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .color(color(t.palette.text3)),
                 )
                 .width(Length::Fixed(56.0))
@@ -3273,7 +3306,7 @@ pub fn composer_image_strip<'a>(t: &Skin, strip: &'a ComposerImages) -> Element<
                 .width(Fill),
             text(strip.counter_label())
                 .size(t.type_.foot)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(color(t.palette.text3)),
         ]
         .spacing(8.0)
@@ -3454,7 +3487,7 @@ pub fn image_lightbox<'a>(
     let top_bar = row![
         text(lb.counter_label())
             .size(t.type_.body)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(Color::WHITE),
         Space::new().width(Fill),
         btn(
@@ -4732,7 +4765,7 @@ pub fn skills_panel<'a>(
                     scripts.len(),
                     robroz_contract::SKILL_SCRIPTS_PER_SKILL_MAX
                 ))
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .size(t.type_.foot)
                 .color(color(t.palette.text3)),
                 space::horizontal(),
@@ -4790,7 +4823,7 @@ pub fn skills_panel<'a>(
                 );
                 let rt_badge = container(
                     text(sc.runtime.to_string())
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text2)),
                 )
@@ -4810,12 +4843,12 @@ pub fn skills_panel<'a>(
                 });
                 let mut sc_row = row![
                     text(sc.name.as_str())
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.mono)
                         .color(color(t.palette.text)),
                     rt_badge,
                     text(skills::format_script_size(sc.size_bytes))
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text3)),
                     sha_btn,
@@ -8879,7 +8912,7 @@ where
             sub_row = sub_row.push(
                 text(wm)
                     .size(12.0)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(color(t.palette.text2))
                     .wrapping(Wrapping::None),
             );
@@ -8889,7 +8922,7 @@ where
                         container(
                             text(format!("+{}", p.unread_count))
                                 .size(11.0)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.on_accent))
                                 .wrapping(Wrapping::None),
                         )
@@ -9374,7 +9407,7 @@ pub fn secret_request_card<'a>(
         container(
             text(format!("{target_kind_label} / {target_key}"))
                 .size(11)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(muted)
         )
         .padding([2, 6])
@@ -9521,17 +9554,22 @@ pub fn mcp_proposal_card<'a>(
 
     let header = row![
         text(&card.name).size(14).color(ink),
-        container(text(badge_text).size(11).font(Font::MONOSPACE).color(muted))
-            .padding([2, 6])
-            .style(move |_: &iced::Theme| container::Style {
-                background: Some(Background::Color(surf)),
-                border: Border {
-                    color: bd,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            }),
+        container(
+            text(badge_text)
+                .size(11)
+                .font(monospace_font())
+                .color(muted)
+        )
+        .padding([2, 6])
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(surf)),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -9557,7 +9595,7 @@ pub fn mcp_proposal_card<'a>(
             container(
                 text(endpoint_preview)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(ink),
             )
             .padding([6, 8])
@@ -9589,7 +9627,7 @@ pub fn mcp_proposal_card<'a>(
         };
         body = body.push(
             column![
-                text(label).size(11).font(Font::MONOSPACE).color(muted),
+                text(label).size(11).font(monospace_font()).color(muted),
                 text_input("••••••••", val)
                     .secure(true)
                     .on_input(move |v| {
@@ -9709,7 +9747,7 @@ pub fn voice_composer_controls<'a>(
             container(
                 row![
                     text("●").size(12).color(err_col),
-                    text(label).size(12).font(Font::MONOSPACE).color(ink),
+                    text(label).size(12).font(monospace_font()).color(ink),
                     button(
                         text(crate::i18n::t(Key::ViewRenameCancel))
                             .size(12)
@@ -9815,7 +9853,7 @@ pub fn approval_card_compact<'a>(
 
     if density == ApprovalCardDensity::Expanded {
         if let Some(path) = card.path.as_deref() {
-            col = col.push(text(path).size(12).font(Font::MONOSPACE).color(muted));
+            col = col.push(text(path).size(12).font(monospace_font()).color(muted));
         }
         if let Some(reason) = card.reason.as_deref() {
             col = col.push(text(reason).size(12).color(muted));
@@ -9991,7 +10029,7 @@ pub fn webhook_secret_once_card<'a>(
     let secret_box = container(
         text(card.secret.as_str())
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text))
             .wrapping(Wrapping::WordOrGlyph),
     )
@@ -10051,7 +10089,7 @@ pub fn webhook_secret_once_card<'a>(
             .color(color(t.palette.text)),
         text(card.webhook_path.as_str())
             .size(12)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text2)),
         secret_row,
         webhook_signing_hint(t),
@@ -10222,7 +10260,7 @@ pub fn routines_wave4_panel<'a>(
                         row![
                             text(r.cron.as_str())
                                 .size(11.5)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.text3)),
                             text("·").size(11.5).color(color(t.palette.text3)),
                             text(bro_name.to_string())
@@ -10309,7 +10347,7 @@ pub fn routines_wave4_panel<'a>(
                             value: v,
                         })
                         .size(12.5)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .padding([6, 8]);
                     let prompt_in =
                         text_input(crate::i18n::t(Key::RoutinePromptLabel), &form.prompt)
@@ -10421,7 +10459,7 @@ pub fn routines_wave4_panel<'a>(
                                     piece = piece.push(
                                         text(digits.to_string())
                                             .size(12)
-                                            .font(Font::MONOSPACE)
+                                            .font(monospace_font())
                                             .color(color(t.palette.text2))
                                             .wrapping(Wrapping::None),
                                     );
@@ -10577,12 +10615,12 @@ pub fn routines_wave4_panel<'a>(
                 let qs_in = text_input(crate::i18n::t(Key::TriggersQuietStart), &f.quiet_start)
                     .on_input(Action::TriggerDraftQuietStart)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .padding([6, 8]);
                 let qe_in = text_input(crate::i18n::t(Key::TriggersQuietEnd), &f.quiet_end)
                     .on_input(Action::TriggerDraftQuietEnd)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .padding([6, 8]);
                 let qtz_in = text_input(crate::i18n::t(Key::TriggersQuietTz), &f.quiet_timezone)
                     .on_input(Action::TriggerDraftQuietTz)
@@ -10694,7 +10732,7 @@ pub fn routines_wave4_panel<'a>(
                         left = left.push(
                             text(masked)
                                 .size(11.5)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.text2)),
                         );
                     }
@@ -10908,7 +10946,7 @@ pub fn routine_proposal_card<'a>(
                     value: v,
                 })
                 .size(12.5)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .padding([6, 8]),
         );
         col = col.push(
@@ -10930,7 +10968,7 @@ pub fn routine_proposal_card<'a>(
             row![
                 text(card.draft.cron.as_str())
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(secondary_text),
                 text("·").size(12).color(muted),
                 text(assignee_name).size(12).color(secondary_text),
@@ -11228,7 +11266,7 @@ pub fn group_settings_card<'a>(
         inst_header = inst_header.push(
             text(Key::GroupSettingsInstructionsCounter.fill(&[&count]))
                 .size(11.5)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(counter_col),
         );
     }
@@ -11279,7 +11317,7 @@ pub fn group_settings_card<'a>(
             Key::GroupSettingsWorkdirPlaceholder.as_str(),
             &state.workdir_draft,
         )
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(13)
         .padding(Padding::from([8.0, 10.0]))
         .style(wave5_input_style(t_copy));
@@ -11301,7 +11339,7 @@ pub fn group_settings_card<'a>(
         wd_col = wd_col.push(
             text(val)
                 .size(13)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(val_col)
                 .width(Fill),
         );
@@ -11601,7 +11639,7 @@ pub fn draft_card<'a>(
     let rev_badge = container(
         text(rev_text)
             .size(11)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(muted)
             .wrapping(Wrapping::None),
     )
@@ -12362,7 +12400,7 @@ fn token_row_with_current<'a, M: Clone + 'a>(
     let masked_badge = container(
         text(masked)
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(mono_col)
             .wrapping(Wrapping::None),
     )
@@ -12711,7 +12749,7 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
                 .color(color(t.palette.text)),
             text(masked)
                 .size(13)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(color(t.palette.text2)),
         ]
         .spacing(8)
@@ -12833,7 +12871,7 @@ pub fn plaintext_token_modal<'a, M: Clone + 'a>(
     let token_field = container(
         text(dlg.plaintext())
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text))
             .wrapping(Wrapping::WordOrGlyph),
     )
