@@ -730,6 +730,24 @@ pub fn semibold() -> Font {
     }
 }
 
+/// Medium-weight (500) UI font on `wasm32`, where the web client embeds a
+/// Noto Sans CJK SC Medium subset. Returns `desktop` unchanged on native
+/// targets so desktop skins do not change.
+pub fn medium_on_web(desktop: Font) -> Font {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = desktop;
+        Font {
+            weight: font::Weight::Medium,
+            ..regular()
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        desktop
+    }
+}
+
 /// Monospace font for paths and codes. Falls back to [`regular`] on `wasm32`
 /// where no system monospace font is discoverable.
 pub fn monospace_font() -> Font {
@@ -763,6 +781,12 @@ mod font_tests {
         assert_eq!(regular().family, ui_family());
         assert_eq!(bold().family, ui_family());
         assert_eq!(bold().weight, font::Weight::Bold);
+    }
+
+    #[test]
+    fn medium_on_web_preserves_desktop_font_on_native() {
+        assert_eq!(super::medium_on_web(bold()), bold());
+        assert_eq!(super::medium_on_web(super::semibold()), super::semibold());
     }
 }
 
@@ -1067,7 +1091,7 @@ fn header<'a>(
     let name = |s: String| {
         text(s)
             .size(t.type_.bot)
-            .font(bold())
+            .font(medium_on_web(bold()))
             .color(color(t.palette.text))
     };
     // The settings page's own cards carry the host's 「设置」 as bot name.
@@ -1741,7 +1765,7 @@ pub fn confirm_card<'a>(
                 tag_el,
                 text(title.as_str())
                     .size(t.type_.body)
-                    .font(bold())
+                    .font(medium_on_web(bold()))
                     .color(color(t.palette.text)),
             ]
             .spacing(t.controls.button_gap)
@@ -2304,7 +2328,7 @@ pub fn draft<'a>(
         preview = preview.push(
             text(subject.as_str())
                 .size(t.type_.draft_title)
-                .font(bold())
+                .font(medium_on_web(bold()))
                 .color(color(t.palette.text)),
         );
     }
@@ -6204,7 +6228,7 @@ fn conversation_row<'a>(
                             .and_then(|c| c.row_name_size)
                             .unwrap_or(h::ROW_NAME),
                     )
-                    .font(bold())
+                    .font(medium_on_web(bold()))
                     .wrapping(Wrapping::None)
                     .color(color(t.palette.text))
                     .into(),
@@ -6224,7 +6248,7 @@ fn conversation_row<'a>(
                     .and_then(|c| c.row_name_size)
                     .unwrap_or(h::ROW_NAME)
             )
-            .font(bold())
+            .font(medium_on_web(bold()))
             .wrapping(Wrapping::None)
             .color(color(t.palette.text)),]
         .spacing(5)
@@ -6465,6 +6489,7 @@ fn search_capsule<'a>(t: &Skin, query: &'a str, scale: f32) -> Element<'a, Actio
         let t = *t;
         let (height, radius) = sidebar_search_metrics(&t);
         let input = text_input(Key::HomeSearchPlaceholder.as_str(), query)
+            .id(SEARCH_INPUT)
             .size(if t.narrow || t.phone {
                 t.type_.body
             } else {
@@ -7054,6 +7079,12 @@ pub struct HeaderRename<'a> {
 /// Widget id of the rename box, focused when editing starts.
 pub const RENAME_INPUT: &str = "robroz-rename-bro";
 
+/// Widget id of the sidebar/list search box.
+pub const SEARCH_INPUT: &str = "robroz-search-input";
+
+/// Widget id of the chat composer text input.
+pub const COMPOSER_INPUT: &str = "robroz-composer-input";
+
 /// Reserved height of the chat title bar, not counting a rename error line.
 /// The feed is padded by this so the first card sits below the bar, and
 /// the bar itself is an opaque `window` fill so scrolled messages cannot
@@ -7140,7 +7171,7 @@ fn chat_header_row<'a>(
     let title = || {
         text(name.to_string())
             .size(t.type_.list_title)
-            .font(bold())
+            .font(medium_on_web(bold()))
             .wrapping(Wrapping::None)
             .color(color(t.palette.text))
     };
@@ -7391,6 +7422,7 @@ pub fn composer<'a>(
     let c = &t.chat;
     let can_send = !sending && !draft.trim().is_empty();
     let mut input = text_input(hint, draft)
+        .id(COMPOSER_INPUT)
         .size(t.type_.body)
         .padding(Padding {
             top: 0.0,

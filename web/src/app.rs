@@ -29,6 +29,9 @@ use robroz_ui::view::{self, color, Action};
 use robroz_ui::{Mode, Skin};
 
 use crate::fake::{self, FeedItem, TaskStatus};
+use crate::ime::{self, ImeBridgeEvent};
+use crate::ime_state::FieldKind;
+use crate::ime_widget::ime_tracker;
 use crate::protocol::{
     is_unencrypted_remote, normalize_base_url, ApiError, GroupSummary, Token, WebApi,
 };
@@ -92,6 +95,7 @@ pub enum Message {
     SayFinished(String, Result<(), ApiError>),
     ApprovalFinished(String, bool, Result<(), ApiError>),
     StreamEvent(StreamUpdate),
+    Ime(ImeBridgeEvent),
 }
 
 pub struct App {
@@ -101,6 +105,8 @@ pub struct App {
     mode: Mode,
     locale: Locale,
     width: f32,
+    /// Bottom inset (CSS px) when mobile visualViewport shrinks for the soft keyboard.
+    keyboard_inset: f32,
     host_input: String,
     token_input: String,
     connecting: bool,
@@ -171,6 +177,7 @@ impl App {
             mode,
             locale,
             width,
+            keyboard_inset: 0.0,
             host_input: saved_host,
             token_input: saved_token,
             connecting: false,
@@ -229,6 +236,7 @@ impl App {
             }
         }
 
+        app.sync_ime_all();
         (app, Task::none())
     }
 
@@ -312,6 +320,18 @@ impl App {
         )
     }
 
+    fn sync_ime_all(&self) {
+        ime::sync_field_value(FieldKind::Host, &self.host_input);
+        ime::sync_field_value(FieldKind::Token, &self.token_input);
+        ime::sync_field_value(FieldKind::Search, &self.query);
+        ime::sync_field_value(FieldKind::Composer, &self.composer);
+        ime::set_caret_color(if self.mode == Mode::Dark {
+            "#f2996b"
+        } else {
+            "#b84d1b"
+        });
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let resize = iced::window::resize_events()
             .map(|(_id, size)| Message::WindowResized(size.width, size.height));
@@ -335,7 +355,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let sse = Subscription::none();
 
-        Subscription::batch([resize, sse])
+        let ime_sub = ime::subscription().map(Message::Ime);
+        Subscription::batch([resize, sse, ime_sub])
     }
 
     fn select_group(&mut self, gid: String) -> Task<Message> {
@@ -367,6 +388,7 @@ impl App {
             return Task::none();
         };
         self.composer.clear();
+        ime::sync_field_value(FieldKind::Composer, "");
         if self.demo_mode {
             self.next_demo_seq += 1;
             let seq = self.next_demo_seq;
@@ -409,11 +431,13 @@ impl App {
             Message::HostChanged(v) => {
                 self.host_input = v;
                 self.conn_error = None;
+                ime::sync_field_value(FieldKind::Host, &self.host_input);
                 Task::none()
             }
             Message::TokenChanged(v) => {
                 self.token_input = v;
                 self.conn_error = None;
+                ime::sync_field_value(FieldKind::Token, &self.token_input);
                 Task::none()
             }
             Message::ToggleTheme => {
@@ -425,6 +449,7 @@ impl App {
                     "light"
                 };
                 let _ = self.local_store.set(KEY_THEME, val);
+                self.sync_ime_all();
                 Task::none()
             }
             Message::ToggleListMenu => {
@@ -523,6 +548,7 @@ impl App {
             }
             Message::ComposerChanged(v) => {
                 self.composer = v;
+                ime::sync_field_value(FieldKind::Composer, &self.composer);
                 Task::none()
             }
             Message::SendTask => self.send_task(),
@@ -573,6 +599,46 @@ impl App {
                 self.width = w;
                 Task::none()
             }
+            Message::Ime(ev) => self.handle_ime(ev),
+        }
+    }
+
+    fn handle_ime(&mut self, ev: ImeBridgeEvent) -> Task<Message> {
+        match ev {
+            ImeBridgeEvent::Focused(field) => {
+                iced::widget::operation::focus(iced::widget::Id::from(field.widget_id()))
+            }
+            ImeBridgeEvent::TextChanged { field, text, .. } => match field {
+                FieldKind::Host => {
+                    self.host_input = text;
+                    self.conn_error = None;
+                    Task::none()
+                }
+                FieldKind::Token => {
+                    self.token_input = text;
+                    self.conn_error = None;
+                    Task::none()
+                }
+                FieldKind::Search => {
+                    self.query = text;
+                    self.sync_conversations();
+                    Task::none()
+                }
+                FieldKind::Composer => {
+                    self.composer = text;
+                    Task::none()
+                }
+            },
+            ImeBridgeEvent::Submit(field) => match field {
+                FieldKind::Composer => self.send_task(),
+                FieldKind::Token => self.update(Message::ConnectPressed),
+                FieldKind::Host | FieldKind::Search => Task::none(),
+            },
+            ImeBridgeEvent::Blurred(_field) => Task::none(),
+            ImeBridgeEvent::ViewportChanged { keyboard_inset } => {
+                self.keyboard_inset = keyboard_inset;
+                Task::none()
+            }
         }
     }
 
@@ -587,10 +653,12 @@ impl App {
             }
             Action::ComposerEdit { text } => {
                 self.composer = text;
+                ime::sync_field_value(FieldKind::Composer, &self.composer);
                 Task::none()
             }
             Action::HomeSearchEdit { text } => {
                 self.query = text;
+                ime::sync_field_value(FieldKind::Search, &self.query);
                 Task::none()
             }
             Action::ComposerSend => self.send_task(),
@@ -654,10 +722,11 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let t = self.skin();
-        match self.screen {
+        let root = match self.screen {
             Screen::Connect => self.view_connect(&t),
             Screen::Chat => self.view_workspace(&t),
-        }
+        };
+        ime_tracker(root)
     }
 
     fn small_button<'a>(
@@ -700,7 +769,7 @@ impl App {
             column![
                 text("robroz")
                     .size(24)
-                    .font(view::bold())
+                    .font(view::medium_on_web(view::bold()))
                     .color(color(t.palette.text)),
                 text(Key::WebConnectSubtitle.as_str())
                     .size(13)
@@ -720,6 +789,7 @@ impl App {
                 .font(view::semibold())
                 .color(color(t.palette.text)),
             text_input(Key::WebHostPlaceholder.as_str(), &self.host_input)
+                .id(FieldKind::Host.widget_id())
                 .on_input(Message::HostChanged)
                 .padding(10)
                 .size(14),
@@ -732,6 +802,7 @@ impl App {
                 .font(view::semibold())
                 .color(color(t.palette.text)),
             text_input("rbzu_...", &self.token_input)
+                .id(FieldKind::Token.widget_id())
                 .secure(true)
                 .on_input(Message::TokenChanged)
                 .on_submit(Message::ConnectPressed)
@@ -909,13 +980,13 @@ impl App {
         let top = row![
             text(Key::WebListTitle.as_str())
                 .size(17)
-                .font(view::bold())
+                .font(view::medium_on_web(view::bold()))
                 .color(color(t.palette.text)),
             space::horizontal(),
             self.narrow_menu_button(t),
         ]
         .align_y(Alignment::Center);
-        let body = column![
+        let mut body = column![
             container(top).padding(Padding {
                 top: 4.0,
                 right: 6.0,
@@ -926,6 +997,9 @@ impl App {
             container(status_line).padding(Padding::from([6, 14])),
         ]
         .height(Fill);
+        if self.keyboard_inset > 0.0 {
+            body = body.push(space::vertical().height(Length::Fixed(self.keyboard_inset)));
+        }
         let base = container(body)
             .width(width)
             .height(Fill)
@@ -1115,12 +1189,15 @@ impl App {
             composer = container(composer).width(Fill).padding(16).into();
         }
 
-        let pane: Element<'_, Message> =
-            container(column![header_bar, stream, composer].height(Fill))
-                .width(Fill)
-                .height(Fill)
-                .style(window_bg_style(t))
-                .into();
+        let mut col = column![header_bar, stream, composer].height(Fill);
+        if self.keyboard_inset > 0.0 {
+            col = col.push(space::vertical().height(Length::Fixed(self.keyboard_inset)));
+        }
+        let pane: Element<'_, Message> = container(col)
+            .width(Fill)
+            .height(Fill)
+            .style(window_bg_style(t))
+            .into();
         if self.is_narrow() {
             self.with_narrow_menu(t, Fill, pane, view::chat_header_height(t) + 4.0)
         } else {
@@ -1164,7 +1241,7 @@ impl App {
                         row![
                             text(bot)
                                 .size(12)
-                                .font(view::semibold())
+                                .font(view::medium_on_web(view::semibold()))
                                 .color(color(t.palette.text)),
                             space::horizontal(),
                             text(time).size(11).color(color(t.palette.text2)),
@@ -1203,7 +1280,7 @@ impl App {
                             view::rgb_dot(t, dot_rgb),
                             text(bot)
                                 .size(13)
-                                .font(view::semibold())
+                                .font(view::medium_on_web(view::semibold()))
                                 .color(color(t.palette.text)),
                             text(status_label).size(12).color(color(t.palette.text2)),
                             space::horizontal(),
@@ -1213,7 +1290,7 @@ impl App {
                         .align_y(Alignment::Center),
                         text(title)
                             .size(14)
-                            .font(view::semibold())
+                            .font(view::medium_on_web(view::semibold()))
                             .color(color(t.palette.text)),
                         text(detail).size(13).color(color(t.palette.text2)),
                     ]
