@@ -506,6 +506,39 @@ enum Message {
         result: Result<(), ApiError>,
     },
     MyPlaintextCopyReset(u64),
+    /// Wave 6 (contract-v0.4.11): bro contacts management.
+    BrosPrefsLoaded(Result<robroz_contract::BroPrefsList, ApiError>),
+    BroDetailLoaded {
+        bot_id: String,
+        result: Result<robroz_contract::BroDetail, ApiError>,
+    },
+    BroDescriptionSaved {
+        bot_id: String,
+        result: Result<robroz_contract::BroDetail, ApiError>,
+    },
+    BroPrefsPatched {
+        bot_id: String,
+        result: Result<robroz_contract::BroPrefs, ApiError>,
+    },
+    BroPausedResult {
+        bot_id: String,
+        paused: bool,
+        result: Result<(), ApiError>,
+    },
+    BroPauseAllResult {
+        paused: bool,
+        result: Result<(), ApiError>,
+    },
+    BroCopied(Result<robroz_contract::BroDetail, ApiError>),
+    BroDeleted {
+        bot_id: String,
+        result: Result<(), ApiError>,
+    },
+    PausedPromptResumed {
+        group_id: String,
+        bot_id: String,
+        result: Result<(), ApiError>,
+    },
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -948,6 +981,8 @@ struct App {
     admin_tokens: robroz_ui::cards::v049::AdminTokensPageState,
     /// `contract-v0.4.10`: 「我的令牌」 self-service page state.
     my_tokens: robroz_ui::cards::v0410::MyTokensPageState,
+    /// Wave 6 (contract-v0.4.11): bro contacts state.
+    bro_contacts: robroz_ui::cards::v0411::BroContactsState,
 
     /// The appearance chosen in Settings (or `ROBROZ_THEME` in fake runs).
     theme_pref: ThemePref,
@@ -1186,6 +1221,7 @@ impl App {
             conn_form: ConnForm::from_config(conn::load()),
             admin_tokens: robroz_ui::cards::v049::AdminTokensPageState::default(),
             my_tokens: robroz_ui::cards::v0410::MyTokensPageState::default(),
+            bro_contacts: robroz_ui::cards::v0411::BroContactsState::default(),
 
             theme_pref,
             skin_id: robroz_ui::SkinId::resolve(
@@ -1491,6 +1527,7 @@ impl App {
         self.me = None;
         self.admin_tokens.reset_for_session();
         self.my_tokens.reset_for_session();
+        self.bro_contacts.reset_for_session();
         self.groups.clear();
         self.convs = Conversations::default();
         self.feeds.clear();
@@ -1724,6 +1761,124 @@ impl App {
                             "rbzu_FAKE_DO_NOT_USE_DEMO_SCREENSHOT_0002".into(),
                         ));
                 }
+                Task::none()
+            }
+            Some("bro-detail") | Some("bro-copy") | Some("bro-delete") => {
+                let variant = std::env::var("ROBROZ_PAGE").unwrap_or_default();
+                let bot_id = "bot-ada".to_string();
+                self.avatar_bro = Some(bot_id.clone());
+                self.page = Page::BroProfile;
+                self.narrow_open = true;
+                let mut d = robroz_ui::cards::v0411::BroDetailState::loading(bot_id.clone());
+                if let Ok(det) = self.api.bro_detail(&bot_id) {
+                    d.on_loaded(det);
+                }
+                if variant == "bro-copy" {
+                    d.open_copy_confirm(true);
+                } else if variant == "bro-delete" {
+                    d.open_delete_confirm(true);
+                }
+                self.bro_contacts.detail = Some(d);
+                self.bro_runtimes.insert(
+                    bot_id,
+                    robroz_ui::cards::v048::BroRuntimeState {
+                        isolation: robroz_contract::RuntimeIsolation::GroupShared,
+                        ..Default::default()
+                    },
+                );
+                Task::none()
+            }
+            Some("bro-paused") => {
+                let dm_id = self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == "bot-ada")
+                    .and_then(|b| b.dm_group_id.clone())
+                    .or_else(|| self.selected.clone())
+                    .unwrap_or_else(|| "dm-bot-ada".into());
+                self.selected = Some(dm_id.clone());
+                self.page = Page::Group;
+                self.narrow_open = true;
+                self.bro_contacts
+                    .on_bro_paused_409(dm_id, Some("bot-ada".into()), true);
+                Task::none()
+            }
+            Some("bro-sidebar") => {
+                self.page = Page::Group;
+                self.narrow_open = false;
+                // Store the preset in the fake host so async preference loads
+                // return the same pin/hide settings.
+                let mut presets = vec![robroz_contract::BroPrefs {
+                    bot_id: "bot-ada".into(),
+                    pinned: true,
+                    hidden: false,
+                }];
+                let existing = self.bros.iter().find(|b| {
+                    b.id != "bot-ada"
+                        && b.dm_group_id
+                            .as_deref()
+                            .is_some_and(|dm| self.convs.get(dm).is_some())
+                });
+                let hidden_id = if let Some(other) = existing {
+                    Some(other.id.clone())
+                } else if let Ok(created) = self.api.create_bro(Some("隐藏助手"), None) {
+                    if let Some(dm) = created.dm_group_id.clone() {
+                        self.convs.upsert(&dm, &created.name, true);
+                        self.convs.set_flags(&dm, true, None);
+                    }
+                    let id = created.id.clone();
+                    self.bros.push(created);
+                    Some(id)
+                } else {
+                    None
+                };
+                if let Some(oid) = hidden_id {
+                    presets.push(robroz_contract::BroPrefs {
+                        bot_id: oid,
+                        pinned: false,
+                        hidden: true,
+                    });
+                }
+                for p in presets {
+                    let body = robroz_contract::PatchBroPrefs {
+                        pinned: Some(p.pinned),
+                        hidden: Some(p.hidden),
+                    };
+                    let _ = self.api.patch_bro_prefs(&p.bot_id, &body);
+                    self.bro_contacts.apply_prefs(p);
+                }
+                let _ = self.api.pause_bro("bot-ada");
+                self.bro_contacts.set_paused("bot-ada", true);
+                Task::none()
+            }
+            Some("bro-canceled-task") => {
+                self.page = Page::Tasks;
+                self.narrow_open = true;
+                let mut tasks = self
+                    .api
+                    .list_tasks(None, Some(50), None)
+                    .map(|p| p.tasks)
+                    .unwrap_or_default();
+                tasks.insert(
+                    0,
+                    robroz_contract::CrossSessionTask {
+                        id: "task-canceled-demo".into(),
+                        group_id: "g-demo".into(),
+                        group_name: "进度".into(),
+                        is_dm: false,
+                        assignee_bot_id: "bot-old".into(),
+                        assignee_bot_name: "旧助手".into(),
+                        prompt: "汇总上周接口变更记录".into(),
+                        state: robroz_contract::TaskState::Done,
+                        created_at: "2026-12-29T10:00:00Z".into(),
+                        updated_at: "2026-12-29T10:05:00Z".into(),
+                        deep_link: robroz_contract::task_deep_link("task-canceled-demo"),
+                        canceled_reason: Some(robroz_contract::TASK_CANCELED_BRO_DELETED.into()),
+                    },
+                );
+                self.tasks.tasks = tasks;
+                self.tasks.loading = false;
+                self.tasks.error = None;
                 Task::none()
             }
             _ => Task::none(),
@@ -3890,6 +4045,237 @@ impl App {
                 self.my_tokens.dismiss_plaintext();
                 Task::none()
             }
+            Action::BroDescEditStart => {
+                let is_owner = self
+                    .avatar_bro
+                    .as_deref()
+                    .and_then(|id| self.bros.iter().find(|b| b.id == id))
+                    .is_some_and(|b| self.owns(b));
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.start_edit_description(is_owner);
+                }
+                Task::none()
+            }
+            Action::BroDescDraft(text) => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.edit_description(text);
+                }
+                Task::none()
+            }
+            Action::BroDescCancel => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.cancel_edit_description();
+                }
+                Task::none()
+            }
+            Action::BroDescSave => {
+                let Some(d) = self.bro_contacts.detail.as_mut() else {
+                    return Task::none();
+                };
+                if d.desc_saving {
+                    return Task::none();
+                }
+                match d.validate_description() {
+                    Ok(desc) => {
+                        d.desc_saving = true;
+                        d.desc_error = None;
+                        let bot_id = d.bot_id.clone();
+                        let bid = bot_id.clone();
+                        let body = robroz_contract::PatchBroProfile {
+                            name: None,
+                            avatar: None,
+                            description: Some(desc),
+                        };
+                        Task::perform(
+                            call(&self.api, move |api| api.patch_bro_profile(&bid, &body)),
+                            move |result| Message::BroDescriptionSaved { bot_id, result },
+                        )
+                    }
+                    Err(key) => {
+                        d.desc_error = Some(i18n::t(key).to_string());
+                        Task::none()
+                    }
+                }
+            }
+            Action::BroTogglePin(bot_id) => {
+                let next = !self.bro_contacts.is_pinned(&bot_id);
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    if d.bot_id == bot_id {
+                        d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Prefs);
+                    }
+                }
+                let bid = bot_id.clone();
+                let body = robroz_contract::PatchBroPrefs {
+                    pinned: Some(next),
+                    hidden: None,
+                };
+                Task::perform(
+                    call(&self.api, move |api| api.patch_bro_prefs(&bid, &body)),
+                    move |result| Message::BroPrefsPatched { bot_id, result },
+                )
+            }
+            Action::BroToggleHide(bot_id) => {
+                let next = !self.bro_contacts.is_hidden(&bot_id);
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    if d.bot_id == bot_id {
+                        d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Prefs);
+                    }
+                }
+                let bid = bot_id.clone();
+                let body = robroz_contract::PatchBroPrefs {
+                    pinned: None,
+                    hidden: Some(next),
+                };
+                Task::perform(
+                    call(&self.api, move |api| api.patch_bro_prefs(&bid, &body)),
+                    move |result| Message::BroPrefsPatched { bot_id, result },
+                )
+            }
+            Action::SidebarToggleHidden => {
+                self.bro_contacts.show_hidden = !self.bro_contacts.show_hidden;
+                Task::none()
+            }
+            Action::BroPause(bot_id) => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Pause);
+                    d.action_error = None;
+                }
+                let bid = bot_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.pause_bro(&bid)),
+                    move |result| Message::BroPausedResult {
+                        bot_id,
+                        paused: true,
+                        result,
+                    },
+                )
+            }
+            Action::BroResume(bot_id) => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Resume);
+                    d.action_error = None;
+                }
+                let bid = bot_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.resume_bro(&bid)),
+                    move |result| Message::BroPausedResult {
+                        bot_id,
+                        paused: false,
+                        result,
+                    },
+                )
+            }
+            Action::BroPauseAll => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::PauseAll);
+                    d.action_error = None;
+                }
+                Task::perform(call(&self.api, |api| api.pause_all_bros()), |result| {
+                    Message::BroPauseAllResult {
+                        paused: true,
+                        result,
+                    }
+                })
+            }
+            Action::BroResumeAll => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::ResumeAll);
+                    d.action_error = None;
+                }
+                Task::perform(call(&self.api, |api| api.resume_all_bros()), |result| {
+                    Message::BroPauseAllResult {
+                        paused: false,
+                        result,
+                    }
+                })
+            }
+            Action::BroCopyAsk => {
+                let is_owner = self
+                    .avatar_bro
+                    .as_deref()
+                    .and_then(|id| self.bros.iter().find(|b| b.id == id))
+                    .is_some_and(|b| self.owns(b));
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.open_copy_confirm(is_owner);
+                }
+                Task::none()
+            }
+            Action::BroCopyCancel => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.copy_confirm = false;
+                }
+                Task::none()
+            }
+            Action::BroCopyConfirm => {
+                let Some(d) = self.bro_contacts.detail.as_mut() else {
+                    return Task::none();
+                };
+                d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Copy);
+                d.action_error = None;
+                let bid = d.bot_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.copy_bro(&bid)),
+                    Message::BroCopied,
+                )
+            }
+            Action::BroDeleteAsk => {
+                let is_owner = self
+                    .avatar_bro
+                    .as_deref()
+                    .and_then(|id| self.bros.iter().find(|b| b.id == id))
+                    .is_some_and(|b| self.owns(b));
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.open_delete_confirm(is_owner);
+                }
+                Task::none()
+            }
+            Action::BroDeleteCancel => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.delete_confirm = false;
+                    d.delete_error = None;
+                }
+                Task::none()
+            }
+            Action::BroDeleteConfirm => {
+                let Some(d) = self.bro_contacts.detail.as_mut() else {
+                    return Task::none();
+                };
+                d.busy = Some(robroz_ui::cards::v0411::BroActionBusy::Delete);
+                d.delete_error = None;
+                let bot_id = d.bot_id.clone();
+                let bid = bot_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.delete_bro(&bid)),
+                    move |result| Message::BroDeleted { bot_id, result },
+                )
+            }
+            Action::PausedPromptResume { group_id, bot_id } => {
+                if !self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == bot_id)
+                    .is_some_and(|b| self.owns(b))
+                {
+                    return Task::none();
+                }
+                if let Some(p) = self.bro_contacts.paused_prompts.get_mut(&group_id) {
+                    p.resuming = true;
+                    p.error = None;
+                }
+                let bid = bot_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.resume_bro(&bid)),
+                    move |result| Message::PausedPromptResumed {
+                        group_id,
+                        bot_id,
+                        result,
+                    },
+                )
+            }
+            Action::PausedPromptDismiss(group_id) => {
+                self.bro_contacts.paused_prompts.remove(&group_id);
+                Task::none()
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -4238,7 +4624,21 @@ impl App {
                     self.page = Page::BroProfile;
                     self.narrow_open = true;
                     self.bro_runtimes.entry(bot_id.clone()).or_default().loading = true;
-                    return self.load_bro_runtime(bot_id);
+                    self.bro_contacts.detail = Some(
+                        robroz_ui::cards::v0411::BroDetailState::loading(bot_id.clone()),
+                    );
+                    let bid = bot_id.clone();
+                    let bid2 = bot_id.clone();
+                    return Task::batch([
+                        self.load_bro_runtime(bot_id),
+                        Task::perform(
+                            call(&self.api, move |api| api.bro_detail(&bid)),
+                            move |result| Message::BroDetailLoaded {
+                                bot_id: bid2,
+                                result,
+                            },
+                        ),
+                    ]);
                 }
                 self.page = Page::GroupProfile;
                 self.narrow_open = true;
@@ -5240,6 +5640,202 @@ impl App {
                     dlg.clear_copied_if(gen);
                 }
             }
+            Message::BrosPrefsLoaded(result) => {
+                if let Ok(list) = result {
+                    self.bro_contacts.apply_prefs_list(list);
+                }
+            }
+            Message::BroDetailLoaded { bot_id, result } => {
+                if let Some(d) = self
+                    .bro_contacts
+                    .detail
+                    .as_mut()
+                    .filter(|d| d.bot_id == bot_id)
+                {
+                    match result {
+                        Ok(det) => {
+                            self.bro_contacts.set_paused(&det.bro.id, det.paused);
+                            self.bro_contacts.apply_prefs(robroz_contract::BroPrefs {
+                                bot_id: det.bro.id.clone(),
+                                pinned: det.pinned,
+                                hidden: det.hidden,
+                            });
+                            if let Some(d) = self.bro_contacts.detail.as_mut() {
+                                d.on_loaded(det);
+                            }
+                        }
+                        Err(e) => {
+                            d.loading = false;
+                            d.error = Some(e.reason());
+                        }
+                    }
+                }
+            }
+            Message::BroDescriptionSaved { bot_id, result } => {
+                if let Some(d) = self
+                    .bro_contacts
+                    .detail
+                    .as_mut()
+                    .filter(|d| d.bot_id == bot_id)
+                {
+                    match result {
+                        Ok(det) => d.on_description_saved(det),
+                        Err(ApiError::BroDescriptionTooLong) => d.on_description_too_long(),
+                        Err(e) => {
+                            d.desc_saving = false;
+                            d.desc_error = Some(e.reason());
+                        }
+                    }
+                }
+            }
+            Message::BroPrefsPatched { bot_id, result } => match result {
+                Ok(p) => self.bro_contacts.apply_prefs(p),
+                Err(e) => {
+                    if let Some(d) = self
+                        .bro_contacts
+                        .detail
+                        .as_mut()
+                        .filter(|d| d.bot_id == bot_id)
+                    {
+                        d.busy = None;
+                        d.action_error = Some(e.reason());
+                    }
+                }
+            },
+            Message::BroPausedResult {
+                bot_id,
+                paused,
+                result,
+            } => {
+                if let Some(d) = self
+                    .bro_contacts
+                    .detail
+                    .as_mut()
+                    .filter(|d| d.bot_id == bot_id)
+                {
+                    d.busy = None;
+                }
+                match result {
+                    Ok(()) => self.bro_contacts.set_paused(&bot_id, paused),
+                    Err(e) => {
+                        if let Some(d) = self
+                            .bro_contacts
+                            .detail
+                            .as_mut()
+                            .filter(|d| d.bot_id == bot_id)
+                        {
+                            d.action_error = Some(e.reason());
+                        }
+                    }
+                }
+            }
+            Message::BroPauseAllResult { paused, result } => {
+                if let Some(d) = self.bro_contacts.detail.as_mut() {
+                    d.busy = None;
+                }
+                match result {
+                    Ok(()) => {
+                        let owned: Vec<String> = self
+                            .bros
+                            .iter()
+                            .filter(|b| self.owns(b))
+                            .map(|b| b.id.clone())
+                            .collect();
+                        for bid in owned {
+                            self.bro_contacts.set_paused(&bid, paused);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(d) = self.bro_contacts.detail.as_mut() {
+                            d.action_error = Some(e.reason());
+                        }
+                    }
+                }
+            }
+            Message::BroCopied(result) => match result {
+                Ok(det) => {
+                    let new_bro = det.bro.clone();
+                    let new_id = new_bro.id.clone();
+                    let dm_id = new_bro.dm_group_id.clone();
+                    self.bros.push(new_bro.clone());
+                    if let Some(dm) = dm_id.clone() {
+                        self.convs.upsert(&dm, &new_bro.name, true);
+                        self.selected = Some(dm);
+                    }
+                    self.avatar_bro = Some(new_id.clone());
+                    let mut d = robroz_ui::cards::v0411::BroDetailState::loading(new_id.clone());
+                    d.on_loaded(det);
+                    self.bro_contacts.detail = Some(d);
+                    self.page = Page::BroProfile;
+                    return self.load_bros();
+                }
+                Err(e) => {
+                    if let Some(d) = self.bro_contacts.detail.as_mut() {
+                        d.busy = None;
+                        d.copy_confirm = false;
+                        d.action_error = Some(e.reason());
+                    }
+                }
+            },
+            Message::BroDeleted { bot_id, result } => match result {
+                Ok(()) => {
+                    let dm = self
+                        .bros
+                        .iter()
+                        .find(|b| b.id == bot_id)
+                        .and_then(|b| b.dm_group_id.clone());
+                    self.bros.retain(|b| b.id != bot_id);
+                    if let Some(dm_id) = dm {
+                        self.convs.remove(&dm_id);
+                        if self.selected.as_deref() == Some(dm_id.as_str()) {
+                            self.selected = None;
+                        }
+                    }
+                    self.bro_contacts.remove_bro(&bot_id);
+                    self.avatar_bro = None;
+                    self.page = Page::Group;
+                    self.narrow_open = false;
+                    return self.load_bros();
+                }
+                Err(ApiError::BroHasActiveTasks) => {
+                    if let Some(d) = self
+                        .bro_contacts
+                        .detail
+                        .as_mut()
+                        .filter(|d| d.bot_id == bot_id)
+                    {
+                        d.on_delete_active_tasks();
+                    }
+                }
+                Err(e) => {
+                    if let Some(d) = self
+                        .bro_contacts
+                        .detail
+                        .as_mut()
+                        .filter(|d| d.bot_id == bot_id)
+                    {
+                        d.busy = None;
+                        d.delete_error = Some(e.reason());
+                    }
+                }
+            },
+            Message::PausedPromptResumed {
+                group_id,
+                bot_id,
+                result,
+            } => match result {
+                Ok(()) => {
+                    self.bro_contacts.set_paused(&bot_id, false);
+                    self.bro_contacts.paused_prompts.remove(&group_id);
+                    self.send_note.remove(&group_id);
+                }
+                Err(e) => {
+                    if let Some(p) = self.bro_contacts.paused_prompts.get_mut(&group_id) {
+                        p.resuming = false;
+                        p.error = Some(e.reason());
+                    }
+                }
+            },
             Message::VoiceTranscribed { group_id, result } => {
                 self.voice_recorder.phase = robroz_ui::cards::v046::VoicePhase::Idle;
                 match result {
@@ -5820,6 +6416,10 @@ impl App {
                             }
                         }
                     }
+                    tasks.push(Task::perform(
+                        call(&self.api, |api| api.bros_prefs()),
+                        Message::BrosPrefsLoaded,
+                    ));
                     tasks.push(self.page_knob());
                     return Task::batch(tasks);
                 }
@@ -5927,10 +6527,24 @@ impl App {
             Message::Sent { group, result } => {
                 self.sending = false;
                 match result {
-                    Ok(Said { message: m, .. }) => {
+                    Ok(Said {
+                        message: m, task, ..
+                    }) => {
                         self.drafts.remove(&group);
                         self.send_note.remove(&group);
                         self.append_target.remove(&group);
+                        if task.is_none() {
+                            if let Some(bot) = self.dm_bro(&group).cloned() {
+                                if self.bro_contacts.is_paused(&bot.id) {
+                                    let is_owner = self.owns(&bot);
+                                    self.bro_contacts.on_bro_paused_409(
+                                        group.clone(),
+                                        Some(bot.id),
+                                        is_owner,
+                                    );
+                                }
+                            }
+                        }
                         let event = Event::Message {
                             id: m.id,
                             kind: m.kind,
@@ -5954,6 +6568,12 @@ impl App {
                             group,
                             robroz_ui::cards::queue::APPEND_CLOSED_NOTICE.to_string(),
                         );
+                    }
+                    Err(ApiError::BroPaused) => {
+                        let bot = self.dm_bro(&group).cloned();
+                        let bot_id = bot.as_ref().map(|b| b.id.clone());
+                        let is_owner = bot.as_ref().is_some_and(|b| self.owns(b));
+                        self.bro_contacts.on_bro_paused_409(group, bot_id, is_owner);
                     }
                     Err(err) => {
                         self.send_note
@@ -7139,6 +7759,22 @@ impl App {
             Length::Fixed(w) => w,
             _ => self.width,
         } - 16.0;
+        let mut pinned_groups = HashSet::new();
+        let mut hidden_groups = HashSet::new();
+        let mut paused_groups = HashSet::new();
+        for b in &self.bros {
+            if let Some(dm) = b.dm_group_id.as_ref() {
+                if self.bro_contacts.is_pinned(&b.id) {
+                    pinned_groups.insert(dm.clone());
+                }
+                if self.bro_contacts.is_hidden(&b.id) {
+                    hidden_groups.insert(dm.clone());
+                }
+                if self.bro_contacts.is_paused(&b.id) {
+                    paused_groups.insert(dm.clone());
+                }
+            }
+        }
         let list = view::conversation_list(
             t,
             view::HomeList {
@@ -7151,6 +7787,10 @@ impl App {
                 self_menu: self.self_menu,
                 scale: self.scale,
                 active_tasks: self.tasks.active_badge_count(),
+                pinned_groups,
+                hidden_groups,
+                paused_groups,
+                show_hidden: self.bro_contacts.show_hidden,
             },
         )
         .map(Message::Ui);
@@ -7231,6 +7871,11 @@ impl App {
             {
                 let a = avatar::resolve(bro.avatar, &bro.id);
                 if self.page == Page::BroProfile {
+                    let det = self
+                        .bro_contacts
+                        .detail
+                        .as_ref()
+                        .filter(|d| d.bot_id == bro.id);
                     return robroz_ui::avatar_view::bro_profile_page(
                         t,
                         &bro.id,
@@ -7238,6 +7883,10 @@ impl App {
                         a,
                         self.owns(bro),
                         self.bro_runtimes.get(&bro.id),
+                        det,
+                        self.bro_contacts.is_paused(&bro.id),
+                        self.bro_contacts.is_pinned(&bro.id),
+                        self.bro_contacts.is_hidden(&bro.id),
                         self.scale,
                     )
                     .map(Message::Ui);
@@ -7668,6 +8317,9 @@ impl App {
                 avatars: &header_avatars,
                 more,
                 can_edit,
+                paused: self
+                    .dm_bro(id)
+                    .is_some_and(|b| self.bro_contacts.is_paused(&b.id)),
             },
         )
         .map(Message::Ui);
@@ -7823,6 +8475,19 @@ impl App {
                 left: side,
             }),
         );
+        if let Some(prompt) = self.bro_contacts.paused_prompts.get(id) {
+            south = south.push(
+                container(view::paused_prompt_banner(t, id.to_string(), prompt).map(Message::Ui))
+                    .width(Fill)
+                    .center_x(Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: side,
+                        bottom: 4.0,
+                        left: side,
+                    }),
+            );
+        }
         south = south.push(
             container(
                 view::composer(
@@ -8732,6 +9397,7 @@ mod tests {
             failure_code: None,
             failure_detail: None,
             failure: None,
+            canceled_reason: None,
             bot_id: String::new(),
             state: TaskState::Running,
             container_up: true,

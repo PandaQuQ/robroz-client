@@ -943,6 +943,7 @@ fn status(
             created_at: at("01"),
             updated_at: at("02"),
             container_up,
+            canceled_reason: None,
             failure: None,
             progress: None,
             waiting_for: None,

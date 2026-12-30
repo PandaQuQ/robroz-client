@@ -42,6 +42,8 @@ pub struct StatusCard {
     pub failure_detail: Option<String>,
     /// Raw host `failure`. Without a code it draws the unknown-code copy.
     pub failure: Option<String>,
+    /// contract-v0.4.12: e.g. "bro_deleted" when cancelled because its bro was soft-deleted.
+    pub canceled_reason: Option<String>,
     pub state: TaskState,
     pub container_up: bool,
     pub waiting_for: Option<WaitingFor>,
@@ -119,6 +121,11 @@ impl StatusCard {
     /// known state. A task waiting on an approval uses the awaiting copy,
     /// even if the host also sent `statusCode: blocked`.
     pub fn shown_line(&self) -> String {
+        if let Some(label) =
+            robroz_ui::cards::v0411::canceled_task_label(self.canceled_reason.as_deref())
+        {
+            return label.to_string();
+        }
         if let Some(line) = self.failure_display() {
             return line.text;
         }
@@ -963,6 +970,15 @@ pub fn preview_of(event: &Event, me: Option<&str>, owner_id: Option<&str>) -> St
         }
         Event::Status {
             bot_name,
+            canceled_reason,
+            ..
+        } if robroz_ui::cards::v0411::is_bro_deleted_canceled(canceled_reason.as_deref()) => line(
+            bot_name,
+            robroz_ui::cards::v0411::canceled_task_label(canceled_reason.as_deref())
+                .unwrap_or_default(),
+        ),
+        Event::Status {
+            bot_name,
             state,
             container_up,
             status_code,
@@ -1044,28 +1060,38 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
             status_code,
             failure_code,
             failure_detail,
+            canceled_reason,
             created_at,
             updated_at,
             started_at,
             ..
         } => {
-            // A failed task is grey with no action, like a dead run, never
-            // the green 完成.
-            let (look, status_line) = match failure {
-                Some(f) => (
+            // A failed or bro-deleted-cancelled task is grey with no action,
+            // never the green 完成.
+            let (look, status_line) = if let Some(label) =
+                robroz_ui::cards::v0411::canceled_task_label(canceled_reason.as_deref())
+            {
+                (
                     robroz_card::appearance(TaskState::Running, false),
-                    failure_line(f),
-                ),
-                // Waiting on an approval card: amber, no takeover button.
-                // Amber 卡住 + 去私聊接管 stays for real takeovers.
-                None if awaits_approval(*state, *waiting_for) => (
-                    robroz_card::awaiting_approval(),
-                    AWAITING_APPROVAL.to_string(),
-                ),
-                None => (
-                    robroz_card::appearance(*state, *container_up),
-                    robroz_card::status_line(*state, *container_up).to_string(),
-                ),
+                    label.to_string(),
+                )
+            } else {
+                match failure {
+                    Some(f) => (
+                        robroz_card::appearance(TaskState::Running, false),
+                        failure_line(f),
+                    ),
+                    // Waiting on an approval card: amber, no takeover button.
+                    // Amber 卡住 + 去私聊接管 stays for real takeovers.
+                    None if awaits_approval(*state, *waiting_for) => (
+                        robroz_card::awaiting_approval(),
+                        AWAITING_APPROVAL.to_string(),
+                    ),
+                    None => (
+                        robroz_card::appearance(*state, *container_up),
+                        robroz_card::status_line(*state, *container_up).to_string(),
+                    ),
+                }
             };
             let shown = progress_line(
                 *state,
@@ -1093,6 +1119,7 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
                 failure_code: *failure_code,
                 failure_detail: failure_detail.clone(),
                 failure: failure.clone(),
+                canceled_reason: canceled_reason.clone(),
                 state: *state,
                 container_up: *container_up,
                 waiting_for: *waiting_for,
@@ -1312,6 +1339,7 @@ mod tests {
             created_at: "2026-10-07T19:00:00.000Z".into(),
             updated_at: "2026-10-07T19:00:00.000Z".into(),
             container_up,
+            canceled_reason: None,
             failure: None,
             progress: None,
             waiting_for: None,
@@ -2658,6 +2686,24 @@ mod tests {
         {
             let _g = scoped(Locale::Zh);
             assert_eq!(preview(&ev), "Ada：没做成：模型没回（HTTP 401）");
+            let mut canceled = status("t-del", "Ada", TaskState::Done, false);
+            if let Event::Status {
+                canceled_reason, ..
+            } = &mut canceled
+            {
+                *canceled_reason = Some(robroz_contract::TASK_CANCELED_BRO_DELETED.into());
+            }
+            assert_eq!(preview(&canceled), "Ada：已取消（bot 已删除）");
+            let mut f = Feed::default();
+            f.apply(&canceled);
+            let cards: Vec<&StatusCard> = f
+                .rows()
+                .filter_map(|r| match r {
+                    Row::Status(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cards[0].shown_line(), "已取消（bot 已删除）");
             assert!(!preview(&ev).contains("模型服务返回"));
         }
         {

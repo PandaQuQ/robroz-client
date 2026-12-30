@@ -753,8 +753,11 @@ pub fn avatar_page<'a>(
     .into()
 }
 
-/// A bro's profile page, laid out like the group profile: avatar entry and
-/// the runtime isolation card (P4-3) at the same level as channel settings.
+/// A bro's detail page (`contract-v0.4.11`): avatar, paused state, pin/hide,
+/// description (owner editable, ≤500 chars), groups, routine count, runtime
+/// settings (visible to anyone who can see the bro), and owner-only
+/// pause/resume/copy/delete controls.
+#[allow(clippy::too_many_arguments)]
 pub fn bro_profile_page<'a>(
     t: &Skin,
     bot_id: &'a str,
@@ -762,9 +765,75 @@ pub fn bro_profile_page<'a>(
     a: BroAvatar,
     is_owner: bool,
     runtime: Option<&'a crate::cards::v048::BroRuntimeState>,
+    detail: Option<&'a crate::cards::v0411::BroDetailState>,
+    is_paused: bool,
+    pinned: bool,
+    hidden: bool,
     scale: f32,
 ) -> Element<'a, Action> {
     use robroz_tokens::home as h;
+    let t_copy = *t;
+    let warn = crate::view::admin_warning_color(&t_copy);
+    let det = detail.and_then(|d| d.detail.as_ref());
+    let paused = det.map_or(is_paused, |d| d.paused);
+    let is_pinned = det.map_or(pinned, |d| d.pinned);
+    let is_hidden = det.map_or(hidden, |d| d.hidden);
+    let busy = detail.and_then(|d| d.busy);
+
+    let mut name_row = row![text(name.to_string())
+        .size(h::PROFILE_NAME)
+        .font(bold())
+        .color(color(t_copy.palette.text))]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if paused {
+        name_row = name_row.push(
+            container(
+                text(Key::BroPausedBadge)
+                    .size(12.0)
+                    .font(bold())
+                    .color(warn)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([2.0, 8.0]))
+            .style(move |_| container::Style {
+                border: Border {
+                    color: warn,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    let card_box = move |inner: Element<'a, Action>| -> Element<'a, Action> {
+        container(
+            container(inner)
+                .width(Fill)
+                .max_width(h::PROFILE_CARD_MAX)
+                .padding(Padding::from([12.0, 14.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t_copy.palette.surface).into()),
+                    border: Border {
+                        color: color(t_copy.palette.border),
+                        width: 1.0,
+                        radius: t_copy.radii.card.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .width(Fill)
+        .center_x(Fill)
+        .padding(Padding {
+            top: 12.0,
+            left: h::PROFILE_SIDE,
+            right: h::PROFILE_SIDE,
+            bottom: 0.0,
+        })
+        .into()
+    };
+
     let mut col = column![
         back_head(
             t,
@@ -775,13 +844,7 @@ pub fn bro_profile_page<'a>(
             top: 12.0,
             ..Padding::ZERO
         }),
-        container(
-            text(name.to_string())
-                .size(h::PROFILE_NAME)
-                .font(bold())
-                .color(color(t.palette.text))
-        )
-        .padding(Padding {
+        container(name_row).padding(Padding {
             top: h::PROFILE_NAME_GAP,
             ..Padding::ZERO
         }),
@@ -790,13 +853,186 @@ pub fn bro_profile_page<'a>(
     .align_x(Alignment::Center)
     .width(Fill);
 
+    // Per-user pin / hide controls (visible to every signed-in viewer).
+    let prefs_row = row![
+        crate::view::admin_outline_btn(
+            t_copy,
+            crate::i18n::t(if is_pinned {
+                Key::BroUnpinBtn
+            } else {
+                Key::BroPinBtn
+            })
+            .to_string(),
+            color(t_copy.palette.text),
+            color(t_copy.palette.border2),
+            busy.is_none(),
+            Action::BroTogglePin(bot_id.to_string()),
+        ),
+        crate::view::admin_outline_btn(
+            t_copy,
+            crate::i18n::t(if is_hidden {
+                Key::BroUnhideBtn
+            } else {
+                Key::BroHideBtn
+            })
+            .to_string(),
+            color(t_copy.palette.text),
+            color(t_copy.palette.border2),
+            busy.is_none(),
+            Action::BroToggleHide(bot_id.to_string()),
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    col = col.push(container(prefs_row).padding(Padding {
+        top: 10.0,
+        ..Padding::ZERO
+    }));
+
+    // Description card (visible to everyone; editable by owner only).
+    let desc_editing = detail.is_some_and(|d| d.desc_editing) && is_owner;
+    let mut desc_col = column![].spacing(8).width(Fill);
+    let mut desc_hdr = row![
+        text(Key::BroDescTitle)
+            .size(13.0)
+            .font(bold())
+            .color(color(t_copy.palette.text)),
+        iced::widget::Space::new().width(Fill),
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+    if is_owner && !desc_editing {
+        desc_hdr = desc_hdr.push(crate::view::admin_outline_btn(
+            t_copy,
+            crate::i18n::t(Key::BroDescEditBtn).to_string(),
+            color(t_copy.palette.text2),
+            color(t_copy.palette.border2),
+            true,
+            Action::BroDescEditStart,
+        ));
+    }
+    desc_col = desc_col.push(desc_hdr);
+    if desc_editing {
+        let dstate = detail.expect("desc_editing implies detail");
+        let count = dstate.desc_draft.chars().count();
+        let over = count > robroz_contract::BRO_DESCRIPTION_MAX;
+        let input = iced::widget::text_input(Key::BroDescPlaceholder.as_str(), &dstate.desc_draft)
+            .on_input(Action::BroDescDraft)
+            .padding(Padding::from([6.0, 10.0]))
+            .size(13);
+        desc_col = desc_col.push(input);
+        let foot = row![
+            text(format!(
+                "{count} / {}",
+                robroz_contract::BRO_DESCRIPTION_MAX
+            ))
+            .size(11.5)
+            .color(if over {
+                warn
+            } else {
+                color(t_copy.palette.text3)
+            }),
+            iced::widget::Space::new().width(Fill),
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                color(t_copy.palette.text2),
+                color(t_copy.palette.border2),
+                !dstate.desc_saving,
+                Action::BroDescCancel,
+            ),
+            crate::view::admin_primary_btn(
+                t_copy,
+                crate::i18n::t(if dstate.desc_saving {
+                    Key::BroDescSaving
+                } else {
+                    Key::BroDescSaveBtn
+                })
+                .to_string(),
+                !dstate.desc_saving && !over,
+                Action::BroDescSave,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        if let Some(err) = dstate.desc_error.as_deref() {
+            desc_col = desc_col.push(text(err.to_string()).size(12.0).color(warn));
+        }
+        let _ = &foot;
+        desc_col = desc_col.push(foot);
+    } else {
+        let desc_text = det
+            .and_then(|d| d.description.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        desc_col = desc_col.push(
+            text(desc_text.unwrap_or_else(|| crate::i18n::t(Key::BroDescEmpty)))
+                .size(13.0)
+                .color(color(if desc_text.is_some() {
+                    t_copy.palette.text
+                } else {
+                    t_copy.palette.text3
+                })),
+        );
+    }
+    col = col.push(card_box(desc_col.into()));
+
+    // Groups & routine count card (visible to everyone).
+    if let Some(d) = det {
+        let mut info_col = column![row![
+            text(Key::BroGroupsTitle)
+                .size(13.0)
+                .font(bold())
+                .color(color(t_copy.palette.text)),
+            iced::widget::Space::new().width(Fill),
+            text(Key::BroRoutinesCount.fill(&[&d.routine_count]))
+                .size(12.0)
+                .color(color(t_copy.palette.text2)),
+        ]
+        .align_y(Alignment::Center)
+        .width(Fill),]
+        .spacing(8)
+        .width(Fill);
+        if d.groups.is_empty() {
+            info_col = info_col.push(
+                text(Key::BroGroupsEmpty)
+                    .size(12.5)
+                    .color(color(t_copy.palette.text3)),
+            );
+        } else {
+            let mut chips = row![].spacing(6);
+            for g in &d.groups {
+                let lbl = if g.dm {
+                    format!("{} · {}", g.name, crate::i18n::t(Key::ViewDmTag))
+                } else {
+                    g.name.clone()
+                };
+                chips = chips.push(
+                    container(text(lbl).size(12.0).color(color(t_copy.palette.text2)))
+                        .padding(Padding::from([3.0, 8.0]))
+                        .style(move |_| container::Style {
+                            background: Some(color(t_copy.palette.sunken).into()),
+                            border: Border {
+                                color: color(t_copy.palette.border),
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                );
+            }
+            info_col = info_col.push(chips.wrap());
+        }
+        col = col.push(card_box(info_col.into()));
+    }
+
     if is_owner {
         col = col.push(
             container(crate::view::bro_avatar_row(t, scale))
                 .width(Fill)
                 .center_x(Fill)
                 .padding(Padding {
-                    top: h::PROFILE_CARD_GAP,
+                    top: 12.0,
                     left: h::PROFILE_SIDE,
                     right: h::PROFILE_SIDE,
                     bottom: 0.0,
@@ -813,15 +1049,266 @@ pub fn bro_profile_page<'a>(
             .width(Fill)
             .center_x(Fill)
             .padding(Padding {
-                top: if is_owner { 12.0 } else { h::PROFILE_CARD_GAP },
+                top: 12.0,
                 left: h::PROFILE_SIDE,
                 right: h::PROFILE_SIDE,
-                bottom: h::PROFILE_SIDE,
+                bottom: if is_owner { 0.0 } else { h::PROFILE_SIDE },
             }),
         );
     }
-    iced::widget::scrollable(col)
+
+    // Owner-only management controls (hidden completely for non-owners).
+    if is_owner {
+        let mut mgmt = column![text(Key::BroManageTitle)
+            .size(13.0)
+            .font(bold())
+            .color(color(t_copy.palette.text))]
+        .spacing(10)
+        .width(Fill);
+        let pause_btn = if paused {
+            crate::view::admin_primary_btn(
+                t_copy,
+                crate::i18n::t(Key::BroResumeBtn).to_string(),
+                busy.is_none(),
+                Action::BroResume(bot_id.to_string()),
+            )
+        } else {
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::BroPauseBtn).to_string(),
+                warn,
+                warn,
+                busy.is_none(),
+                Action::BroPause(bot_id.to_string()),
+            )
+        };
+        let actions_row = row![
+            pause_btn,
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::BroCopyBtn).to_string(),
+                color(t_copy.palette.text),
+                color(t_copy.palette.border2),
+                busy.is_none(),
+                Action::BroCopyAsk,
+            ),
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::BroDeleteBtn).to_string(),
+                warn,
+                warn,
+                busy.is_none(),
+                Action::BroDeleteAsk,
+            ),
+        ]
+        .spacing(8)
+        .wrap();
+        let batch_row = row![
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::BroPauseAllBtn).to_string(),
+                color(t_copy.palette.text2),
+                color(t_copy.palette.border2),
+                busy.is_none(),
+                Action::BroPauseAll,
+            ),
+            crate::view::admin_outline_btn(
+                t_copy,
+                crate::i18n::t(Key::BroResumeAllBtn).to_string(),
+                color(t_copy.palette.text2),
+                color(t_copy.palette.border2),
+                busy.is_none(),
+                Action::BroResumeAll,
+            ),
+        ]
+        .spacing(8)
+        .wrap();
+        mgmt = mgmt.push(actions_row).push(batch_row);
+        if let Some(err) = detail.and_then(|d| d.action_error.as_deref()) {
+            mgmt = mgmt.push(text(err.to_string()).size(12.0).color(warn));
+        }
+        col = col.push(container(card_box(mgmt.into())).padding(Padding {
+            bottom: h::PROFILE_SIDE,
+            ..Padding::ZERO
+        }));
+    }
+
+    let base: Element<'a, Action> = iced::widget::scrollable(col)
         .height(Fill)
         .width(Fill)
-        .into()
+        .into();
+
+    // Copy confirm modal
+    if is_owner && detail.is_some_and(|d| d.copy_confirm) {
+        let copying = busy == Some(crate::cards::v0411::BroActionBusy::Copy);
+        let body = column![
+            text(Key::BroCopyConfirmTitle)
+                .size(16)
+                .font(bold())
+                .color(color(t_copy.palette.text)),
+            text(name.to_string())
+                .size(13.5)
+                .font(bold())
+                .color(color(t_copy.palette.text)),
+            text(Key::BroCopyConfirmBody)
+                .size(13)
+                .color(color(t_copy.palette.text2)),
+            row![
+                iced::widget::Space::new().width(Fill),
+                crate::view::admin_outline_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                    color(t_copy.palette.text2),
+                    color(t_copy.palette.border2),
+                    !copying,
+                    Action::BroCopyCancel,
+                ),
+                crate::view::admin_primary_btn(
+                    t_copy,
+                    crate::i18n::t(if copying {
+                        Key::BroCopying
+                    } else {
+                        Key::BroCopyConfirmBtn
+                    })
+                    .to_string(),
+                    !copying,
+                    Action::BroCopyConfirm,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .width(Fill);
+        let card = container(body)
+            .max_width(420.0)
+            .width(Fill)
+            .padding(Padding::from([18.0, 20.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.surface).into()),
+                border: Border {
+                    color: color(t_copy.palette.border2),
+                    width: 1.0,
+                    radius: t_copy.radii.card.into(),
+                },
+                ..container::Style::default()
+            });
+        let overlay = container(card)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .padding(20.0)
+            .style(move |_| container::Style {
+                background: Some(
+                    iced::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.42,
+                    }
+                    .into(),
+                ),
+                ..container::Style::default()
+            });
+        return iced::widget::stack![base, overlay].into();
+    }
+
+    // Delete confirm modal
+    if is_owner && detail.is_some_and(|d| d.delete_confirm) {
+        let deleting = busy == Some(crate::cards::v0411::BroActionBusy::Delete);
+        let mut body = column![
+            text(Key::BroDeleteConfirmTitle)
+                .size(16)
+                .font(bold())
+                .color(color(t_copy.palette.text)),
+            text(name.to_string())
+                .size(13.5)
+                .font(bold())
+                .color(color(t_copy.palette.text)),
+            text(Key::BroDeleteConfirmBody)
+                .size(13)
+                .color(color(t_copy.palette.text2)),
+        ]
+        .spacing(10)
+        .width(Fill);
+        if let Some(err) = detail.and_then(|d| d.delete_error.as_deref()) {
+            body = body.push(text(err.to_string()).size(12.5).color(warn));
+        }
+        let mut confirm_btn = button(
+            text(crate::i18n::t(if deleting {
+                Key::BroDeleting
+            } else {
+                Key::BroDeleteConfirmBtn
+            }))
+            .size(13)
+            .font(bold())
+            .color(iced::Color::WHITE)
+            .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(Padding::from([6.0, 14.0]))
+        .style(move |_, _| button::Style {
+            background: Some(crate::view::admin_warning_banner_bg().into()),
+            border: Border {
+                color: crate::view::admin_warning_banner_bg(),
+                width: 1.0,
+                radius: t_copy.control_radius(8.0).into(),
+            },
+            text_color: iced::Color::WHITE,
+            ..button::Style::default()
+        });
+        if !deleting {
+            confirm_btn = confirm_btn.on_press(Action::BroDeleteConfirm);
+        }
+        body = body.push(
+            row![
+                iced::widget::Space::new().width(Fill),
+                crate::view::admin_outline_btn(
+                    t_copy,
+                    crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+                    color(t_copy.palette.text2),
+                    color(t_copy.palette.border2),
+                    !deleting,
+                    Action::BroDeleteCancel,
+                ),
+                confirm_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        let card = container(body)
+            .max_width(420.0)
+            .width(Fill)
+            .padding(Padding::from([18.0, 20.0]))
+            .style(move |_| container::Style {
+                background: Some(color(t_copy.palette.surface).into()),
+                border: Border {
+                    color: color(t_copy.palette.border2),
+                    width: 1.0,
+                    radius: t_copy.radii.card.into(),
+                },
+                ..container::Style::default()
+            });
+        let overlay = container(card)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .padding(20.0)
+            .style(move |_| container::Style {
+                background: Some(
+                    iced::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.42,
+                    }
+                    .into(),
+                ),
+                ..container::Style::default()
+            });
+        return iced::widget::stack![base, overlay].into();
+    }
+
+    base
 }

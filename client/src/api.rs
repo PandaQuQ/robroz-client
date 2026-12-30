@@ -325,6 +325,25 @@ pub mod paths {
     pub fn bro_runtime(bot_id: &str) -> String {
         format!("/api/bros/{bot_id}/runtime")
     }
+    /// Wave 6 (contract-v0.4.11): bro contact management.
+    pub const BROS_PREFS: &str = robroz_contract::BRO_PREFS_LIST_PATH;
+    pub const BROS_PAUSE_ALL: &str = "/api/bros/pause-all";
+    pub const BROS_RESUME_ALL: &str = "/api/bros/resume-all";
+    pub fn bro_detail(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}")
+    }
+    pub fn bro_prefs(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/prefs")
+    }
+    pub fn bro_pause(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/pause")
+    }
+    pub fn bro_resume(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/resume")
+    }
+    pub fn bro_copy(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/copy")
+    }
     /// Wave 6 (`contract-v0.4.9`): admin users list / create.
     pub const USERS: &str = "/api/users";
     /// Wave 6 (`contract-v0.4.9`): admin per-user tokens list / create.
@@ -546,6 +565,14 @@ pub enum ApiError {
     NotTokenOwner,
     /// 409 `token_limit_reached` on POST /api/me/tokens (`contract-v0.4.10`).
     TokenLimitReached,
+    /// 409 bro_has_active_tasks on DELETE /api/bros/{id} (contract-v0.4.11).
+    BroHasActiveTasks,
+    /// 400 bro_description_too_long on PATCH /api/bros/{id} (contract-v0.4.11).
+    BroDescriptionTooLong,
+    /// 409 bro_paused when starting work for a paused bro (contract-v0.4.11).
+    BroPaused,
+    /// 400 bro_id_reserved (contract-v0.4.11).
+    BroIdReserved,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -591,6 +618,10 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "user_name_taken" => ApiError::UserNameTaken,
         "not_token_owner" => ApiError::NotTokenOwner,
         "token_limit_reached" => ApiError::TokenLimitReached,
+        "bro_has_active_tasks" => ApiError::BroHasActiveTasks,
+        "bro_description_too_long" => ApiError::BroDescriptionTooLong,
+        "bro_paused" => ApiError::BroPaused,
+        "bro_id_reserved" => ApiError::BroIdReserved,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -711,7 +742,11 @@ impl ApiError {
             | ApiError::TokenNotFound
             | ApiError::UserNameTaken
             | ApiError::NotTokenOwner
-            | ApiError::TokenLimitReached => ConnError::classify(&self.reason()),
+            | ApiError::TokenLimitReached
+            | ApiError::BroHasActiveTasks
+            | ApiError::BroDescriptionTooLong
+            | ApiError::BroPaused
+            | ApiError::BroIdReserved => ConnError::classify(&self.reason()),
         }
     }
 
@@ -753,6 +788,10 @@ impl ApiError {
             ApiError::UserNameTaken => Text::HostUserNameTaken.into(),
             ApiError::NotTokenOwner => Text::HostNotTokenOwner.into(),
             ApiError::TokenLimitReached => Text::MyTokensLimitReached.into(),
+            ApiError::BroHasActiveTasks => Text::HostBroHasActiveTasks.into(),
+            ApiError::BroDescriptionTooLong => Text::HostBroDescriptionTooLong.into(),
+            ApiError::BroPaused => Text::HostBroPaused.into(),
+            ApiError::BroIdReserved => Text::HostBroIdReserved.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -794,6 +833,10 @@ impl ApiError {
             ApiError::UserNameTaken => Note::Copy(Text::HostUserNameTaken.into()),
             ApiError::NotTokenOwner => Note::Copy(Text::HostNotTokenOwner.into()),
             ApiError::TokenLimitReached => Note::Copy(Text::MyTokensLimitReached.into()),
+            ApiError::BroHasActiveTasks => Note::Copy(Text::HostBroHasActiveTasks.into()),
+            ApiError::BroDescriptionTooLong => Note::Copy(Text::HostBroDescriptionTooLong.into()),
+            ApiError::BroPaused => Note::Copy(Text::HostBroPaused.into()),
+            ApiError::BroIdReserved => Note::Copy(Text::HostBroIdReserved.into()),
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -1058,6 +1101,44 @@ pub trait CardApi: Send + Sync {
     /// Whether `plaintext` is the token this client is signed in with.
     fn configured_token_equals(&self, _plaintext: &str) -> bool {
         false
+    }
+    fn bro_detail(&self, _bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn patch_bro_profile(
+        &self,
+        _bot_id: &str,
+        _body: &robroz_contract::PatchBroProfile,
+    ) -> Result<robroz_contract::BroDetail, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn bros_prefs(&self) -> Result<robroz_contract::BroPrefsList, ApiError> {
+        Ok(robroz_contract::BroPrefsList { prefs: Vec::new() })
+    }
+    fn patch_bro_prefs(
+        &self,
+        _bot_id: &str,
+        _body: &robroz_contract::PatchBroPrefs,
+    ) -> Result<robroz_contract::BroPrefs, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn pause_bro(&self, _bot_id: &str) -> Result<(), ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn resume_bro(&self, _bot_id: &str) -> Result<(), ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn pause_all_bros(&self) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn resume_all_bros(&self) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn copy_bro(&self, _bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        Err(ApiError::NotFound(String::new()))
+    }
+    fn delete_bro(&self, _bot_id: &str) -> Result<(), ApiError> {
+        Err(ApiError::NotFound(String::new()))
     }
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
@@ -2152,6 +2233,51 @@ impl CardApi for HttpApi {
     fn configured_token_equals(&self, plaintext: &str) -> bool {
         self.conn.token_equals(plaintext)
     }
+    fn bro_detail(&self, bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        decode(&self.get(&paths::bro_detail(bot_id))?)
+    }
+    fn patch_bro_profile(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroProfile,
+    ) -> Result<robroz_contract::BroDetail, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchBroProfile");
+        decode(&self.patch(&paths::bro_detail(bot_id), raw)?)
+    }
+    fn bros_prefs(&self) -> Result<robroz_contract::BroPrefsList, ApiError> {
+        decode(&self.get(paths::BROS_PREFS)?)
+    }
+    fn patch_bro_prefs(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroPrefs,
+    ) -> Result<robroz_contract::BroPrefs, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchBroPrefs");
+        decode(&self.patch(&paths::bro_prefs(bot_id), raw)?)
+    }
+    fn pause_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        let _ = self.post(&paths::bro_pause(bot_id), Some("{}".into()))?;
+        Ok(())
+    }
+    fn resume_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        let _ = self.post(&paths::bro_resume(bot_id), Some("{}".into()))?;
+        Ok(())
+    }
+    fn pause_all_bros(&self) -> Result<(), ApiError> {
+        let _ = self.post(paths::BROS_PAUSE_ALL, Some("{}".into()))?;
+        Ok(())
+    }
+    fn resume_all_bros(&self) -> Result<(), ApiError> {
+        let _ = self.post(paths::BROS_RESUME_ALL, Some("{}".into()))?;
+        Ok(())
+    }
+    fn copy_bro(&self, bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        decode(&self.post(&paths::bro_copy(bot_id), Some("{}".into()))?)
+    }
+    fn delete_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        let _ = self.delete(&paths::bro_detail(bot_id))?;
+        Ok(())
+    }
 }
 
 /// The host's refusals for a memory write (robroz#247), for `--fake`: one
@@ -2220,6 +2346,9 @@ pub struct FakeApi {
     non_creator_groups: Mutex<std::collections::HashSet<String>>,
     drafts: Mutex<Vec<robroz_contract::DraftCard>>,
     bro_runtimes: Mutex<std::collections::HashMap<String, robroz_contract::RuntimeIsolation>>,
+    bro_descriptions: Mutex<std::collections::HashMap<String, String>>,
+    bro_paused: Mutex<std::collections::HashSet<String>>,
+    bro_prefs: Mutex<std::collections::HashMap<String, robroz_contract::BroPrefs>>,
     users: Mutex<Vec<robroz_contract::User>>,
     user_tokens: Mutex<Vec<robroz_contract::UserToken>>,
     admin_forbidden: Mutex<bool>,
@@ -2254,6 +2383,12 @@ impl FakeApi {
             non_creator_groups: Mutex::new(std::collections::HashSet::new()),
             drafts: Mutex::new(Vec::new()),
             bro_runtimes: Mutex::new(std::collections::HashMap::new()),
+            bro_descriptions: Mutex::new(std::collections::HashMap::from([(
+                "bot-ada".to_string(),
+                "负责日报整理与研发进度跟进的通用助手。".to_string(),
+            )])),
+            bro_paused: Mutex::new(std::collections::HashSet::new()),
+            bro_prefs: Mutex::new(std::collections::HashMap::new()),
             users: Mutex::new(vec![
                 robroz_contract::User {
                     id: "u-me".into(),
@@ -2906,6 +3041,7 @@ impl CardApi for FakeApi {
                 created_at: "2026-12-24T20:00:00Z".into(),
                 updated_at: "2026-12-24T20:02:00Z".into(),
                 deep_link: robroz_contract::task_deep_link("task-demo-blocked"),
+                canceled_reason: None,
             },
             robroz_contract::CrossSessionTask {
                 id: "task-demo-running".into(),
@@ -2919,6 +3055,7 @@ impl CardApi for FakeApi {
                 created_at: "2026-12-24T20:00:00Z".into(),
                 updated_at: "2026-12-24T20:01:00Z".into(),
                 deep_link: robroz_contract::task_deep_link("task-demo-running"),
+                canceled_reason: None,
             },
             robroz_contract::CrossSessionTask {
                 id: "task-demo-queued".into(),
@@ -2932,6 +3069,7 @@ impl CardApi for FakeApi {
                 created_at: "2026-12-24T20:00:00Z".into(),
                 updated_at: "2026-12-24T20:00:30Z".into(),
                 deep_link: robroz_contract::task_deep_link("task-demo-queued"),
+                canceled_reason: None,
             },
         ]
         .into_iter()
@@ -4559,9 +4697,201 @@ impl CardApi for FakeApi {
     }
 
     fn configured_token_last4(&self) -> Option<String> {
-        // Offline mode has no configured token; pretend the first seeded
-        // token of the fake user is the one in use.
         Some("9f2a".into())
+    }
+    fn bro_detail(&self, bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        let bro = self
+            .bros
+            .lock()
+            .expect("fake bros lock")
+            .iter()
+            .find(|b| b.id == bot_id)
+            .cloned()
+            .ok_or_else(|| ApiError::NotFound(copy_for_code("bro_not_found")))?;
+        let description = self
+            .bro_descriptions
+            .lock()
+            .expect("fake desc")
+            .get(bot_id)
+            .cloned();
+        let paused = self
+            .bro_paused
+            .lock()
+            .expect("fake paused")
+            .contains(bot_id);
+        let runtime = self
+            .bro_runtimes
+            .lock()
+            .expect("fake rt")
+            .get(bot_id)
+            .copied()
+            .unwrap_or_default();
+        let pref = self
+            .bro_prefs
+            .lock()
+            .expect("fake prefs")
+            .get(bot_id)
+            .cloned();
+        let routine_count = self
+            .schedules
+            .lock()
+            .expect("fake sched")
+            .iter()
+            .filter(|s| s.schedule.assignee_bot_id == bot_id)
+            .count() as u64;
+        let groups = vec![
+            robroz_contract::BroGroup {
+                id: format!("dm-{bot_id}"),
+                name: bro.name.clone(),
+                dm: true,
+            },
+            robroz_contract::BroGroup {
+                id: "g-demo".into(),
+                name: "进度".into(),
+                dm: false,
+            },
+        ];
+        Ok(robroz_contract::BroDetail {
+            bro,
+            description,
+            paused,
+            paused_at: paused.then(|| "2026-12-30T00:00:00Z".into()),
+            groups,
+            routine_count,
+            runtime,
+            pinned: pref.as_ref().is_some_and(|p| p.pinned),
+            hidden: pref.as_ref().is_some_and(|p| p.hidden),
+        })
+    }
+    fn patch_bro_profile(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroProfile,
+    ) -> Result<robroz_contract::BroDetail, ApiError> {
+        if let Some(desc) = &body.description {
+            let norm = robroz_contract::normalize_bro_description(Some(desc.clone()))
+                .map_err(|_| ApiError::BroDescriptionTooLong)?;
+            let mut descs = self.bro_descriptions.lock().expect("fake desc");
+            match norm {
+                Some(Some(text)) => {
+                    descs.insert(bot_id.to_string(), text);
+                }
+                Some(None) => {
+                    descs.remove(bot_id);
+                }
+                None => {}
+            }
+        }
+        if let Some(name) = &body.name {
+            if let Some(b) = self
+                .bros
+                .lock()
+                .expect("fake bros")
+                .iter_mut()
+                .find(|b| b.id == bot_id)
+            {
+                b.name = name.clone();
+            }
+        }
+        self.bro_detail(bot_id)
+    }
+    fn bros_prefs(&self) -> Result<robroz_contract::BroPrefsList, ApiError> {
+        let bros = self.bros.lock().expect("fake bros");
+        let prefs = self.bro_prefs.lock().expect("fake prefs");
+        let list = bros
+            .iter()
+            .map(|b| {
+                let p = prefs.get(&b.id);
+                robroz_contract::BroPrefsEntry {
+                    bro_id: b.id.clone(),
+                    pinned: p.is_some_and(|x| x.pinned),
+                    hidden: p.is_some_and(|x| x.hidden),
+                }
+            })
+            .collect();
+        Ok(robroz_contract::BroPrefsList { prefs: list })
+    }
+    fn patch_bro_prefs(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroPrefs,
+    ) -> Result<robroz_contract::BroPrefs, ApiError> {
+        let mut prefs = self.bro_prefs.lock().expect("fake prefs");
+        let cur = prefs
+            .get(bot_id)
+            .cloned()
+            .unwrap_or(robroz_contract::BroPrefs {
+                bot_id: bot_id.to_string(),
+                pinned: false,
+                hidden: false,
+            });
+        let next = cur.apply(*body);
+        prefs.insert(bot_id.to_string(), next.clone());
+        Ok(next)
+    }
+    fn pause_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        self.bro_paused
+            .lock()
+            .expect("fake paused")
+            .insert(bot_id.to_string());
+        Ok(())
+    }
+    fn resume_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        self.bro_paused.lock().expect("fake paused").remove(bot_id);
+        Ok(())
+    }
+    fn pause_all_bros(&self) -> Result<(), ApiError> {
+        let bros = self.bros.lock().expect("fake bros");
+        let mut paused = self.bro_paused.lock().expect("fake paused");
+        for b in bros.iter() {
+            if b.owner_user_id.as_deref() == Some(FAKE_ME_ID) {
+                paused.insert(b.id.clone());
+            }
+        }
+        Ok(())
+    }
+    fn resume_all_bros(&self) -> Result<(), ApiError> {
+        self.bro_paused.lock().expect("fake paused").clear();
+        Ok(())
+    }
+    fn copy_bro(&self, bot_id: &str) -> Result<robroz_contract::BroDetail, ApiError> {
+        let mut bros = self.bros.lock().expect("fake bros");
+        let orig = bros
+            .iter()
+            .find(|b| b.id == bot_id)
+            .cloned()
+            .ok_or_else(|| ApiError::NotFound(copy_for_code("bro_not_found")))?;
+        let taken: Vec<String> = bros.iter().map(|b| b.name.clone()).collect();
+        let name = robroz_contract::copied_bro_name(&orig.name, taken.iter().map(String::as_str));
+        let new_id = format!("{bot_id}-copy-{}", bros.len() + 1);
+        bros.push(Bro {
+            id: new_id.clone(),
+            name,
+            dm_group_id: Some(format!("dm-{new_id}")),
+            owner_user_id: Some(FAKE_ME_ID.into()),
+            avatar: orig.avatar,
+        });
+        drop(bros);
+        let desc = self
+            .bro_descriptions
+            .lock()
+            .expect("fake desc")
+            .get(bot_id)
+            .cloned();
+        if let Some(desc) = desc {
+            self.bro_descriptions
+                .lock()
+                .expect("fake desc")
+                .insert(new_id.clone(), desc);
+        }
+        self.bro_detail(&new_id)
+    }
+    fn delete_bro(&self, bot_id: &str) -> Result<(), ApiError> {
+        self.bros
+            .lock()
+            .expect("fake bros")
+            .retain(|b| b.id != bot_id);
+        Ok(())
     }
 }
 
@@ -7131,5 +7461,189 @@ mod wave4_tests {
         api.revoke_token(&created.meta.id).unwrap();
         let listed_after = api.list_user_tokens(&bob.id).unwrap().tokens;
         assert!(listed_after[0].revoked_at.is_some());
+    }
+
+    #[test]
+    fn v0411_coded_errors_map_without_raw_host_text() {
+        let _zh = robroz_ui::i18n::scoped(robroz_ui::i18n::Locale::Zh);
+        assert_eq!(
+            coded_error(r#"{"code":"bro_has_active_tasks","error":"raw"}"#),
+            Some(ApiError::BroHasActiveTasks)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"bro_description_too_long","error":"raw"}"#),
+            Some(ApiError::BroDescriptionTooLong)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"bro_paused","error":"raw"}"#),
+            Some(ApiError::BroPaused)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"bro_id_reserved","error":"raw"}"#),
+            Some(ApiError::BroIdReserved)
+        );
+        assert!(!ApiError::BroHasActiveTasks.reason().contains("raw"));
+        assert!(!ApiError::BroPaused.reason().contains("raw"));
+    }
+
+    #[test]
+    fn v0411_fake_api_bro_contacts_lifecycle() {
+        let api = FakeApi::new(vec![]);
+        let ada = api.create_bro(Some("Ada"), None).unwrap();
+        let bid = ada.id.as_str();
+        let det = api.bro_detail(bid).unwrap();
+        assert_eq!(det.bro.id, bid);
+        assert!(!det.paused);
+
+        // Description > 500 chars fails with BroDescriptionTooLong.
+        let too_long = "a".repeat(501);
+        let err = api.patch_bro_profile(
+            bid,
+            &robroz_contract::PatchBroProfile {
+                name: None,
+                avatar: None,
+                description: Some(Some(too_long)),
+            },
+        );
+        assert_eq!(err, Err(ApiError::BroDescriptionTooLong));
+
+        // Valid description updates detail.
+        let updated = api
+            .patch_bro_profile(
+                bid,
+                &robroz_contract::PatchBroProfile {
+                    name: None,
+                    avatar: None,
+                    description: Some(Some("负责发版和值班".into())),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.description.as_deref(), Some("负责发版和值班"));
+
+        // Prefs patch + batch list.
+        let prefs = api
+            .patch_bro_prefs(
+                bid,
+                &robroz_contract::PatchBroPrefs {
+                    pinned: Some(true),
+                    hidden: Some(false),
+                },
+            )
+            .unwrap();
+        assert!(prefs.pinned);
+        let all = api.bros_prefs().unwrap();
+        assert!(all.prefs.iter().any(|p| p.bro_id == bid && p.pinned));
+
+        // Pause / resume + pause-all / resume-all.
+        api.pause_bro(bid).unwrap();
+        assert!(api.bro_detail(bid).unwrap().paused);
+        api.resume_bro(bid).unwrap();
+        assert!(!api.bro_detail(bid).unwrap().paused);
+        api.pause_all_bros().unwrap();
+        assert!(api.bro_detail(bid).unwrap().paused);
+        api.resume_all_bros().unwrap();
+        assert!(!api.bro_detail(bid).unwrap().paused);
+
+        // Copy + delete.
+        let copied = api.copy_bro(bid).unwrap();
+        assert!(copied.bro.name.ends_with(" 副本"));
+        api.delete_bro(&copied.bro.id).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires ROBROZ_LIVE_HOST and ROBROZ_TOKEN against a live v0.4.12 host"]
+    fn v0411_bro_contacts_against_real_host() {
+        let base = std::env::var("ROBROZ_LIVE_HOST").expect("ROBROZ_LIVE_HOST");
+        let token = std::env::var("ROBROZ_TOKEN").ok();
+        let api = HttpApi::new(Conn::new(base).with_token(token));
+
+        // Create a fresh bro for isolated testing.
+        let bro = api
+            .create_bro(Some("测试联系人"), None)
+            .expect("create_bro");
+        let dm = bro.dm_group_id.clone().expect("dm_group_id");
+
+        // 1. Detail + description update + >500 rejection.
+        let det = api.bro_detail(&bro.id).expect("bro_detail");
+        assert_eq!(det.bro.id, bro.id);
+        assert!(!det.paused);
+        let too_long = "测".repeat(501);
+        assert_eq!(
+            api.patch_bro_profile(
+                &bro.id,
+                &robroz_contract::PatchBroProfile {
+                    name: None,
+                    avatar: None,
+                    description: Some(Some(too_long)),
+                },
+            ),
+            Err(ApiError::BroDescriptionTooLong)
+        );
+        let updated = api
+            .patch_bro_profile(
+                &bro.id,
+                &robroz_contract::PatchBroProfile {
+                    name: None,
+                    avatar: None,
+                    description: Some(Some("真实 host 联调说明".into())),
+                },
+            )
+            .expect("patch description");
+        assert_eq!(updated.description.as_deref(), Some("真实 host 联调说明"));
+
+        // 2. Prefs (PATCH + batch GET /api/bros/prefs).
+        let p = api
+            .patch_bro_prefs(
+                &bro.id,
+                &robroz_contract::PatchBroPrefs {
+                    pinned: Some(true),
+                    hidden: Some(true),
+                },
+            )
+            .expect("patch prefs");
+        assert!(p.pinned && p.hidden);
+        let prefs_list = api.bros_prefs().expect("bros_prefs");
+        assert!(prefs_list
+            .prefs
+            .iter()
+            .any(|x| x.bro_id == bro.id && x.pinned && x.hidden));
+
+        // 3. Pause -> 409 bro_paused on POST /api/groups/{id}/tasks, and say() returns task: None -> Resume.
+        api.pause_bro(&bro.id).expect("pause_bro");
+        assert!(api.bro_detail(&bro.id).expect("detail paused").paused);
+        let create_task_body = serde_json::json!({
+            "prompt": "paused test",
+            "assigneeBotId": bro.id,
+        })
+        .to_string();
+        let task_paused = api.post(&format!("/api/groups/{dm}/tasks"), Some(create_task_body));
+        assert_eq!(task_paused, Err(ApiError::BroPaused));
+        let said_paused = api.say(&dm, "paused dm note").expect("say while paused");
+        assert!(said_paused.task.is_none());
+        api.resume_bro(&bro.id).expect("resume_bro");
+        assert!(!api.bro_detail(&bro.id).expect("detail resumed").paused);
+
+        // 4. Pause-all / Resume-all.
+        api.pause_all_bros().expect("pause_all_bros");
+        assert!(
+            api.bro_detail(&bro.id)
+                .expect("detail after pause-all")
+                .paused
+        );
+        api.resume_all_bros().expect("resume_all_bros");
+        assert!(
+            !api.bro_detail(&bro.id)
+                .expect("detail after resume-all")
+                .paused
+        );
+
+        // 5. Copy -> name ends with " 副本" -> Delete copy.
+        let copied = api.copy_bro(&bro.id).expect("copy_bro");
+        assert_eq!(copied.bro.name, "测试联系人 副本");
+        assert_eq!(copied.description.as_deref(), Some("真实 host 联调说明"));
+        api.delete_bro(&copied.bro.id).expect("delete copy");
+
+        // 6. Delete original bro cleanly.
+        api.delete_bro(&bro.id).expect("delete bro");
     }
 }
