@@ -136,6 +136,8 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::USER_NOT_FOUND, Key::HostUserNotFound),
     (ht::TOKEN_NOT_FOUND, Key::HostTokenNotFound),
     (ht::USER_NAME_TAKEN, Key::HostUserNameTaken),
+    (ht::NOT_TOKEN_OWNER, Key::HostNotTokenOwner),
+    (ht::TOKEN_LIMIT_REACHED, Key::HostTokenLimitReached),
     (ht::WEBHOOK_BAD_SIGNATURE, Key::HostWebhookBadSignature),
     (
         ht::WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW,

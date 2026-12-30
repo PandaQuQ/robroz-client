@@ -854,6 +854,16 @@ pub enum Key {
     AdminUserNameRequired,
     AdminUserNameTooLong,
     AdminTokenExpiryInvalid,
+    MyTokensTitle,
+    MyTokensEmptyHint,
+    MyTokensLimitReached,
+    MyTokensUnavailable,
+    MyTokensRevokeCurrentWarning,
+    HostNotTokenOwner,
+    HostTokenLimitReached,
+    MyTokensCurrentDevice,
+    MyTokensRevokeCurrentBtn,
+    MyTokensActiveCount,
 }
 
 impl Key {
@@ -1699,5 +1709,15 @@ impl Key {
         Key::AdminUserNameRequired,
         Key::AdminUserNameTooLong,
         Key::AdminTokenExpiryInvalid,
+        Key::MyTokensTitle,
+        Key::MyTokensEmptyHint,
+        Key::MyTokensLimitReached,
+        Key::MyTokensUnavailable,
+        Key::MyTokensRevokeCurrentWarning,
+        Key::HostNotTokenOwner,
+        Key::HostTokenLimitReached,
+        Key::MyTokensCurrentDevice,
+        Key::MyTokensRevokeCurrentBtn,
+        Key::MyTokensActiveCount,
     ];
 }

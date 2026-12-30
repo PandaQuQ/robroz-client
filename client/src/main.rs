@@ -313,6 +313,8 @@ enum Page {
     SettingsConnection,
     /// Settings → Users & Tokens (admin only, Wave 6 contract-v0.4.9).
     SettingsUsersTokens,
+    /// Settings → 我的令牌 (every signed-in user, contract-v0.4.10).
+    SettingsMyTokens,
 }
 
 /// Wrapper around `CreatedUserToken` whose `Debug` impl redacts the
@@ -494,6 +496,16 @@ enum Message {
         result: Result<(), ApiError>,
     },
     AdminPlaintextCopyReset(u64),
+    /// `contract-v0.4.10`: own tokens loaded.
+    MyTokensLoaded(Result<robroz_contract::UserTokens, ApiError>),
+    /// `contract-v0.4.10`: own token created (plaintext redacted in Debug).
+    MyTokenCreated(Result<RedactedCreatedToken, ApiError>),
+    /// `contract-v0.4.10`: own token revoked; `current` if it was the one in use.
+    MyTokenRevoked {
+        current: bool,
+        result: Result<(), ApiError>,
+    },
+    MyPlaintextCopyReset(u64),
     /// Wave 2 P1-1: thread root + replies loaded.
     ThreadLoaded {
         group_id: String,
@@ -934,6 +946,8 @@ struct App {
     conn_form: ConnForm,
     /// Wave 6 (`contract-v0.4.9`): admin Users & Tokens page state.
     admin_tokens: robroz_ui::cards::v049::AdminTokensPageState,
+    /// `contract-v0.4.10`: 「我的令牌」 self-service page state.
+    my_tokens: robroz_ui::cards::v0410::MyTokensPageState,
 
     /// The appearance chosen in Settings (or `ROBROZ_THEME` in fake runs).
     theme_pref: ThemePref,
@@ -973,6 +987,11 @@ fn blocking<T: Send + 'static>(
 }
 
 /// Run a blocking API call off the UI thread.
+/// A 401: the token was revoked or rejected.
+fn is_unauthorized(e: &ApiError) -> bool {
+    matches!(e, ApiError::TokenRejected | ApiError::Status(401, _))
+}
+
 fn call<T: Send + 'static>(
     api: &Arc<dyn CardApi>,
     f: impl FnOnce(&dyn CardApi) -> T + Send + 'static,
@@ -1166,6 +1185,7 @@ impl App {
             model_settings: ModelPage::default(),
             conn_form: ConnForm::from_config(conn::load()),
             admin_tokens: robroz_ui::cards::v049::AdminTokensPageState::default(),
+            my_tokens: robroz_ui::cards::v0410::MyTokensPageState::default(),
 
             theme_pref,
             skin_id: robroz_ui::SkinId::resolve(
@@ -1470,6 +1490,7 @@ impl App {
         self.resync = None;
         self.me = None;
         self.admin_tokens.reset_for_session();
+        self.my_tokens.reset_for_session();
         self.groups.clear();
         self.convs = Conversations::default();
         self.feeds.clear();
@@ -1649,6 +1670,59 @@ impl App {
                             self.admin_tokens.create_user.set_name_taken();
                         }
                     }
+                }
+                Task::none()
+            }
+            Some("my-tokens")
+            | Some("my-tokens-empty")
+            | Some("my-tokens-limit")
+            | Some("my-tokens-limit-list")
+            | Some("my-tokens-revoke-current")
+            | Some("my-tokens-dialog")
+            | Some("my-tokens-unavailable") => {
+                let variant = std::env::var("ROBROZ_PAGE").unwrap_or_default();
+                self.page = Page::SettingsMyTokens;
+                self.narrow_open = true;
+                self.settings_return = true;
+                self.my_tokens.current.last4 = self.api.configured_token_last4();
+                match self.api.list_my_tokens() {
+                    Ok(toks) => self.my_tokens.on_loaded(toks.tokens),
+                    Err(ApiError::NotTokenOwner) => self.my_tokens.on_unavailable(),
+                    Err(_) => {}
+                }
+                if variant == "my-tokens-empty" {
+                    self.my_tokens.tokens.clear();
+                } else if variant == "my-tokens-limit" || variant == "my-tokens-limit-list" {
+                    let now = chrono::Utc::now();
+                    let mut i = 0;
+                    while self.my_tokens.active_count(now) < robroz_contract::SELF_TOKEN_ACTIVE_MAX
+                    {
+                        i += 1;
+                        let body = robroz_contract::CreateMyToken {
+                            label: Some(format!("测试设备 {i}")),
+                            expires_at: None,
+                        };
+                        match self.api.create_my_token(&body) {
+                            Ok(mut created) => {
+                                robroz_ui::cards::v049::zeroize_string(&mut created.token);
+                                self.my_tokens.tokens.push(created.meta);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if variant == "my-tokens-limit" {
+                        self.my_tokens.create.open_fresh();
+                        self.my_tokens.on_limit_reached();
+                    }
+                } else if variant == "my-tokens-revoke-current" {
+                    self.my_tokens.ask_revoke("tok-admin-1");
+                } else if variant == "my-tokens-dialog" {
+                    self.my_tokens.plaintext_dialog =
+                        Some(robroz_ui::cards::v049::PlaintextTokenDialog::new(
+                            "tok-demo".into(),
+                            Some("手机".into()),
+                            "rbzu_FAKE_DO_NOT_USE_DEMO_SCREENSHOT_0002".into(),
+                        ));
                 }
                 Task::none()
             }
@@ -3724,6 +3798,98 @@ impl App {
                 self.admin_tokens.dismiss_plaintext();
                 Task::none()
             }
+            Action::MyOpenCreateToken => {
+                self.my_tokens.open_create(chrono::Utc::now());
+                Task::none()
+            }
+            Action::MyCloseCreateToken => {
+                self.my_tokens.create.close();
+                Task::none()
+            }
+            Action::MyCreateTokenLabel(label) => {
+                self.my_tokens.create.label = label;
+                self.my_tokens.clear_validation_error();
+                Task::none()
+            }
+            Action::MyCreateTokenExpiry(preset) => {
+                self.my_tokens.create.expiry = preset;
+                self.my_tokens.clear_validation_error();
+                Task::none()
+            }
+            Action::MyCreateTokenCustomExpiry(val) => {
+                self.my_tokens.create.custom_expires_at = val;
+                self.my_tokens.clear_validation_error();
+                Task::none()
+            }
+            Action::MySubmitCreateToken => {
+                if !self.my_tokens.can_submit_create(chrono::Utc::now()) {
+                    return Task::none();
+                }
+                match self.my_tokens.create.validate_and_build(chrono::Utc::now()) {
+                    Ok(body) => {
+                        self.my_tokens.create.submitting = true;
+                        self.my_tokens.create.error = None;
+                        let body = robroz_contract::CreateMyToken {
+                            label: body.label,
+                            expires_at: body.expires_at,
+                        };
+                        Task::perform(
+                            call(&self.api, move |api| {
+                                api.create_my_token(&body).map(RedactedCreatedToken)
+                            }),
+                            Message::MyTokenCreated,
+                        )
+                    }
+                    Err(key) => {
+                        self.my_tokens.create.error = Some(i18n::t(key).to_string());
+                        Task::none()
+                    }
+                }
+            }
+            Action::MyAskRevokeToken(token_id) => {
+                self.my_tokens.ask_revoke(&token_id);
+                Task::none()
+            }
+            Action::MyCancelRevokeToken => {
+                self.my_tokens.cancel_revoke();
+                Task::none()
+            }
+            Action::MyConfirmRevokeToken => {
+                let current = self.my_tokens.revoke_targets_current();
+                let Some(dlg) = self.my_tokens.revoke_confirm.as_mut() else {
+                    return Task::none();
+                };
+                if dlg.revoking {
+                    return Task::none();
+                }
+                dlg.revoking = true;
+                dlg.error = None;
+                let token_id = dlg.token_id.clone();
+                Task::perform(
+                    call(&self.api, move |api| api.revoke_token(&token_id)),
+                    move |result| Message::MyTokenRevoked { current, result },
+                )
+            }
+            Action::MyCopyPlaintextToken => {
+                if let Some(dlg) = self.my_tokens.plaintext_dialog.as_mut() {
+                    let tok = dlg.plaintext().to_string();
+                    let gen = dlg.mark_copied();
+                    return Task::batch([
+                        iced::clipboard::write(tok),
+                        Task::perform(
+                            tokio_sleep(Duration::from_millis(
+                                robroz_ui::cards::v049::COPY_FEEDBACK_MS,
+                            )),
+                            move |_| Message::MyPlaintextCopyReset(gen),
+                        ),
+                    ]);
+                }
+                Task::none()
+            }
+            Action::MyDismissPlaintextToken => {
+                self.my_tokens.dismiss_plaintext();
+                Task::none()
+            }
             Action::ImageRetryLoad(attachment_id) => {
                 let Some(group_id) = self.selected.clone() else {
                     return Task::none();
@@ -3861,6 +4027,7 @@ impl App {
                         | Page::SettingsAppearance
                         | Page::SettingsConnection
                         | Page::SettingsUsersTokens
+                        | Page::SettingsMyTokens
                         | Page::Model
                         | Page::Search
                         | Page::Mcp
@@ -4268,6 +4435,8 @@ impl App {
             Action::SettingsBack => {
                 self.admin_tokens.dismiss_plaintext();
                 self.admin_tokens.cancel_revoke();
+                self.my_tokens.dismiss_plaintext();
+                self.my_tokens.cancel_revoke();
                 self.page = Page::Settings;
                 self.narrow_open = true;
                 Task::none()
@@ -4294,6 +4463,17 @@ impl App {
                         return Task::perform(
                             call(&self.api, |api| api.list_users()),
                             Message::AdminUsersLoaded,
+                        );
+                    }
+                    Dest::MyTokens => {
+                        self.page = Page::SettingsMyTokens;
+                        self.narrow_open = true;
+                        self.my_tokens.loading = true;
+                        self.my_tokens.error = None;
+                        self.my_tokens.current.last4 = self.api.configured_token_last4();
+                        return Task::perform(
+                            call(&self.api, |api| api.list_my_tokens()),
+                            Message::MyTokensLoaded,
                         );
                     }
                     Dest::Model => return Task::done(Message::OpenModel),
@@ -4988,6 +5168,75 @@ impl App {
             },
             Message::AdminPlaintextCopyReset(gen) => {
                 if let Some(dlg) = self.admin_tokens.plaintext_dialog.as_mut() {
+                    dlg.clear_copied_if(gen);
+                }
+            }
+            Message::MyTokensLoaded(result) => match result {
+                Ok(res) => self.my_tokens.on_loaded(res.tokens),
+                Err(ApiError::NotTokenOwner) => self.my_tokens.on_unavailable(),
+                Err(e) if is_unauthorized(&e) => return self.sign_out_local(),
+                Err(e) => {
+                    self.my_tokens.loading = false;
+                    self.my_tokens.loaded = true;
+                    self.my_tokens.error = Some(e.reason());
+                }
+            },
+            Message::MyTokenCreated(result) => match result {
+                Ok(RedactedCreatedToken(created)) => {
+                    // Stronger local check: if the new plaintext is the token
+                    // this client is signed in with, remember its id.
+                    if self.api.configured_token_equals(&created.token) {
+                        self.my_tokens
+                            .note_created_is_current(created.meta.id.clone());
+                    }
+                    self.my_tokens.on_created(created);
+                }
+                Err(ApiError::TokenLimitReached) => {
+                    self.my_tokens.on_limit_reached();
+                    // Refresh the count shown in the header.
+                    return Task::perform(
+                        call(&self.api, |api| api.list_my_tokens()),
+                        Message::MyTokensLoaded,
+                    );
+                }
+                Err(ApiError::NotTokenOwner) => self.my_tokens.on_unavailable(),
+                Err(e) if is_unauthorized(&e) => return self.sign_out_local(),
+                Err(e) => {
+                    self.my_tokens.create.submitting = false;
+                    self.my_tokens.create.error = Some(e.reason());
+                }
+            },
+            Message::MyTokenRevoked { current, result } => match result {
+                Ok(()) => {
+                    self.my_tokens.cancel_revoke();
+                    self.my_tokens.on_revoked_other();
+                    if current {
+                        // The token in use is gone: every later request is a
+                        // 401. Go straight to the signed-out connection form.
+                        return self.sign_out_local();
+                    }
+                    self.my_tokens.loading = true;
+                    return Task::perform(
+                        call(&self.api, |api| api.list_my_tokens()),
+                        Message::MyTokensLoaded,
+                    );
+                }
+                Err(e) if is_unauthorized(&e) => return self.sign_out_local(),
+                Err(ApiError::NotTokenOwner) => {
+                    if let Some(dlg) = self.my_tokens.revoke_confirm.as_mut() {
+                        dlg.revoking = false;
+                        dlg.error = Some(i18n::t(Text::HostNotTokenOwner).to_string());
+                    }
+                }
+                Err(e) => {
+                    if let Some(dlg) = self.my_tokens.revoke_confirm.as_mut() {
+                        dlg.revoking = false;
+                        dlg.error = Some(e.reason());
+                    }
+                }
+            },
+            Message::MyPlaintextCopyReset(gen) => {
+                if let Some(dlg) = self.my_tokens.plaintext_dialog.as_mut() {
                     dlg.clear_copied_if(gen);
                 }
             }
@@ -6405,6 +6654,7 @@ impl App {
                     | Page::SettingsAppearance
                     | Page::SettingsConnection
                     | Page::SettingsUsersTokens
+                    | Page::SettingsMyTokens
                     | Page::Model
                     | Page::Search
                     | Page::Mcp
@@ -6579,6 +6829,7 @@ impl App {
                         Dest::Routines => robroz_ui::cards::routines::TITLE.into(),
                         Dest::ReviewRules => review_rules::TITLE.into(),
                         Dest::UsersTokens => Text::AdminUsersTokensTitle.into(),
+                        Dest::MyTokens => Text::MyTokensTitle.into(),
                         Dest::Connection => Text::ConnHostLabel.into(),
                     }
                 };
@@ -6650,6 +6901,9 @@ impl App {
             ),
             Page::SettingsUsersTokens => {
                 view::admin_tokens_page(t, &self.admin_tokens, self.narrow()).map(Message::Ui)
+            }
+            Page::SettingsMyTokens => {
+                view::my_tokens_page(t, &self.my_tokens, self.narrow()).map(Message::Ui)
             }
             _ => return None,
         };

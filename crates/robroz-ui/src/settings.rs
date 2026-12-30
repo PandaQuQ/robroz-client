@@ -22,6 +22,8 @@ pub enum Dest {
     Routines,
     ReviewRules,
     UsersTokens,
+    /// 「我的令牌」 (contract-v0.4.10): every signed-in user.
+    MyTokens,
     Connection,
 }
 
@@ -85,9 +87,13 @@ pub fn landing_for_role(
         Group {
             title: Key::ConnSectionTitle,
             rows: if is_admin {
-                vec![row(Dest::Connection, host), row(Dest::UsersTokens, None)]
+                vec![
+                    row(Dest::Connection, host),
+                    row(Dest::MyTokens, None),
+                    row(Dest::UsersTokens, None),
+                ]
             } else {
-                vec![row(Dest::Connection, host)]
+                vec![row(Dest::Connection, host), row(Dest::MyTokens, None)]
             },
         },
     ]
