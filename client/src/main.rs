@@ -27,6 +27,7 @@ mod logfile;
 mod model;
 mod prefs;
 mod source;
+mod status_header;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -9222,7 +9223,7 @@ fn delegation_section<'a>(
         .spacing(5)
         .width(Fill);
 
-        for child in children {
+        for child in delegations.display_children_of(task_id) {
             let target_name = bro_display_name(bros, &child.to_bot_id);
             let mut item_row = row![].spacing(8).align_y(Alignment::Center).width(Fill);
             let state_label = if child.rejected {
@@ -9373,12 +9374,13 @@ fn status_view<'a>(
                 .on_press(Message::TakeOver(card.task_id.clone())),
         );
     }
+    let line = status_header::fit(line.into());
     let header: Element<'a, Message> = if card.expandable() {
         mouse_area(line)
             .on_press(Message::ToggleProcess(card.task_id.clone()))
             .into()
     } else {
-        line.into()
+        line
     };
     let mut body = column![header];
     if card.expanded {
@@ -9444,7 +9446,7 @@ fn failed_status_view<'a>(
                 .on_press(Message::TakeOver(card.task_id.clone())),
         );
     }
-    let mut body = column![line];
+    let mut body = column![status_header::fit(line.into())];
     if let Some(detail) = card.detail_line() {
         body = body.push(fail_detail_line(t, &detail));
     }
@@ -10119,5 +10121,217 @@ mod sidebar_contacts_tests {
 
     fn robroz_ui_row_height() -> f32 {
         64.0
+    }
+}
+
+#[cfg(test)]
+mod delegation_layout_tests {
+    use super::*;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::{Pixels, Rectangle};
+    use robroz_contract::TaskState;
+    use std::future::Future;
+
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.push((text.to_string(), bounds));
+        }
+    }
+
+    fn child_card(state: TaskState) -> StatusCard {
+        let look = robroz_card::appearance(state, false);
+        StatusCard {
+            task_id: "t-copy".into(),
+            bot_name: "Bea".into(),
+            status_line: robroz_card::status_line(state, false).into(),
+            tone: look.tone,
+            palette: robroz_card::palette(look.tone),
+            action: look.action,
+            progress: None,
+            step_progress: None,
+            status_code: None,
+            failure_code: None,
+            failure_detail: None,
+            failure: None,
+            canceled_reason: None,
+            bot_id: "bot-bea".into(),
+            state,
+            container_up: false,
+            waiting_for: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            local_started: None,
+            started_at: None,
+            steps: Vec::new(),
+            expanded: false,
+        }
+    }
+
+    fn contains(outer: Rectangle, inner: Rectangle) -> bool {
+        const E: f32 = 0.5;
+        inner.x + E >= outer.x
+            && inner.y + E >= outer.y
+            && inner.x + inner.width <= outer.x + outer.width + E
+            && inner.y + inner.height <= outer.y + outer.height + E
+    }
+
+    #[test]
+    fn delegated_child_card_actions_fit_inside_header_in_every_skin() {
+        let _zh = i18n::scoped(Locale::Zh);
+        let future =
+            <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"));
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let renderer = loop {
+            if let std::task::Poll::Ready(r) = future.as_mut().poll(&mut cx) {
+                break r.expect("headless renderer");
+            }
+            std::thread::yield_now();
+        };
+
+        let mut book = robroz_ui::cards::v0413::DelegationBook::default();
+        book.upsert(robroz_ui::cards::v0413::DelegationItem {
+            id: "delegation:t-copy".into(),
+            parent_task_id: "t-hero".into(),
+            from_bot_id: "bot-ada".into(),
+            to_bot_id: "bot-bea".into(),
+            task_id: "t-copy".into(),
+            state: TaskState::Queued,
+            brief: "核对品牌手册并输出首页副标题文案".into(),
+            rejected: false,
+        });
+
+        for mode in [Mode::Light, Mode::Dark] {
+            for (name, base) in [
+                ("solid", Skin::for_mode(mode)),
+                ("macos", robroz_skin_macos::skin(mode)),
+                ("fluent", robroz_skin_fluent::skin(mode)),
+                ("adwaita", robroz_skin_adwaita::skin(mode)),
+            ] {
+                for width in [280.0_f32, 680.0] {
+                    let t = base.for_input(false, width);
+                    for state in [TaskState::Queued, TaskState::Running, TaskState::Blocked] {
+                        let card = child_card(state);
+                        {
+                            let mut el = status_view(&t, &card, width, &book, &[]);
+                            let mut tree = Tree::new(&el);
+                            let node = el.as_widget_mut().layout(
+                                &mut tree,
+                                &renderer,
+                                &layout::Limits::new(Size::ZERO, Size::new(width, 780.0)),
+                            );
+                            let mut texts = Texts::default();
+                            el.as_widget_mut().operate(
+                                &mut tree,
+                                Layout::new(&node),
+                                &renderer,
+                                &mut texts,
+                            );
+                            let ctx = format!("{name} {mode:?} width={width} {state:?}");
+                            let body = &node.children()[0];
+                            let header = &body.children()[0];
+                            let inner_row = &header.children()[0];
+                            let card_bounds = node.bounds();
+                            let body_bounds = body.bounds();
+
+                            let find = |label: &str| {
+                                texts
+                                    .0
+                                    .iter()
+                                    .find(|(text, _)| text == label)
+                                    .unwrap_or_else(|| {
+                                        panic!("{ctx}: missing {label}; {:?}", texts.0)
+                                    })
+                                    .1
+                            };
+                            let link = texts
+                                .0
+                                .iter()
+                                .find(|(text, _)| text.starts_with("由 "))
+                                .unwrap_or_else(|| panic!("{ctx}: missing parent link"))
+                                .1;
+                            let append = find("追加");
+                            let pad = view::status_card_padding(&t);
+                            let content = Rectangle {
+                                x: card_bounds.x + pad.left,
+                                y: card_bounds.y + pad.top,
+                                width: card_bounds.width - pad.left - pad.right,
+                                height: card_bounds.height - pad.top - pad.bottom,
+                            };
+                            assert!(
+                                contains(card_bounds, body_bounds),
+                                "{ctx}: body outside card"
+                            );
+
+                            let title = &inner_row.children()[0];
+                            let mut largest = title.bounds().height;
+                            let mut buttons = 0;
+                            for child in inner_row.children().iter().skip(1) {
+                                let b = child.bounds();
+                                if b.height <= 0.0 {
+                                    continue; // flexible spacer
+                                }
+                                buttons += 1;
+                                largest = largest.max(b.height);
+                                let abs = Rectangle {
+                                    x: body_bounds.x
+                                        + header.bounds().x
+                                        + inner_row.bounds().x
+                                        + b.x,
+                                    y: body_bounds.y
+                                        + header.bounds().y
+                                        + inner_row.bounds().y
+                                        + b.y,
+                                    ..b
+                                };
+                                assert!(
+                                    contains(card_bounds, abs) && contains(content, abs),
+                                    "{ctx}: button {abs:?} outside card content {content:?}"
+                                );
+                                assert!(
+                                    contains(
+                                        Rectangle {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            width: header.bounds().width,
+                                            height: header.bounds().height,
+                                        },
+                                        Rectangle {
+                                            x: inner_row.bounds().x + b.x,
+                                            y: inner_row.bounds().y + b.y,
+                                            ..b
+                                        }
+                                    ),
+                                    "{ctx}: button {b:?} outside header {:?}",
+                                    header.bounds()
+                                );
+                                assert!(
+                                    abs.y + abs.height <= link.y,
+                                    "{ctx}: button {abs:?} overlaps delegation link {link:?}"
+                                );
+                            }
+                            assert!(buttons >= 1, "{ctx}: no action buttons");
+                            assert!(
+                                header.bounds().height >= largest,
+                                "{ctx}: header height {} < {largest}",
+                                header.bounds().height
+                            );
+                            assert!(
+                                contains(content, append),
+                                "{ctx}: append label outside card"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

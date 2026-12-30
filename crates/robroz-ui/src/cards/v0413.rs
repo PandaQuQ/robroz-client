@@ -115,6 +115,14 @@ impl DelegationBook {
             .collect()
     }
 
+    /// Rows shown on the parent card: existing child tasks first, refused
+    /// delegations last. Each group keeps its original order.
+    pub fn display_children_of(&self, parent_task_id: &str) -> Vec<&DelegationItem> {
+        let mut children = self.children_of(parent_task_id);
+        children.sort_by_key(|x| x.rejected);
+        children
+    }
+
     /// Number of child tasks created under `parent_task_id`. A refused
     /// delegation creates no child task and is not counted.
     pub fn accepted_count(&self, parent_task_id: &str) -> usize {
@@ -282,6 +290,18 @@ mod tests {
         ));
         assert_eq!(book.children_of("t1").len(), 2);
         assert_eq!(book.accepted_count("t1"), 1);
+        let displayed = |book: &DelegationBook| {
+            book.display_children_of("t1")
+                .iter()
+                .map(|x| x.id.clone())
+                .collect::<Vec<_>>()
+        };
+        // The refused delegation arrived first but is shown last.
+        assert_eq!(
+            displayed(&book),
+            vec!["delegation:t2", "delegation:rejected-cy"]
+        );
+
         {
             let _zh = scoped(Locale::Zh);
             assert_eq!(
@@ -297,6 +317,41 @@ mod tests {
             );
         }
 
+        for (id, state) in [
+            ("t3", TaskState::Running),
+            ("t4", TaskState::Blocked),
+            ("t5", TaskState::Done),
+        ] {
+            book.apply_event(&sample_event(&format!("delegation:{id}"), "t1", id, state));
+        }
+        let mut second = DelegationItem::from(&sample_event(
+            "delegation:rejected-dee",
+            "t1",
+            "t-rejected-dee",
+            TaskState::Queued,
+        ));
+        second.to_bot_id = "bot-dee".into();
+        second.rejected = true;
+        book.upsert(second);
+        book.apply_event(&sample_event(
+            "delegation:t6",
+            "t1",
+            "t6",
+            TaskState::Queued,
+        ));
+        assert_eq!(
+            displayed(&book),
+            vec![
+                "delegation:t2",
+                "delegation:t3",
+                "delegation:t4",
+                "delegation:t5",
+                "delegation:t6",
+                "delegation:rejected-cy",
+                "delegation:rejected-dee",
+            ]
+        );
+        assert_eq!(book.accepted_count("t1"), 5);
         for mode in [Mode::Light, Mode::Dark] {
             let t = Skin::for_mode(mode);
             let ratio = contrast(t.palette.text2, t.palette.sunken);
