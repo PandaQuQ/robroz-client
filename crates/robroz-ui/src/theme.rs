@@ -362,6 +362,27 @@ pub struct Motion {
     pub note_visible_ms: u32,
 }
 
+/// Primary button fills for rest, hover and pressed states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryColors {
+    pub fill: Rgb,
+    pub hover: Rgb,
+    pub pressed: Rgb,
+}
+
+impl Skin {
+    /// Radius for a control that other skins draw as a pill or circle.
+    pub fn control_radius(&self, default: f32) -> f32 {
+        self.chrome
+            .and_then(|c| c.control_radius)
+            .unwrap_or(default)
+    }
+
+    pub fn primary_colors(&self) -> Option<PrimaryColors> {
+        self.chrome.and_then(|c| c.primary_colors)
+    }
+}
+
 /// Optional component geometry and fills supplied by a platform skin.
 /// The solid skin has none and keeps its original appearance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -386,6 +407,12 @@ pub struct Chrome {
     /// Draw the content pane as an elevated card on the navigation layer:
     /// `(margin, radius)`. `None` keeps the flush content pane.
     pub content_card: Option<(f32, f32)>,
+    /// Override for controls drawn as pills or circles by other skins.
+    pub control_radius: Option<f32>,
+    /// Primary button colours: (rest, hover, pressed).
+    pub primary_colors: Option<PrimaryColors>,
+    /// Pending draft tag colours: (text, background).
+    pub pending_tag: Option<(Rgb, Rgb)>,
     /// Stroke of an unselected radio circle. `None` keeps `border2`.
     pub radio_off: Option<Rgb>,
 }

@@ -144,7 +144,7 @@ fn round_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
             border: Border::default()
                 .width(t.stroke.card)
                 .color(color(t.palette.border))
-                .rounded(tok::MORE_BUTTON / 2.0),
+                .rounded(t.control_radius(tok::MORE_BUTTON / 2.0)),
             shadow: IcedShadow::default(),
             snap: false,
         }
@@ -181,7 +181,7 @@ pub fn capsule_style(t: Skin) -> impl Fn(&IcedTheme) -> container::Style {
         border: Border::default()
             .width(t.stroke.card)
             .color(color(t.palette.border))
-            .rounded(tok::TITLE_HEIGHT / 2.0),
+            .rounded(t.control_radius(tok::TITLE_HEIGHT / 2.0)),
         ..container::Style::default()
     }
 }
@@ -375,8 +375,21 @@ fn name_input_style(t: Skin) -> impl Fn(&IcedTheme, text_input::Status) -> text_
 }
 
 fn primary_style(t: Skin, alpha: f32) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
-    move |_, _| button::Style {
-        background: Some(faded(t.palette.accent_strong, alpha).into()),
+    move |_, status| button::Style {
+        background: Some(
+            faded(
+                match t.primary_colors() {
+                    Some(p) => match status {
+                        button::Status::Hovered => p.hover,
+                        button::Status::Pressed => p.pressed,
+                        _ => p.fill,
+                    },
+                    None => t.palette.accent_strong,
+                },
+                alpha,
+            )
+            .into(),
+        ),
         text_color: faded(t.palette.on_accent, alpha),
         border: Border::default().rounded(tok::NAME_RADIUS),
         shadow: IcedShadow::default(),

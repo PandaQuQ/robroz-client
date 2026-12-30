@@ -86,6 +86,16 @@ fn build(mode: Mode) -> Skin {
             },
             selected_pill: Some((3.0, 16.0, 2.0)),
             content_card: Some((6.0, 8.0)),
+            control_radius: Some(4.0),
+            primary_colors: Some(robroz_ui::theme::PrimaryColors {
+                fill: [0xb8, 0x4d, 0x1b],
+                hover: [0x9f, 0x42, 0x17],
+                pressed: [0x8f, 0x3c, 0x17],
+            }),
+            pending_tag: match mode {
+                Mode::Light => None,
+                Mode::Dark => Some(([0xf0, 0x91, 0x5f], [0x3a, 0x2a, 0x22])),
+            },
             radio_off: Some([0x8a, 0x85, 0x78]),
         }),
         mode,
@@ -131,9 +141,9 @@ fn fluent_palette(mode: Mode, mut p: Palette) -> Palette {
             p.control_hover = [0xee, 0xea, 0xe2];
             p.control_checked = [0xeb, 0xe6, 0xdc];
             p.toggle_off = [0xaa, 0xa3, 0x96];
-            // Primary actions: fill #c8551f, hover #b84d1b, pressed #9f4217.
-            p.accent_strong = [0xc8, 0x55, 0x1f];
-            p.accent_hover = [0xb8, 0x4d, 0x1b];
+            // Primary actions: fill #b84d1b, hover #9f4217, pressed #8f3c17.
+            p.accent_strong = [0xb8, 0x4d, 0x1b];
+            p.accent_hover = [0x9f, 0x42, 0x17];
             p.focus = tokens::BRAND_ORANGE;
         }
         Mode::Dark => {
@@ -147,9 +157,9 @@ fn fluent_palette(mode: Mode, mut p: Palette) -> Palette {
             p.border2 = [0x4a, 0x4a, 0x4a];
             p.divider = [0x33, 0x33, 0x33];
             p.control_hover = [0x26, 0x26, 0x26];
-            p.control_checked = [0x33, 0x33, 0x33];
-            p.accent_strong = [0xc8, 0x55, 0x1f];
-            p.accent_hover = [0xb8, 0x4d, 0x1b];
+            p.control_checked = [0x36, 0x32, 0x2c];
+            p.accent_strong = [0xb8, 0x4d, 0x1b];
+            p.accent_hover = [0x9f, 0x42, 0x17];
             p.focus = tokens::BRAND_ORANGE;
         }
     }
@@ -286,10 +296,10 @@ mod tests {
             assert_eq!(s.mode, mode);
             assert_eq!(s.material, MaterialKind::Mica);
             assert_eq!(s.palette.accent, [0xc8, 0x55, 0x1f]);
-            // Primary button fill is #c8551f per the Fluent review rules; own
-            // bubbles keep #b84d1b through `chat.own_bg`.
-            assert_eq!(s.palette.accent_strong, [0xc8, 0x55, 0x1f]);
-            assert_eq!(s.palette.accent_hover, [0xb8, 0x4d, 0x1b]);
+            // Primary button fill is #b84d1b; own
+            // bubbles keep #b84d1b through chat.own_bg.
+            assert_eq!(s.palette.accent_strong, [0xb8, 0x4d, 0x1b]);
+            assert_eq!(s.palette.accent_hover, [0x9f, 0x42, 0x17]);
             assert_eq!(s.chat.own_bg, [0xb8, 0x4d, 0x1b]);
             assert_eq!(s.palette.accent_pressed, [0x9f, 0x42, 0x17]);
             assert_eq!(s.palette.focus, [0xc8, 0x55, 0x1f]);
@@ -455,6 +465,38 @@ mod tests {
     }
 
     #[test]
+    fn review_round_controls_colours_and_pending_tag() {
+        assert_eq!(Skin::light().control_radius(999.0), 999.0);
+        assert!(Skin::light().primary_colors().is_none());
+        for mode in [Mode::Light, Mode::Dark] {
+            let s = skin(mode);
+            let c = s.chrome.unwrap();
+            assert_eq!(c.control_radius, Some(4.0));
+            assert_eq!(s.control_radius(999.0), 4.0);
+            assert_eq!(
+                c.primary_colors,
+                Some(robroz_ui::theme::PrimaryColors {
+                    fill: [0xb8, 0x4d, 0x1b],
+                    hover: [0x9f, 0x42, 0x17],
+                    pressed: [0x8f, 0x3c, 0x17],
+                })
+            );
+            match mode {
+                Mode::Light => {
+                    assert_eq!(s.palette.control_checked, [0xeb, 0xe6, 0xdc]);
+                    assert_eq!(c.pending_tag, None);
+                }
+                Mode::Dark => {
+                    assert_eq!(s.palette.control_checked, [0x36, 0x32, 0x2c]);
+                    let (fg, bg) = c.pending_tag.unwrap();
+                    assert_eq!((fg, bg), ([0xf0, 0x91, 0x5f], [0x3a, 0x2a, 0x22]));
+                    assert!(contrast_ratio(fg, bg) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shadows_present_in_both_modes() {
         for mode in [Mode::Light, Mode::Dark] {
             let s = skin(mode);
@@ -488,13 +530,27 @@ mod tests {
                     "secondary text contrast too low in {mode:?}: {ratio:.2}"
                 );
             }
-            // White text on accent_strong primary buttons / own bubbles.
-            let btn_ratio = contrast_ratio(s.palette.on_accent, s.palette.accent_strong);
-            // White on the #c8551f primary fill is 4.40:1 (large/bold UI text).
-            assert!(
-                btn_ratio >= 4.3,
-                "on_accent on accent_strong contrast too low: {btn_ratio:.2}"
-            );
+            // White text on primary buttons (rest, hover, pressed) and own bubbles.
+            let primary = s.primary_colors().expect("Fluent primary button colours");
+            for bg in [
+                s.palette.accent_strong,
+                s.palette.accent_hover,
+                primary.fill,
+                primary.hover,
+                primary.pressed,
+                s.chat.own_bg,
+            ] {
+                let btn_ratio = contrast_ratio(s.palette.on_accent, bg);
+                assert_ne!(
+                    bg,
+                    tokens::BRAND_ORANGE,
+                    "brand accent must not sit under white text"
+                );
+                assert!(
+                    btn_ratio >= 4.5,
+                    "on_accent contrast too low on {bg:?}: {btn_ratio:.2}"
+                );
+            }
         }
 
         // Light mode warning / accent_pressed (#9f4217) on warm cream and card surface.

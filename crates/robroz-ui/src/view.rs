@@ -1357,7 +1357,8 @@ fn btn_sized<'a>(
     } else {
         String::new()
     };
-    let visual = move |hovered: bool| -> Element<'a, Action> {
+    let visual_state = move |state: u8| -> Element<'a, Action> {
+        let hovered = state != 0;
         let mut content = row![]
             .spacing(t.metrics.check_gap)
             .align_y(Alignment::Center);
@@ -1397,7 +1398,17 @@ fn btn_sized<'a>(
         let c = t.palette;
         let (bg, border) = match look {
             Look::Primary => {
-                let fill = if hovered { c.accent_hover } else { c.accent };
+                let fill = if let Some(p) = t.primary_colors() {
+                    match state {
+                        0 => p.fill,
+                        1 => p.hover,
+                        _ => p.pressed,
+                    }
+                } else if hovered {
+                    c.accent_hover
+                } else {
+                    c.accent
+                };
                 (Some(faded(fill, alpha)), Border::default())
             }
             // Chat cards: ink on light, inverted on dark.
@@ -1440,11 +1451,15 @@ fn btn_sized<'a>(
             visual.into()
         }
     };
-    let shown: Element<'a, Action> = if enabled {
-        hover(visual(false), visual(true))
-    } else {
-        visual(false)
-    };
+    let visual = |hovered: bool| visual_state(u8::from(hovered));
+    let shown: Element<'a, Action> =
+        if enabled && matches!(look, Look::Primary) && t.primary_colors().is_some() {
+            crate::press_visual::press_visual(visual_state(0), visual_state(1), visual_state(2))
+        } else if enabled {
+            hover(visual(false), visual(true))
+        } else {
+            visual(false)
+        };
     let shown = if full {
         let pad_v = ((t.controls.touch_target - t.controls.button_h) / 2.0).max(0.0);
         button(shown)
@@ -1464,6 +1479,14 @@ fn btn_sized<'a>(
     } else {
         shown
     }
+}
+
+fn fluent_primary_fill(t: &Skin, status: button::Status) -> Option<crate::theme::Rgb> {
+    t.primary_colors().map(|p| match status {
+        button::Status::Hovered => p.hover,
+        button::Status::Pressed => p.pressed,
+        _ => p.fill,
+    })
 }
 
 fn draft_button<'a>(
@@ -5333,12 +5356,12 @@ fn mcp_capsule<'a>(
             button::Style {
                 background: Some(Background::Color(color(t.palette.text))),
                 text_color: color(t.palette.content),
-                border: Border::default().rounded(k::CAPSULE / 2.0),
+                border: Border::default().rounded(t.control_radius(k::CAPSULE / 2.0)),
                 ..button::Style::default()
             }
         } else {
             let mut st = float_button_style(t)(theme, status);
-            st.border.radius = (k::CAPSULE / 2.0).into();
+            st.border.radius = (t.control_radius(k::CAPSULE / 2.0)).into();
             st
         }
     })
@@ -5364,7 +5387,7 @@ fn mcp_connect_button<'a>(t: &Skin, on_press: Option<Action>) -> Element<'a, Act
     .padding(Padding::from([0.0, k::CAPSULE_PAD]))
     .style(move |theme, status| {
         let mut st = float_button_style(t)(theme, status);
-        st.border.radius = (k::CONNECT_H / 2.0).into();
+        st.border.radius = (t.control_radius(k::CONNECT_H / 2.0)).into();
         st
     });
     if let Some(a) = on_press {
@@ -6106,7 +6129,9 @@ fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
             border: Border {
                 color: color(t.palette.border2),
                 width: 1.0,
-                radius: (robroz_tokens::home::FLOAT_BTN / 2.0).into(),
+                radius: t
+                    .control_radius(robroz_tokens::home::FLOAT_BTN / 2.0)
+                    .into(),
             },
             ..button::Style::default()
         }
@@ -6490,7 +6515,7 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
     .spacing(6.0)
     .align_y(Alignment::Center);
     if home.active_tasks > 0 {
-        let badge_bg = color(t.palette.accent);
+        let badge_bg = color(t.primary_colors().map_or(t.palette.accent, |p| p.fill));
         let badge_fg = color(t.palette.on_accent);
         tasks_btn_row = tasks_btn_row.push(
             container(
@@ -7091,7 +7116,7 @@ fn composer_card_style(t: Skin) -> impl Fn(&IcedTheme) -> container::Style {
         border: Border::default()
             .width(t.stroke.card)
             .color(color(t.palette.border))
-            .rounded(t.chat.composer_radius),
+            .rounded(t.control_radius(t.chat.composer_radius)),
         ..container::Style::default()
     }
 }
@@ -7107,8 +7132,13 @@ fn composer_send_style(
     };
     let fill = faded(t.palette.accent_strong, alpha);
     let r = t.chat.composer_send / 2.0;
-    move |_, _| button::Style {
-        background: Some(fill.into()),
+    move |_, status| button::Style {
+        background: Some(
+            fluent_primary_fill(&t, status)
+                .filter(|_| can_send)
+                .map_or(fill, |v| faded(v, alpha))
+                .into(),
+        ),
         text_color: faded(t.palette.on_accent, alpha),
         border: Border::default().rounded(r),
         shadow: IcedShadow::default(),
@@ -8298,7 +8328,7 @@ fn compact_action_btn<'a>(
         border: Border {
             color: color(t.palette.border2),
             width: 1.0,
-            radius: 999.0.into(),
+            radius: t.control_radius(999.0).into(),
         },
         text_color: color(if enabled {
             t.palette.text2
@@ -8529,7 +8559,14 @@ where
                         )
                         .padding(Padding::from([1.0, 6.0]))
                         .style(move |_| container::Style {
-                            background: Some(color(t_copy.palette.accent).into()),
+                            background: Some(
+                                color(
+                                    t_copy
+                                        .primary_colors()
+                                        .map_or(t_copy.palette.accent, |p| p.fill),
+                                )
+                                .into(),
+                            ),
                             border: Border {
                                 radius: 999.0.into(),
                                 ..Border::default()
@@ -9316,9 +9353,13 @@ pub fn voice_composer_controls<'a>(
                     .into(),
                 ),
                 border: Border {
-                    color: color(skin.palette.accent_strong),
+                    color: color(if skin.primary_colors().is_some() {
+                        skin.palette.accent
+                    } else {
+                        skin.palette.accent_strong
+                    }),
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: skin.control_radius(8.0).into(),
                 },
                 text_color: color(skin.palette.text),
                 ..button::Style::default()
@@ -9349,9 +9390,15 @@ pub fn voice_composer_controls<'a>(
                     .padding([4, 10])
                     .style({
                         let skin = *t;
-                        move |_, _| button::Style {
-                            background: Some(color(skin.palette.accent_strong).into()),
-                            border: Border::default().rounded(8.0),
+                        move |_, status| button::Style {
+                            background: Some(
+                                color(
+                                    fluent_primary_fill(&skin, status)
+                                        .unwrap_or(skin.palette.accent_strong),
+                                )
+                                .into(),
+                            ),
+                            border: Border::default().rounded(skin.control_radius(8.0)),
                             text_color: color(skin.palette.on_accent),
                             ..button::Style::default()
                         }
@@ -9575,30 +9622,33 @@ pub fn webhook_secret_once_card<'a>(
             .wrapping(Wrapping::None),
     )
     .padding(Padding::from([6.0, 12.0]))
-    .style(move |_, _| button::Style {
-        background: Some(
-            color(if card.copied {
-                t_copy.palette.surface
-            } else {
-                t_copy.palette.accent_strong
-            })
-            .into(),
-        ),
-        border: Border {
-            color: color(if card.copied {
+    .style(move |_, status| {
+        let fill = fluent_primary_fill(&t_copy, status).unwrap_or(t_copy.palette.accent_strong);
+        button::Style {
+            background: Some(
+                color(if card.copied {
+                    t_copy.palette.surface
+                } else {
+                    fill
+                })
+                .into(),
+            ),
+            border: Border {
+                color: color(if card.copied {
+                    t_copy.status.done
+                } else {
+                    fill
+                }),
+                width: 1.0,
+                radius: t_copy.control_radius(8.0).into(),
+            },
+            text_color: color(if card.copied {
                 t_copy.status.done
             } else {
-                t_copy.palette.accent_strong
+                t_copy.palette.on_accent
             }),
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        text_color: color(if card.copied {
-            t_copy.status.done
-        } else {
-            t_copy.palette.on_accent
-        }),
-        ..button::Style::default()
+            ..button::Style::default()
+        }
     })
     .on_press(Action::TriggerSecretCopy);
 
@@ -9731,30 +9781,34 @@ pub fn routines_wave4_panel<'a>(
                 .wrapping(Wrapping::None),
         )
         .padding(Padding::from([5.0, 12.0]))
-        .style(move |_, _| button::Style {
-            background: Some(
-                color(if active {
-                    t_copy.palette.accent_strong
+        .style(move |_, status| {
+            let active_fill =
+                fluent_primary_fill(&t_copy, status).unwrap_or(t_copy.palette.accent_strong);
+            button::Style {
+                background: Some(
+                    color(if active {
+                        active_fill
+                    } else {
+                        t_copy.palette.surface
+                    })
+                    .into(),
+                ),
+                border: Border {
+                    color: color(if active {
+                        active_fill
+                    } else {
+                        t_copy.palette.border2
+                    }),
+                    width: 1.0,
+                    radius: t_copy.control_radius(999.0).into(),
+                },
+                text_color: color(if active {
+                    t_copy.palette.on_accent
                 } else {
-                    t_copy.palette.surface
-                })
-                .into(),
-            ),
-            border: Border {
-                color: color(if active {
-                    t_copy.palette.accent_strong
-                } else {
-                    t_copy.palette.border2
+                    t_copy.palette.text2
                 }),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            text_color: color(if active {
-                t_copy.palette.on_accent
-            } else {
-                t_copy.palette.text2
-            }),
-            ..button::Style::default()
+                ..button::Style::default()
+            }
         })
         .on_press(Action::RoutinesSwitchTab(tab))
         .into()
@@ -10634,15 +10688,19 @@ pub fn routine_proposal_card<'a>(
             )
             .width(Length::FillPortion(2))
             .height(Length::Fixed(btn_h))
-            .style(move |_, _| button::Style {
-                background: Some(color(t_copy.palette.accent_strong).into()),
-                border: Border {
-                    color: color(t_copy.palette.accent_strong),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                text_color: color(t_copy.palette.on_accent),
-                ..button::Style::default()
+            .style(move |_, status| {
+                let fill =
+                    fluent_primary_fill(&t_copy, status).unwrap_or(t_copy.palette.accent_strong);
+                button::Style {
+                    background: Some(color(fill).into()),
+                    border: Border {
+                        color: color(fill),
+                        width: 1.0,
+                        radius: t_copy.control_radius(8.0).into(),
+                    },
+                    text_color: color(t_copy.palette.on_accent),
+                    ..button::Style::default()
+                }
             })
             .on_press(Action::RoutineProposalAccept(card.id.clone()));
 
@@ -10697,8 +10755,13 @@ fn wave5_input_style(t: Skin) -> impl Fn(&IcedTheme, text_input::Status) -> text
 
 /// Circular radio indicator in brand vermilion (never system blue).
 pub(crate) fn radio_dot<'a>(t: Skin, selected: bool) -> Element<'a, Action> {
-    let outer_color = if selected {
+    let radio_on = if t.primary_colors().is_some() {
+        t.palette.accent
+    } else {
         t.palette.accent_strong
+    };
+    let outer_color = if selected {
+        radio_on
     } else {
         t.chrome
             .and_then(|c| c.radio_off)
@@ -10711,7 +10774,7 @@ pub(crate) fn radio_dot<'a>(t: Skin, selected: bool) -> Element<'a, Action> {
                 .height(Length::Fixed(8.0)),
         )
         .style(move |_| container::Style {
-            background: Some(color(t.palette.accent_strong).into()),
+            background: Some(color(radio_on).into()),
             border: Border {
                 radius: 999.0.into(),
                 ..Border::default()
@@ -11032,6 +11095,9 @@ pub fn group_settings_card<'a>(
         .style(move |_, st| {
             let alpha = if can_save { 1.0 } else { 0.45 };
             let base = match st {
+                _ if can_save && t_copy.primary_colors().is_some() => {
+                    fluent_primary_fill(&t_copy, st).unwrap()
+                }
                 button::Status::Pressed if can_save => t_copy.palette.accent_pressed,
                 _ => t_copy.palette.accent_strong,
             };
@@ -11039,7 +11105,7 @@ pub fn group_settings_card<'a>(
                 background: Some(faded(base, alpha).into()),
                 text_color: faded(t_copy.palette.on_accent, alpha),
                 border: Border {
-                    radius: 8.0.into(),
+                    radius: t_copy.control_radius(8.0).into(),
                     ..Border::default()
                 },
                 shadow: IcedShadow::default(),
@@ -11153,13 +11219,18 @@ pub fn draft_card<'a>(
     // Header: bot name + title + revision badge + status pill
     let rev_text = Key::DraftCardRevision.fill(&[&card.revision]);
     let status_key = crate::cards::v048::draft_status_key(card.status);
+    let pending_tag = t.chrome.and_then(|c| c.pending_tag);
     let status_pill_bg = match card.status {
-        robroz_contract::DraftStatus::Pending => faded(t.palette.accent_strong, 0.12),
+        robroz_contract::DraftStatus::Pending => {
+            pending_tag.map_or_else(|| faded(t.palette.accent_strong, 0.12), |(_, bg)| color(bg))
+        }
         robroz_contract::DraftStatus::Sent => faded(t.status.done, 0.14),
         robroz_contract::DraftStatus::Discarded => color(t.palette.border),
     };
     let status_pill_fg = match card.status {
-        robroz_contract::DraftStatus::Pending => color(t.palette.accent_pressed),
+        robroz_contract::DraftStatus::Pending => {
+            color(pending_tag.map_or(t.palette.accent_pressed, |(fg, _)| fg))
+        }
         robroz_contract::DraftStatus::Sent => color(t.status.done),
         robroz_contract::DraftStatus::Discarded => muted,
     };
