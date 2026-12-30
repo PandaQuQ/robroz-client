@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Fluent skin `robroz-skin-fluent` ([#67](https://github.com/PandaQuQ/robroz-client/pull/67)): the default on Windows, selectable with `--skin fluent` or `ROBROZ_SKIN`. Primary buttons use `#b84d1b` with white text at 4.5:1 or better; the brand color `#c8551f` is used only for the selection bar, radio buttons, switches and icons. The double Fluent focus ring and the font choices are approximated, because iced draws only a single 2px focus border.
+- Adwaita skin `robroz-skin-adwaita` ([#70](https://github.com/PandaQuQ/robroz-client/pull/70)): selectable with `--skin adwaita` (or `gnome`) or `ROBROZ_SKIN`, and the default on Linux when `XDG_CURRENT_DESKTOP` contains GNOME. Boxed lists for conversations and routines, a flat bold chat title and no system blue.
+- Admin users and tokens page (`contract-v0.4.9`; [#68](https://github.com/PandaQuQ/robroz-client/pull/68)): create users (409 `user_name_taken` shown under the name field), issue tokens, list them by `last4`, and revoke with a confirmation. The plaintext token is shown once in a dialog that only closes with 「我已保存」, is masked in `Debug` output and is zeroed when the dialog closes.
+- My tokens page (`contract-v0.4.10`; [#69](https://github.com/PandaQuQ/robroz-client/pull/69)): every signed-in user can list, create and revoke their own tokens. The token in use on this client is tagged 「本机」, revoking it asks for confirmation and signs the client out, and the page shows 「有效令牌 N / 20」 and disables creation at the limit (409 `token_limit_reached`).
+- Bro contacts (`contract-v0.4.11` / `contract-v0.4.12`; [#71](https://github.com/PandaQuQ/robroz-client/pull/71)): bro detail page with description, groups, routine count and runtime; per-user pin and hide preferences loaded in one request from `GET /api/bros/prefs`; owner-only pause and resume, pause or resume all of the owner's bros, copy and delete. A 409 `bro_paused` shows a banner with a resume button for the owner, and tasks closed with `canceledReason: "bro_deleted"` show as 「已取消（bot 已删除）」.
+- Delegation UI (`contract-v0.4.13`; [#73](https://github.com/PandaQuQ/robroz-client/pull/73)): parent task cards list their delegated child tasks with links to each child card and back, live from the group `delegation` events; a refused delegation (`delegation_not_accepted`) is shown in grey and not counted. The bro detail page has an owner-only switch for `acceptDelegationsFromOthers`, off by default.
+
+### Changed
+
+- Thread replies (`ThreadEvents`) are decoded one event at a time, so an unknown event type or a single bad event is skipped instead of failing the whole thread ([#73](https://github.com/PandaQuQ/robroz-client/pull/73)).
+- In Chinese, queued tasks are labelled 「排队中」 instead of 「排队」 ([#73](https://github.com/PandaQuQ/robroz-client/pull/73)).
+
+### Fixed
+
+- Windows and macOS builds failed with E0308 in `theme.rs` after the Adwaita skin landed ([#72](https://github.com/PandaQuQ/robroz-client/pull/72)).
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
