@@ -421,7 +421,6 @@ mod tests {
     }
 }
 
-
 /// A 20px broken-image icon, rasterized (not a font glyph): a rounded frame,
 /// a small sun, a mountain line broken in the middle, and a diagonal crack.
 pub fn broken_image<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
@@ -458,7 +457,13 @@ fn raster_broken_image(color: Color, px: u32) -> Vec<u8> {
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(skia_color(color));
         paint.anti_alias = true;
-        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
     let mut hills = tiny_skia::PathBuilder::new();
     hills.move_to(s * 0.16, s * 0.74);

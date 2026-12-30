@@ -991,6 +991,8 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::OptionBoardChosen => "已选：{0}",
         Key::OptionBoardChosenJoin => "、",
         Key::OptionBoardSubmit => "提交",
+        Key::OptionBoardMultiHint => "可多选",
+        Key::OptionBoardWaitOwner => "等 bro 的主人选择",
         Key::GalleryLoading => "加载中…",
         Key::HostFallbackTextRequired => ht::FALLBACK_TEXT_REQUIRED,
         Key::HostFallbackTextTooLong => ht::FALLBACK_TEXT_TOO_LONG,

@@ -937,6 +937,15 @@ pub trait CardApi: Send + Sync {
     /// Returns the updated `choice` event when the host sends it back.
     /// v0.4.14: `POST /api/option-boards/{id}/answer`. Returns the raw card
     /// event JSON so the caller can read its `component`.
+    /// v0.4.14: cards on the group's event list, used to refetch a board
+    /// after a 409.
+    fn group_cards(
+        &self,
+        _group_id: &str,
+    ) -> Result<Vec<robroz_ui::cards::v0414::ComponentCard>, ApiError> {
+        Ok(Vec::new())
+    }
+
     fn answer_option_board(&self, _id: &str, _answer: &[String]) -> Result<String, ApiError> {
         Err(ApiError::Status(501, String::new()))
     }
@@ -1727,6 +1736,27 @@ impl CardApi for HttpApi {
     fn answer_option_board(&self, id: &str, answer: &[String]) -> Result<String, ApiError> {
         let body = serde_json::json!({ "answer": answer }).to_string();
         self.post(&format!("/api/option-boards/{id}/answer"), Some(body))
+    }
+
+    fn group_cards(
+        &self,
+        group_id: &str,
+    ) -> Result<Vec<robroz_ui::cards::v0414::ComponentCard>, ApiError> {
+        let body = self.get(&format!(
+            "/api/groups/{group_id}/events?includeThreadReplies=true"
+        ))?;
+        let env: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+        Ok(env
+            .get("events")
+            .and_then(serde_json::Value::as_array)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter_map(robroz_ui::cards::v0414::read_card)
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     fn answer_choice(&self, id: &str, choice: &[String]) -> Result<Option<Event>, ApiError> {

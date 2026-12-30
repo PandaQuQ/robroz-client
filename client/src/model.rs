@@ -661,6 +661,18 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// v0.4.14: replace a gallery or option-board card in place by id.
+    pub fn replace_component(&mut self, fresh: robroz_ui::cards::v0414::ComponentCard) {
+        for (_, row, _) in self.rows.iter_mut() {
+            if let Row::Component(card) = row {
+                if card.id == fresh.id {
+                    *card = fresh;
+                    return;
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.rows.iter().map(|(_, row, _)| row)

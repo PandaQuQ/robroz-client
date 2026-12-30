@@ -19,6 +19,8 @@ use crate::i18n::{self, Key};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentCard {
     pub id: String,
+    /// The bro that posted the card. Only its owner may answer a board.
+    pub bot_id: String,
     pub bot_name: String,
     pub created_at: String,
     /// Set when the card is a reply in a thread.
@@ -52,6 +54,7 @@ pub fn read_card(raw: &Value) -> Option<ComponentCard> {
     let id = raw.get("id").and_then(Value::as_str)?.to_string();
     let s = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_string);
     let top_bot_name = s("botName");
+    let bot_id = card.bot_id().unwrap_or_default().to_string();
     let (bot_name, body) = match *card {
         Component::Gallery {
             bot_name,
@@ -79,6 +82,7 @@ pub fn read_card(raw: &Value) -> Option<ComponentCard> {
     };
     Some(ComponentCard {
         id,
+        bot_id,
         bot_name: top_bot_name.unwrap_or(bot_name),
         created_at: s("createdAt").unwrap_or_default(),
         thread_root_id: s("threadRootId"),
@@ -198,6 +202,35 @@ pub struct BoardUi {
     pub accepted: Option<Vec<String>>,
     /// Friendly error text from the last failed answer.
     pub error: Option<String>,
+    /// The host refused an answer with 403: lock the board.
+    pub read_only: bool,
+    /// The viewer is known not to be the bro's owner.
+    pub not_owner: bool,
+    /// The host answered 409: the board was already answered.
+    pub conflict: bool,
+}
+
+/// Whether the viewer owns the bro that posted a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ownership {
+    Owner,
+    NotOwner,
+    Unknown,
+}
+
+/// Compares the bro's owner user id with the signed-in user. Either side
+/// unknown means the ownership is unknown.
+pub fn ownership(me: Option<&str>, bro_owner: Option<&str>) -> Ownership {
+    match (me, bro_owner) {
+        (Some(me), Some(owner)) if !me.is_empty() && !owner.is_empty() => {
+            if me == owner {
+                Ownership::Owner
+            } else {
+                Ownership::NotOwner
+            }
+        }
+        _ => Ownership::Unknown,
+    }
 }
 
 impl BoardUi {
@@ -212,7 +245,12 @@ impl BoardUi {
     /// Starts sending `answer`. Returns false when an answer is in flight or
     /// already accepted.
     pub fn begin(&mut self, answer: Vec<String>) -> bool {
-        if self.submitting.is_some() || self.accepted.is_some() || answer.is_empty() {
+        if self.submitting.is_some()
+            || self.accepted.is_some()
+            || self.read_only
+            || self.not_owner
+            || answer.is_empty()
+        {
             return false;
         }
         self.submitting = Some(answer);
@@ -235,6 +273,10 @@ impl BoardUi {
             // The host does not say which option won. Lock the board without
             // claiming that this rejected answer was selected.
             self.accepted = Some(Vec::new());
+            self.conflict = true;
+        }
+        if status == 403 {
+            self.read_only = true;
         }
         self.error = Some(answer_error_text(status, code));
     }
@@ -262,6 +304,11 @@ fn locking_answer<'a>(card: &'a ComponentCard, ui: Option<&'a BoardUi>) -> Optio
     ui.and_then(|u| u.accepted.as_deref().or(u.submitting.as_deref()))
 }
 
+/// True when the viewer cannot answer this board (not the owner, or 403).
+pub fn board_read_only(card: &ComponentCard, ui: Option<&BoardUi>) -> bool {
+    !card.is_answered() && ui.is_some_and(|u| u.read_only || u.not_owner)
+}
+
 /// Per-option looks for a board.
 pub fn option_looks(card: &ComponentCard, ui: Option<&BoardUi>) -> Vec<(String, OptionLook)> {
     let ComponentBody::OptionBoard { options, .. } = &card.body else {
@@ -271,18 +318,22 @@ pub fn option_looks(card: &ComponentCard, ui: Option<&BoardUi>) -> Vec<(String, 
     options
         .iter()
         .map(|o| {
-            let look = match locked {
-                Some(chosen) => {
-                    if chosen.iter().any(|c| c == &o.id) {
-                        OptionLook::Chosen
-                    } else {
-                        OptionLook::Locked
+            let look = if locked.is_none() && board_read_only(card, ui) {
+                OptionLook::Locked
+            } else {
+                match locked {
+                    Some(chosen) => {
+                        if chosen.iter().any(|c| c == &o.id) {
+                            OptionLook::Chosen
+                        } else {
+                            OptionLook::Locked
+                        }
                     }
+                    None if ui.is_some_and(|u| u.picks.iter().any(|p| p == &o.id)) => {
+                        OptionLook::Picked
+                    }
+                    None => OptionLook::Open,
                 }
-                None if ui.is_some_and(|u| u.picks.iter().any(|p| p == &o.id)) => {
-                    OptionLook::Picked
-                }
-                None => OptionLook::Open,
             };
             (o.id.clone(), look)
         })
@@ -291,7 +342,7 @@ pub fn option_looks(card: &ComponentCard, ui: Option<&BoardUi>) -> Vec<(String, 
 
 /// True when the board no longer accepts answers.
 pub fn board_locked(card: &ComponentCard, ui: Option<&BoardUi>) -> bool {
-    locking_answer(card, ui).is_some()
+    locking_answer(card, ui).is_some() || board_read_only(card, ui)
 }
 
 /// Labels chosen, from the host answer or the local accepted answer.
@@ -447,7 +498,7 @@ mod tests {
         let mut denied = BoardUi::default();
         denied.begin(vec!["a".into()]);
         denied.finish_err(403, Some("not_bro_owner"));
-        assert!(!board_locked(&card, Some(&denied)));
+        assert!(board_locked(&card, Some(&denied)), "403 locks the board");
         assert!(denied.error.is_some());
 
         let mut conflict = BoardUi::default();
@@ -498,6 +549,114 @@ mod tests {
         assert!(follow_up_note(None).is_none());
         let _guard = scoped(Locale::Zh);
         assert_eq!(chosen_line(&["甲".into(), "乙".into()]), "已选：甲、乙");
+    }
+    fn multi_board(answer: Option<Vec<&str>>) -> Value {
+        let mut v = board(answer, false, None);
+        v["id"] = json!("ob-multi");
+        v["component"]["multi"] = json!(true);
+        v
+    }
+
+    #[test]
+    fn conflict_409_locks_then_refetched_answer_shows_chosen() {
+        let card = read_card(&board(None, false, None)).unwrap();
+        let mut ui = BoardUi::default();
+        assert!(ui.begin(vec!["a".into()]));
+        ui.finish_err(409, Some("option_board_already_answered"));
+        assert!(ui.conflict);
+        assert!(board_locked(&card, Some(&ui)));
+        assert!(shown_chosen_labels(&card, Some(&ui)).is_empty());
+        assert!(!ui.begin(vec!["c".into()]), "locked after 409");
+
+        // The refetch returns the re-pushed answered card.
+        let events = json!({"events": [gallery(1), board(Some(vec!["b"]), false, None)]});
+        let fresh = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(read_card)
+            .find(|c| c.id == card.id && c.is_answered())
+            .expect("answered copy");
+        assert_eq!(shown_chosen_labels(&fresh, Some(&ui)), vec!["方案乙"]);
+        let looks = option_looks(&fresh, Some(&ui));
+        assert_eq!(looks[1].1, OptionLook::Chosen);
+        assert_eq!(looks[0].1, OptionLook::Locked);
+        {
+            let _zh = scoped(Locale::Zh);
+            assert_eq!(chosen_line(&fresh.chosen_labels()), "已选：方案乙");
+        }
+
+        // A failed refetch leaves the board locked and muted.
+        assert!(board_locked(&card, Some(&ui)));
+    }
+
+    #[test]
+    fn non_owner_is_read_only_and_403_locks_when_unknown() {
+        let card = read_card(&board(None, false, None)).unwrap();
+        assert_eq!(card.bot_id, "bot-a");
+        assert_eq!(ownership(Some("u-me"), Some("u-me")), Ownership::Owner);
+        assert_eq!(
+            ownership(Some("u-me"), Some("u-other")),
+            Ownership::NotOwner
+        );
+        assert_eq!(ownership(None, Some("u-other")), Ownership::Unknown);
+        assert_eq!(ownership(Some("u-me"), None), Ownership::Unknown);
+
+        let mut known = BoardUi::default();
+        known.not_owner = ownership(Some("u-me"), Some("u-other")) == Ownership::NotOwner;
+        assert!(board_read_only(&card, Some(&known)));
+        assert!(board_locked(&card, Some(&known)));
+        assert!(option_looks(&card, Some(&known))
+            .iter()
+            .all(|(_, look)| *look == OptionLook::Locked));
+        assert!(!known.begin(vec!["a".into()]));
+
+        let mut unknown = BoardUi::default();
+        assert!(!board_locked(&card, Some(&unknown)));
+        assert!(unknown.begin(vec!["a".into()]));
+        unknown.finish_err(403, Some("not_bro_owner"));
+        assert!(unknown.read_only);
+        assert!(board_locked(&card, Some(&unknown)));
+        assert!(option_looks(&card, Some(&unknown))
+            .iter()
+            .all(|(_, look)| *look == OptionLook::Locked));
+
+        // An answered board still shows its answer to a non-owner.
+        let answered = read_card(&board(Some(vec!["b"]), false, None)).unwrap();
+        assert!(!board_read_only(&answered, Some(&known)));
+        assert_eq!(
+            option_looks(&answered, Some(&known))[1].1,
+            OptionLook::Chosen
+        );
+    }
+
+    #[test]
+    fn multi_select_toggles_and_needs_a_pick_to_submit() {
+        let card = read_card(&multi_board(None)).unwrap();
+        assert!(card.is_multi());
+        let mut ui = BoardUi::default();
+        assert!(ui.picks.is_empty(), "submit stays disabled with no pick");
+        ui.toggle("a");
+        ui.toggle("b");
+        assert_eq!(ui.picks, vec!["a".to_string(), "b".to_string()]);
+        let looks = option_looks(&card, Some(&ui));
+        assert_eq!(looks[0].1, OptionLook::Picked);
+        assert_eq!(looks[1].1, OptionLook::Picked);
+        ui.toggle("a");
+        assert_eq!(ui.picks, vec!["b".to_string()]);
+        assert!(ui.begin(ui.picks.clone()));
+        ui.finish_ok();
+        assert_eq!(shown_chosen_labels(&card, Some(&ui)), vec!["方案乙"]);
+
+        let answered = read_card(&multi_board(Some(vec!["a", "b"]))).unwrap();
+        let _zh = scoped(Locale::Zh);
+        assert_eq!(
+            chosen_line(&answered.chosen_labels()),
+            "已选：方案甲、方案乙"
+        );
+        assert_eq!(i18n::t(Key::OptionBoardMultiHint), "可多选");
+        assert_eq!(i18n::t(Key::OptionBoardSubmit), "提交");
+        assert_eq!(i18n::t(Key::OptionBoardWaitOwner), "等 bro 的主人选择");
     }
 }
 
@@ -648,6 +807,13 @@ mod view {
                         .size(t.type_.body)
                         .color(color(t.palette.text)),
                 );
+                if *multi && !card.is_answered() {
+                    col = col.push(
+                        text(i18n::t(Key::OptionBoardMultiHint))
+                            .size(t.type_.foot)
+                            .color(color(t.palette.text2)),
+                    );
+                }
                 col = col.push(option_list(&t, card, ui, options, *multi));
                 let labels = shown_chosen_labels(card, ui);
                 if !labels.is_empty() {
@@ -657,8 +823,19 @@ mod view {
                             .color(color(t.palette.text2)),
                     );
                 }
-                if let Some(err) = ui.and_then(|u| u.error.as_deref()) {
-                    col = col.push(text(err).size(t.type_.foot).color(color(t.palette.text)));
+                if ui.is_some_and(|u| u.not_owner) && !card.is_answered() {
+                    col = col.push(
+                        text(i18n::t(Key::OptionBoardWaitOwner))
+                            .size(t.type_.foot)
+                            .color(color(t.palette.text2)),
+                    );
+                } else if let Some(err) = ui.and_then(|u| u.error.as_deref()) {
+                    let c = if ui.is_some_and(|u| u.conflict) {
+                        t.palette.text2
+                    } else {
+                        t.palette.text
+                    };
+                    col = col.push(text(err).size(t.type_.foot).color(color(c)));
                 }
             }
         }
@@ -885,6 +1062,13 @@ mod view {
             let border_c = color(t.palette.border2);
             let surface = color(t.palette.surface);
             let sunken = color(t.palette.sunken);
+            // Dark sunken is almost the card colour; use a lighter muted fill
+            // so locked options read as muted, with secondary text >= 4.5:1.
+            let muted = if t.mode == crate::theme::Mode::Dark {
+                Color::from_rgb8(52, 56, 64)
+            } else {
+                sunken
+            };
             let mut b = button(content)
                 .padding(Padding::from([if touch(t) { 12.0 } else { 8.0 }, 12.0]))
                 .width(Length::Fill)
@@ -894,7 +1078,7 @@ mod view {
                     let (bg, bd, bw) = match look {
                         OptionLook::Chosen => (surface, accent, 2.0),
                         OptionLook::Picked => (sunken, accent, 1.0),
-                        OptionLook::Locked => (sunken, border_c, 1.0),
+                        OptionLook::Locked => (muted, border_c, 1.0),
                         OptionLook::Open => (if hovered { sunken } else { surface }, border_c, 1.0),
                     };
                     button::Style {

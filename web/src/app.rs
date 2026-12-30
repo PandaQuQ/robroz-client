@@ -93,6 +93,11 @@ pub enum Message {
     UiAction(Action),
     WindowResized(f32, f32),
     GroupsLoaded(Result<(Option<String>, Vec<GroupSummary>), ApiError>),
+    BrosLoaded(Result<Vec<robroz_contract::Bro>, ApiError>),
+    OptionBoardRefetched(
+        String,
+        Result<Vec<robroz_ui::cards::v0414::ComponentCard>, ApiError>,
+    ),
     EventsLoaded(String, Result<Vec<Event>, ApiError>),
     SayFinished(String, Result<(), ApiError>),
     ApprovalFinished(String, bool, Result<(), ApiError>),
@@ -125,6 +130,8 @@ pub struct App {
     conn_error: Option<Note>,
     live_connected: bool,
     me_id: Option<String>,
+    /// Bros from GET /api/bros, fetched once after connecting.
+    bros: Vec<robroz_contract::Bro>,
     groups: Vec<GroupSummary>,
     conversations: Conversations,
     active_group: Option<String>,
@@ -214,6 +221,7 @@ impl App {
             conn_error: None,
             live_connected: false,
             me_id: None,
+            bros: Vec::new(),
             groups: Vec::new(),
             conversations: Conversations::default(),
             active_group: None,
@@ -343,6 +351,44 @@ impl App {
         }
     }
 
+    fn group_of_component(&self, id: &str) -> Option<String> {
+        self.feeds.iter().find_map(|(g, feed)| {
+            feed.iter()
+                .any(|item| matches!(item, FeedItem::Component(c) if c.id == id))
+                .then(|| g.clone())
+        })
+    }
+
+    /// Marks option boards posted by a bro the signed-in user does not own,
+    /// so they show read-only from the start.
+    fn sync_board_owners(&mut self) {
+        use robroz_ui::cards::v0414::{ownership, ComponentBody, Ownership};
+        let me = self.me_id.clone();
+        let cards: Vec<(String, String)> = self
+            .feeds
+            .values()
+            .flatten()
+            .filter_map(|item| match item {
+                FeedItem::Component(c) if matches!(c.body, ComponentBody::OptionBoard { .. }) => {
+                    Some((c.id.clone(), c.bot_id.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, bot_id) in cards {
+            let owner = self
+                .bros
+                .iter()
+                .find(|b| b.id == bot_id)
+                .and_then(|b| b.owner_user_id.as_deref());
+            match ownership(me.as_deref(), owner) {
+                Ownership::NotOwner => self.board_ui.entry(id).or_default().not_owner = true,
+                Ownership::Owner => self.board_ui.entry(id).or_default().not_owner = false,
+                Ownership::Unknown => {}
+            }
+        }
+    }
+
     fn api(&self) -> WebApi {
         WebApi::new(
             self.host_input.clone(),
@@ -466,6 +512,12 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_message(message);
+        self.sync_board_owners();
+        task
+    }
+
+    fn update_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::HostChanged(v) => {
                 self.host_input = v;
@@ -551,18 +603,48 @@ impl App {
                 self.me_id = me_id;
                 self.groups = groups;
                 self.sync_conversations();
+                let bros_api = self.api();
+                let bros_task = Task::perform(
+                    async move { bros_api.get_bros().await },
+                    Message::BrosLoaded,
+                );
                 let first = self.groups.first().map(|g| g.id.clone());
                 self.active_group = first.clone();
                 if let Some(gid) = first {
                     let api = self.api();
                     let gid_clone = gid.clone();
-                    Task::perform(
-                        async move { api.get_events(&gid_clone).await },
-                        move |res| Message::EventsLoaded(gid.clone(), res),
-                    )
+                    Task::batch([
+                        bros_task,
+                        Task::perform(
+                            async move { api.get_events(&gid_clone).await },
+                            move |res| Message::EventsLoaded(gid.clone(), res),
+                        ),
+                    ])
                 } else {
-                    Task::none()
+                    bros_task
                 }
+            }
+            Message::BrosLoaded(result) => {
+                if let Ok(bros) = result {
+                    self.bros = bros;
+                    self.sync_board_owners();
+                }
+                Task::none()
+            }
+            Message::OptionBoardRefetched(card, result) => {
+                if let Ok(cards) = result {
+                    if let Some(fresh) = cards.into_iter().find(|c| c.id == card && c.is_answered())
+                    {
+                        for feed in self.feeds.values_mut() {
+                            if let Some(slot) = feed.iter_mut().find(
+                                |item| matches!(item, FeedItem::Component(c) if c.id == fresh.id),
+                            ) {
+                                *slot = FeedItem::Component(fresh.clone());
+                            }
+                        }
+                    }
+                }
+                Task::none()
             }
             Message::GroupsLoaded(Err(err)) => {
                 self.connecting = false;
@@ -599,9 +681,18 @@ impl App {
                             _ => (0, None),
                         };
                         self.board_ui
-                            .entry(card)
+                            .entry(card.clone())
                             .or_default()
                             .finish_err(status, code.as_deref());
+                        if status == 409 {
+                            if let Some(group) = self.group_of_component(&card) {
+                                let api = self.api();
+                                return Task::perform(
+                                    async move { api.get_cards(&group).await },
+                                    move |res| Message::OptionBoardRefetched(card.clone(), res),
+                                );
+                            }
+                        }
                     }
                 }
                 Task::none()

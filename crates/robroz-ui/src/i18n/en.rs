@@ -1956,6 +1956,10 @@ pub(super) fn text(key: Key) -> &'static str {
         // Needs UI review.
         Key::OptionBoardSubmit => "Submit",
         // Needs UI review.
+        Key::OptionBoardMultiHint => "Select one or more",
+        // Needs UI review.
+        Key::OptionBoardWaitOwner => "Waiting for the owner of this bro to choose.",
+        // Needs UI review.
         Key::GalleryLoading => "Loading…",
         // Needs UI review.
         Key::HostFallbackTextRequired => "The card's plain-text fallback cannot be empty",

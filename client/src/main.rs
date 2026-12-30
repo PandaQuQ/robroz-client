@@ -364,6 +364,11 @@ enum Message {
         image_id: String,
         result: Result<Vec<u8>, String>,
     },
+    /// v0.4.14: cards fetched again after an option board answered 409.
+    OptionBoardRefetched {
+        card: String,
+        result: Result<Vec<robroz_ui::cards::v0414::ComponentCard>, api::ApiError>,
+    },
     ImageFetched {
         attachment_id: String,
         result: Result<Vec<u8>, ApiError>,
@@ -5110,6 +5115,80 @@ impl App {
         }
     }
 
+    /// Marks option boards posted by a bro the signed-in user does not own,
+    /// so they show read-only from the start. Unknown ownership changes nothing.
+    fn sync_board_owners(&mut self) {
+        use robroz_ui::cards::v0414::{ownership, ComponentBody, Ownership};
+        let me = self.me.as_ref().map(|m| m.id.clone());
+        let mut cards: Vec<(String, String)> = Vec::new();
+        for feed in self.feeds.values() {
+            for (row, _) in feed.items() {
+                if let model::Row::Component(c) = row {
+                    if matches!(c.body, ComponentBody::OptionBoard { .. }) {
+                        cards.push((c.id.clone(), c.bot_id.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(d) = &self.thread {
+            for c in &d.components {
+                if matches!(c.body, ComponentBody::OptionBoard { .. }) {
+                    cards.push((c.id.clone(), c.bot_id.clone()));
+                }
+            }
+        }
+        for (id, bot_id) in cards {
+            let owner = self
+                .bros
+                .iter()
+                .find(|b| b.id == bot_id)
+                .and_then(|b| b.owner_user_id.as_deref());
+            let not_owner = ownership(me.as_deref(), owner) == Ownership::NotOwner;
+            let ui = self.board_ui.entry(id).or_default();
+            if ui.not_owner != not_owner && (not_owner || owner.is_some()) {
+                ui.not_owner = not_owner;
+            }
+        }
+    }
+
+    /// After a 409, fetch the answered copy of the board from the thread
+    /// endpoint (thread cards) or the group event list.
+    fn refetch_option_board(&self, card: String) -> Task<Message> {
+        let thread = self.thread.as_ref().and_then(|d| {
+            d.components
+                .iter()
+                .any(|c| c.id == card)
+                .then(|| (d.group_id.clone(), d.root_message_id.clone()))
+        });
+        let group = self.group_of_component(&card);
+        if thread.is_none() && group.is_none() {
+            return Task::none();
+        }
+        let job = call(&self.api, move |api| match thread {
+            Some((group, root)) => api
+                .get_thread_page(&group, &root, None, None)
+                .map(|page| page.components),
+            None => api.group_cards(&group.unwrap_or_default()),
+        });
+        Task::perform(job, move |result| Message::OptionBoardRefetched {
+            card: card.clone(),
+            result,
+        })
+    }
+
+    /// Puts a re-read card in place of the one with the same id, in the
+    /// main feeds and in the open thread drawer.
+    fn replace_component(&mut self, fresh: robroz_ui::cards::v0414::ComponentCard) {
+        for feed in self.feeds.values_mut() {
+            feed.replace_component(fresh.clone());
+        }
+        if let Some(d) = self.thread.as_mut() {
+            if let Some(slot) = d.components.iter_mut().find(|c| c.id == fresh.id) {
+                *slot = fresh;
+            }
+        }
+    }
+
     fn answer_option_board(&mut self, card: String, options: Vec<String>) -> Task<Message> {
         if !self
             .board_ui
@@ -5139,6 +5218,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_message(message);
+        self.sync_board_owners();
         Task::batch([task, self.load_component_images()])
     }
 
@@ -6120,8 +6200,19 @@ impl App {
                         .entry(card.clone())
                         .or_default()
                         .finish_err(status, code);
+                    if status == 409 {
+                        return self.refetch_option_board(card);
+                    }
                 }
             },
+            Message::OptionBoardRefetched { card, result } => {
+                if let Ok(cards) = result {
+                    if let Some(fresh) = cards.into_iter().find(|c| c.id == card && c.is_answered())
+                    {
+                        self.replace_component(fresh);
+                    }
+                }
+            }
             Message::ComponentImageFetched { image_id, result } => match result {
                 Ok(bytes) => {
                     self.component_images

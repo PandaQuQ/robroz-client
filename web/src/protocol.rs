@@ -263,6 +263,30 @@ impl WebApi {
         self.request_text("POST", &path, Some(&payload)).await
     }
 
+    /// v0.4.14: bros visible to the caller, with their owner user ids.
+    pub async fn get_bros(&self) -> Result<Vec<robroz_contract::Bro>, ApiError> {
+        let body = self.request_text("GET", "/api/bros", None).await?;
+        let parsed: robroz_contract::Bros =
+            serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+        Ok(parsed.bros)
+    }
+
+    /// v0.4.14: cards on the group's event list, to refetch a board after 409.
+    pub async fn get_cards(
+        &self,
+        group_id: &str,
+    ) -> Result<Vec<robroz_ui::cards::v0414::ComponentCard>, ApiError> {
+        let path = format!("/api/groups/{group_id}/events");
+        let body = self.request_text("GET", &path, None).await?;
+        let env: RawEventsEnvelope =
+            serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+        Ok(env
+            .events
+            .iter()
+            .filter_map(robroz_ui::cards::v0414::read_card)
+            .collect())
+    }
+
     /// v0.4.14: fetch a gallery image with the Authorization header, never
     /// putting the token in the URL.
     pub async fn fetch_image_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
