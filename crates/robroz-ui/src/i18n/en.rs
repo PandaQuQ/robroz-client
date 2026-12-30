@@ -1787,7 +1787,7 @@ pub(super) fn text(key: Key) -> &'static str {
         // Needs UI review.
         Key::BroPausedBadge => "Paused",
         // Needs UI review.
-        Key::BroPinnedBadge => "Pinned",
+        Key::BroRoutinesTitle => "Routines",
         // Needs UI review.
         Key::BroPinBtn => "Pin",
         // Needs UI review.

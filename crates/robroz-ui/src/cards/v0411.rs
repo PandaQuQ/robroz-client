@@ -45,6 +45,8 @@ pub struct BroDetailState {
     pub copy_confirm: bool,
     pub delete_confirm: bool,
     pub delete_error: Option<String>,
+    /// Fake screenshot knob: start this page scrolled to the bottom.
+    pub screenshot_bottom: bool,
 }
 
 impl BroDetailState {
@@ -63,6 +65,7 @@ impl BroDetailState {
             copy_confirm: false,
             delete_confirm: false,
             delete_error: None,
+            screenshot_bottom: false,
         }
     }
 
@@ -266,6 +269,25 @@ impl BroContactsState {
         if self.detail.as_ref().is_some_and(|d| d.bot_id == bot_id) {
             self.detail = None;
         }
+    }
+}
+
+pub const DELETE_RED: [u8; 3] = [0xb3, 0x26, 0x1e];
+pub const DELETE_RED_HOVER: [u8; 3] = [0x9a, 0x1f, 0x18];
+
+pub fn pin_button_label(pinned: bool) -> Key {
+    if pinned {
+        Key::BroUnpinBtn
+    } else {
+        Key::BroPinBtn
+    }
+}
+
+pub fn hide_button_label(hidden: bool) -> Key {
+    if hidden {
+        Key::BroUnhideBtn
+    } else {
+        Key::BroHideBtn
     }
 }
 
@@ -485,5 +507,50 @@ mod tests {
         d.start_edit_description(true);
         d.edit_description(over);
         assert_eq!(d.desc_error.as_deref(), Some("简介不能超过 500 个字符"));
+    }
+    #[test]
+    fn detail_buttons_toggle_pinned_and_hidden_labels() {
+        let _zh = i18n::scoped(i18n::Locale::Zh);
+        let mut s = BroContactsState::default();
+        assert_eq!(i18n::t(pin_button_label(s.is_pinned("bot-a"))), "置顶");
+        assert_eq!(i18n::t(hide_button_label(s.is_hidden("bot-a"))), "隐藏");
+        s.apply_prefs(BroPrefs {
+            bot_id: "bot-a".into(),
+            pinned: true,
+            hidden: true,
+        });
+        assert_eq!(i18n::t(pin_button_label(s.is_pinned("bot-a"))), "取消置顶");
+        assert_eq!(i18n::t(hide_button_label(s.is_hidden("bot-a"))), "取消隐藏");
+        s.apply_prefs(BroPrefs {
+            bot_id: "bot-a".into(),
+            pinned: false,
+            hidden: false,
+        });
+        assert_eq!(i18n::t(pin_button_label(s.is_pinned("bot-a"))), "置顶");
+        assert_eq!(i18n::t(hide_button_label(s.is_hidden("bot-a"))), "隐藏");
+    }
+
+    #[test]
+    fn delete_confirmation_white_text_has_sufficient_contrast() {
+        for bg in [DELETE_RED, DELETE_RED_HOVER] {
+            assert!(super::super::status::contrast([255, 255, 255], bg) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn chinese_labels_use_full_width_parentheses_without_inner_spaces() {
+        let _zh = i18n::scoped(i18n::Locale::Zh);
+        for value in [
+            i18n::t(Key::TaskCanceledBroDeleted).to_string(),
+            Key::SidebarShowHidden.fill(&[&1]),
+            Key::SidebarHideHidden.fill(&[&1]),
+        ] {
+            assert!(value.contains('（') && value.ends_with('）'), "{value}");
+            assert!(!value.contains('(') && !value.contains(')'), "{value}");
+            assert!(!value.contains("（ ") && !value.contains(" ）"), "{value}");
+        }
+        assert_eq!(Key::SidebarShowHidden.fill(&[&1]), "显示已隐藏（1）");
+        assert_eq!(Key::BroRoutinesCount.fill(&[&0]), "0 个");
+        assert_eq!(i18n::t(Key::BroRoutinesTitle), "定时任务");
     }
 }

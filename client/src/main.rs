@@ -1763,7 +1763,10 @@ impl App {
                 }
                 Task::none()
             }
-            Some("bro-detail") | Some("bro-copy") | Some("bro-delete") => {
+            Some("bro-detail")
+            | Some("bro-detail-owner")
+            | Some("bro-copy")
+            | Some("bro-delete") => {
                 let variant = std::env::var("ROBROZ_PAGE").unwrap_or_default();
                 let bot_id = "bot-ada".to_string();
                 self.avatar_bro = Some(bot_id.clone());
@@ -1773,7 +1776,9 @@ impl App {
                 if let Ok(det) = self.api.bro_detail(&bot_id) {
                     d.on_loaded(det);
                 }
-                if variant == "bro-copy" {
+                if variant == "bro-detail-owner" {
+                    d.screenshot_bottom = true;
+                } else if variant == "bro-copy" {
                     d.open_copy_confirm(true);
                 } else if variant == "bro-delete" {
                     d.open_delete_confirm(true);
@@ -7283,6 +7288,7 @@ impl App {
                     | Page::About
                     | Page::Routines
                     | Page::ReviewRules
+                    | Page::Tasks
             );
             if !self.host_state().shows_sidebar() || (self.narrow_open && own_back) {
                 layer(t, self.page_view(&t))
@@ -8451,6 +8457,19 @@ impl App {
                 );
             }
         }
+        if let Some(prompt) = self.bro_contacts.paused_prompts.get(id) {
+            south = south.push(
+                container(view::paused_prompt_banner(t, id.to_string(), prompt).map(Message::Ui))
+                    .width(Fill)
+                    .center_x(Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: side,
+                        bottom: 4.0,
+                        left: side,
+                    }),
+            );
+        }
         south = south.push(
             container(
                 row![
@@ -8475,19 +8494,6 @@ impl App {
                 left: side,
             }),
         );
-        if let Some(prompt) = self.bro_contacts.paused_prompts.get(id) {
-            south = south.push(
-                container(view::paused_prompt_banner(t, id.to_string(), prompt).map(Message::Ui))
-                    .width(Fill)
-                    .center_x(Fill)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: side,
-                        bottom: 4.0,
-                        left: side,
-                    }),
-            );
-        }
         south = south.push(
             container(
                 view::composer(

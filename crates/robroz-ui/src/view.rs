@@ -1206,10 +1206,24 @@ fn approval_footnote_view<'a, M: 'a>(t: &Skin, foot: status::ApprovalFootnote) -
     r.spacing(t.controls.button_gap).into()
 }
 
+/// Keep Chinese punctuation in the same CJK font as the surrounding text.
+/// Linux's generic fallback can pick a different font for full-width brackets.
+fn chinese_punctuation_font() -> Font {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if crate::i18n::locale() == crate::i18n::Locale::Zh {
+        return Font::with_name("Noto Sans CJK SC");
+    }
+    regular()
+}
+
 pub(crate) fn tag<'a, M: 'a>(t: &Skin, label: &'static str, fg: Rgb) -> Element<'a, M> {
     let border = t.palette.border2;
     let (bw, r) = (t.stroke.tag, t.radii.tag);
-    container(text(label).size(t.type_.tag).color(color(fg)))
+    let mut label_text = text(label).size(t.type_.tag).color(color(fg));
+    if crate::i18n::locale() == crate::i18n::Locale::Zh && label.contains('（') {
+        label_text = label_text.font(chinese_punctuation_font());
+    }
+    container(label_text)
         .padding(Padding::from([0.0, t.metrics.tag_pad_h]))
         .height(Length::Fixed(t.metrics.tag_height))
         .align_y(Alignment::Center)
@@ -3828,7 +3842,11 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
                         } else {
                             Font::DEFAULT
                         })
-                        .color(color(t.palette.text)),
+                        .color(color(if canceled_label.is_some() {
+                            t.palette.text3
+                        } else {
+                            t.palette.text
+                        })),
                     {
                         let mut meta = row![
                             text(task.group_name.as_str())
@@ -5992,7 +6010,6 @@ fn conversation_row<'a>(
     t: &Skin,
     c: &'a Conversation,
     selected: bool,
-    pinned: bool,
     paused: bool,
     now: i64,
     width: f32,
@@ -6024,7 +6041,19 @@ fn conversation_row<'a>(
         .width(Length::Fixed(h::ROW_FACE_W))
         .align_x(Alignment::Center);
     let body_w = width - 2.0 * ROW_PAD_H - ROW_GAP - h::ROW_FACE_W;
-    let name = conversations::fit(&c.name, units_in(t, body_w - TIME_W, h::ROW_NAME));
+    let compact_paused = paused && width < 320.0;
+    let paused_w =
+        if !paused || (compact_paused && t.chrome.map_or(h::ROW, |c| c.conversation_h) >= 60.0) {
+            0.0
+        } else if crate::i18n::locale() == crate::i18n::Locale::Zh {
+            50.0
+        } else {
+            62.0
+        };
+    let name = conversations::fit(
+        &c.name,
+        units_in(t, body_w - TIME_W - paused_w, h::ROW_NAME),
+    );
     let truncated = name != c.name;
     let has_preview = conversations::has_preview(c);
     let preview = conversations::fit(
@@ -6040,6 +6069,7 @@ fn conversation_row<'a>(
     if c.unread > 0 {
         time_col = time_col.push(unread_dot(t));
     }
+    let mut paused_below: Option<Element<'a, Action>> = None;
     let mut name_row = row![text(name)
         .size(h::ROW_NAME)
         .font(bold())
@@ -6047,63 +6077,48 @@ fn conversation_row<'a>(
         .color(color(t.palette.text)),]
     .spacing(5)
     .align_y(Alignment::Center);
-    let mut badges: Vec<Element<'a, Action>> = Vec::new();
-    if pinned {
-        badges.push(tag(t, Key::BroPinnedBadge.as_str(), t.palette.text3));
-    }
     if paused {
         let warn = admin_warning_color(t);
-        badges.push(
-            container(
-                text(Key::BroPausedBadge)
-                    .size(10.5)
-                    .color(warn)
-                    .wrapping(Wrapping::None),
-            )
-            .padding(Padding::from([1.0, 5.0]))
-            .style(move |_| container::Style {
-                border: Border {
-                    color: warn,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..container::Style::default()
-            })
-            .into(),
-        );
-    }
-    // The desktop sidebar is only 220px wide: badges go on the second line
-    // there so the name and time do not clip them.
-    let badges_below = width < 320.0 && !badges.is_empty();
-    let mut preview_row = row![].spacing(5).align_y(Alignment::Center);
-    let badge_w = (if pinned { 38.0 } else { 0.0 }) + (if paused { 56.0 } else { 0.0 });
-    for badge in badges {
-        if badges_below {
-            preview_row = preview_row.push(badge);
+        let badge = container(
+            text(Key::BroPausedBadge)
+                .size(10.5)
+                .color(warn)
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::from([0.0, 4.0]))
+        .style(move |_| container::Style {
+            border: Border {
+                color: warn,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        });
+        if compact_paused && t.chrome.map_or(h::ROW, |c| c.conversation_h) >= 60.0 {
+            paused_below = Some(badge.into());
         } else {
             name_row = name_row.push(badge);
         }
     }
+    let separate_paused = paused_below.is_some();
     let top = row![container(name_row).width(Fill).clip(true), time_col,]
         .spacing(6)
         // No preview: the name sits on the row's centre line, no empty line
         // below it.
-        .align_y(if has_preview || badges_below {
+        .align_y(if has_preview {
             Alignment::Start
         } else {
             Alignment::Center
         });
     let mut body = column![top].spacing(2).width(Fill).clip(true);
-    if has_preview || badges_below {
-        let preview = if badges_below {
-            conversations::fit(
-                c.preview.as_deref().unwrap_or_default(),
-                units_in(t, (body_w - badge_w).max(0.0), h::ROW_PREVIEW),
-            )
-        } else {
-            preview
-        };
-        preview_row = preview_row.push(
+    if let Some(badge) = paused_below {
+        body = body.push(badge);
+    }
+    if separate_paused {
+        body = body.spacing(0);
+    }
+    if has_preview {
+        body = body.push(
             container(
                 text(preview)
                     .size(h::ROW_PREVIEW)
@@ -6113,7 +6128,6 @@ fn conversation_row<'a>(
             .width(Fill)
             .clip(true),
         );
-        body = body.push(container(preview_row).width(Fill).clip(true));
     }
     let row_h = t.chrome.map_or(h::ROW, |c| c.conversation_h);
     let body: Element<'a, Action> = if t.chrome.is_some() {
@@ -6733,7 +6747,6 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
                 t,
                 c,
                 home.selected == Some(c.group_id.as_str()),
-                home.pinned_groups.contains(&c.group_id),
                 home.paused_groups.contains(&c.group_id),
                 home.now,
                 home.width,
@@ -6748,10 +6761,15 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
         };
         rows = rows.push(
             container(
-                button(text(lbl).size(12.0).color(color(t.palette.text3)))
-                    .padding(Padding::from([4.0, 10.0]))
-                    .style(nav_button_style(*t, false))
-                    .on_press(Action::SidebarToggleHidden),
+                button(
+                    text(lbl)
+                        .size(12.0)
+                        .font(chinese_punctuation_font())
+                        .color(color(t.palette.text3)),
+                )
+                .padding(Padding::from([4.0, 10.0]))
+                .style(nav_button_style(*t, false))
+                .on_press(Action::SidebarToggleHidden),
             )
             .width(Fill)
             .padding(Padding::from([4.0, 8.0])),
@@ -7970,28 +7988,50 @@ pub struct GroupProfile<'a> {
 }
 
 pub(crate) fn bro_avatar_row<'a>(t: &Skin, scale: f32) -> Element<'a, Action> {
-    use robroz_tokens::home as h;
-    let t_copy = *t;
-    container(profile_card_row(
+    bro_profile_link(
         t,
         crate::icons::Glyph::Pencil,
         Key::AvatarTitle.into(),
         String::new(),
         scale,
-        Some(Action::AvatarPageOpen),
-    ))
-    .width(Fill)
-    .max_width(h::PROFILE_CARD_MAX)
-    .style(move |_| container::Style {
-        background: Some(color(t_copy.palette.surface).into()),
-        border: Border {
-            color: color(t_copy.palette.border2),
-            width: 1.0,
-            radius: h::CARD_R.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
+        Action::AvatarPageOpen,
+    )
+}
+
+pub(crate) fn bro_routines_row<'a>(t: &Skin, count: u64, scale: f32) -> Element<'a, Action> {
+    bro_profile_link(
+        t,
+        crate::icons::Glyph::Routines,
+        Key::BroRoutinesTitle.into(),
+        Key::BroRoutinesCount.fill(&[&count]),
+        scale,
+        Action::OpenRoutines,
+    )
+}
+
+fn bro_profile_link<'a>(
+    t: &Skin,
+    glyph: crate::icons::Glyph,
+    title: String,
+    value: String,
+    scale: f32,
+    on: Action,
+) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let t_copy = *t;
+    container(profile_card_row(t, glyph, title, value, scale, Some(on)))
+        .width(Fill)
+        .max_width(h::PROFILE_CARD_MAX)
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: color(t_copy.palette.border2),
+                width: 1.0,
+                radius: h::CARD_R.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn profile_card_row<'a>(

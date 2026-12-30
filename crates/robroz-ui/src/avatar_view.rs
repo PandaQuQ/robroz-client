@@ -776,8 +776,8 @@ pub fn bro_profile_page<'a>(
     let warn = crate::view::admin_warning_color(&t_copy);
     let det = detail.and_then(|d| d.detail.as_ref());
     let paused = det.map_or(is_paused, |d| d.paused);
-    let is_pinned = det.map_or(pinned, |d| d.pinned);
-    let is_hidden = det.map_or(hidden, |d| d.hidden);
+    let is_pinned = pinned;
+    let is_hidden = hidden;
     let busy = detail.and_then(|d| d.busy);
 
     let mut name_row = row![text(name.to_string())
@@ -857,12 +857,7 @@ pub fn bro_profile_page<'a>(
     let prefs_row = row![
         crate::view::admin_outline_btn(
             t_copy,
-            crate::i18n::t(if is_pinned {
-                Key::BroUnpinBtn
-            } else {
-                Key::BroPinBtn
-            })
-            .to_string(),
+            crate::i18n::t(crate::cards::v0411::pin_button_label(is_pinned)).to_string(),
             color(t_copy.palette.text),
             color(t_copy.palette.border2),
             busy.is_none(),
@@ -870,12 +865,7 @@ pub fn bro_profile_page<'a>(
         ),
         crate::view::admin_outline_btn(
             t_copy,
-            crate::i18n::t(if is_hidden {
-                Key::BroUnhideBtn
-            } else {
-                Key::BroHideBtn
-            })
-            .to_string(),
+            crate::i18n::t(crate::cards::v0411::hide_button_label(is_hidden)).to_string(),
             color(t_copy.palette.text),
             color(t_copy.palette.border2),
             busy.is_none(),
@@ -979,16 +969,10 @@ pub fn bro_profile_page<'a>(
 
     // Groups & routine count card (visible to everyone).
     if let Some(d) = det {
-        let mut info_col = column![row![
-            text(Key::BroGroupsTitle)
-                .size(13.0)
-                .font(bold())
-                .color(color(t_copy.palette.text)),
-            iced::widget::Space::new().width(Fill),
-            text(Key::BroRoutinesCount.fill(&[&d.routine_count]))
-                .size(12.0)
-                .color(color(t_copy.palette.text2)),
-        ]
+        let mut info_col = column![row![text(Key::BroGroupsTitle)
+            .size(13.0)
+            .font(bold())
+            .color(color(t_copy.palette.text)),]
         .align_y(Alignment::Center)
         .width(Fill),]
         .spacing(8)
@@ -1024,6 +1008,17 @@ pub fn bro_profile_page<'a>(
             info_col = info_col.push(chips.wrap());
         }
         col = col.push(card_box(info_col.into()));
+        col = col.push(
+            container(crate::view::bro_routines_row(t, d.routine_count, scale))
+                .width(Fill)
+                .center_x(Fill)
+                .padding(Padding {
+                    top: 12.0,
+                    left: h::PROFILE_SIDE,
+                    right: h::PROFILE_SIDE,
+                    bottom: 0.0,
+                }),
+        );
     }
 
     if is_owner {
@@ -1082,6 +1077,7 @@ pub fn bro_profile_page<'a>(
                 Action::BroPause(bot_id.to_string()),
             )
         };
+        let danger = crate::view::color(crate::cards::v0411::DELETE_RED);
         let actions_row = row![
             pause_btn,
             crate::view::admin_outline_btn(
@@ -1091,14 +1087,6 @@ pub fn bro_profile_page<'a>(
                 color(t_copy.palette.border2),
                 busy.is_none(),
                 Action::BroCopyAsk,
-            ),
-            crate::view::admin_outline_btn(
-                t_copy,
-                crate::i18n::t(Key::BroDeleteBtn).to_string(),
-                warn,
-                warn,
-                busy.is_none(),
-                Action::BroDeleteAsk,
             ),
         ]
         .spacing(8)
@@ -1127,16 +1115,53 @@ pub fn bro_profile_page<'a>(
         if let Some(err) = detail.and_then(|d| d.action_error.as_deref()) {
             mgmt = mgmt.push(text(err.to_string()).size(12.0).color(warn));
         }
+        let divider_color = color(t_copy.palette.border2);
+        mgmt = mgmt.push(
+            container(iced::widget::Space::new().width(Fill).height(1.0))
+                .width(Fill)
+                .height(1.0)
+                .style(move |_| container::Style {
+                    background: Some(divider_color.into()),
+                    ..container::Style::default()
+                }),
+        );
+        let mut delete_btn = button(
+            text(Key::BroDeleteBtn)
+                .size(12.5)
+                .font(crate::view::semibold())
+                .color(if busy.is_none() {
+                    danger
+                } else {
+                    color(t_copy.palette.text3)
+                }),
+        )
+        .width(Fill)
+        .padding(Padding::from([5.0, 0.0]))
+        .style(move |_, status| button::Style {
+            background: Some(match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    color(t_copy.palette.control_hover).into()
+                }
+                _ => iced::Color::TRANSPARENT.into(),
+            }),
+            text_color: danger,
+            ..button::Style::default()
+        });
+        if busy.is_none() {
+            delete_btn = delete_btn.on_press(Action::BroDeleteAsk);
+        }
+        mgmt = mgmt.push(delete_btn);
         col = col.push(container(card_box(mgmt.into())).padding(Padding {
             bottom: h::PROFILE_SIDE,
             ..Padding::ZERO
         }));
     }
 
-    let base: Element<'a, Action> = iced::widget::scrollable(col)
-        .height(Fill)
-        .width(Fill)
-        .into();
+    let mut scroll = iced::widget::scrollable(col).height(Fill).width(Fill);
+    if detail.is_some_and(|d| d.screenshot_bottom) {
+        scroll = scroll.anchor_bottom();
+    }
+    let base: Element<'a, Action> = scroll.into();
 
     // Copy confirm modal
     if is_owner && detail.is_some_and(|d| d.copy_confirm) {
@@ -1247,15 +1272,18 @@ pub fn bro_profile_page<'a>(
             .wrapping(iced::widget::text::Wrapping::None),
         )
         .padding(Padding::from([6.0, 14.0]))
-        .style(move |_, _| button::Style {
-            background: Some(crate::view::admin_warning_banner_bg().into()),
-            border: Border {
-                color: crate::view::admin_warning_banner_bg(),
-                width: 1.0,
-                radius: t_copy.control_radius(8.0).into(),
-            },
-            text_color: iced::Color::WHITE,
-            ..button::Style::default()
+        .style(move |_, status| {
+            let bg = delete_confirm_background(status);
+            button::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: bg,
+                    width: 1.0,
+                    radius: t_copy.control_radius(8.0).into(),
+                },
+                text_color: iced::Color::WHITE,
+                ..button::Style::default()
+            }
         });
         if !deleting {
             confirm_btn = confirm_btn.on_press(Action::BroDeleteConfirm);
@@ -1311,4 +1339,12 @@ pub fn bro_profile_page<'a>(
     }
 
     base
+}
+
+fn delete_confirm_background(status: button::Status) -> iced::Color {
+    use crate::cards::v0411::{DELETE_RED, DELETE_RED_HOVER};
+    color(match status {
+        button::Status::Hovered | button::Status::Pressed => DELETE_RED_HOVER,
+        _ => DELETE_RED,
+    })
 }
