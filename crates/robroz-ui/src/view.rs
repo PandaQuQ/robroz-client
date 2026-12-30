@@ -2305,6 +2305,32 @@ fn divider<'a, M: 'a>(t: &Skin, inset: f32) -> Element<'a, M> {
     .into()
 }
 
+fn boxed_routines_list<'a>(
+    t: &Skin,
+    rows: Element<'a, Action>,
+    radius: f32,
+) -> Element<'a, Action> {
+    let bg = t.palette.surface;
+    let border = t.palette.border;
+    container(
+        container(rows)
+            .width(Fill)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(color(bg).into()),
+                border: Border {
+                    color: color(border),
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..container::Style::default()
+            }),
+    )
+    .width(Fill)
+    .padding(Padding::from([12.0, t.metrics.row_pad_h]))
+    .into()
+}
+
 /// The routines panel (SPEC §7). `now` is Unix seconds; times show in the
 /// computer's local zone.
 pub fn routines_panel<'a>(
@@ -2367,9 +2393,15 @@ pub fn routines_panel<'a>(
             .align_y(Alignment::Center),
         );
     } else {
+        let boxed_radius = t.chrome.and_then(|c| c.boxed_routines);
+        let mut boxed = column![].spacing(0).width(Fill);
         for (i, r) in routines.rows.iter().enumerate() {
             if i > 0 {
-                col = col.push(divider(t, m.row_pad_h));
+                if boxed_radius.is_some() {
+                    boxed = boxed.push(divider(t, 0.0));
+                } else {
+                    col = col.push(divider(t, m.row_pad_h));
+                }
             }
             let name_color = if r.paused {
                 t.palette.text3
@@ -2407,20 +2439,33 @@ pub fn routines_panel<'a>(
                 Some(Action::TogglePause { id: r.id.clone() }),
             );
             right = right.push(toggle);
-            col = col.push(
-                row![
-                    text(r.name.as_str())
-                        .size(t.type_.row_name)
-                        .color(color(name_color))
-                        .wrapping(Wrapping::None)
-                        .width(Fill),
-                    right,
-                ]
-                .spacing(m.row_time_gap)
-                .height(Length::Fixed(t.controls.row_h))
-                .padding(Padding::from([0.0, m.row_pad_h]))
-                .align_y(Alignment::Center),
-            );
+            let item = row![
+                text(r.name.as_str())
+                    .size(t.type_.row_name)
+                    .color(color(name_color))
+                    .wrapping(Wrapping::None)
+                    .width(Fill),
+                right,
+            ]
+            .spacing(m.row_time_gap)
+            .height(Length::Fixed(t.controls.row_h))
+            .padding(Padding::from([
+                0.0,
+                if boxed_radius.is_some() {
+                    14.0
+                } else {
+                    m.row_pad_h
+                },
+            ]))
+            .align_y(Alignment::Center);
+            if boxed_radius.is_some() {
+                boxed = boxed.push(item);
+            } else {
+                col = col.push(item);
+            }
+        }
+        if let Some(radius) = boxed_radius {
+            col = col.push(boxed_routines_list(t, boxed.into(), radius));
         }
     }
 
@@ -5386,12 +5431,12 @@ fn mcp_capsule<'a>(
             button::Style {
                 background: Some(Background::Color(color(t.palette.text))),
                 text_color: color(t.palette.content),
-                border: Border::default().rounded(t.control_radius(k::CAPSULE / 2.0)),
+                border: Border::default().rounded(t.button_radius(k::CAPSULE / 2.0)),
                 ..button::Style::default()
             }
         } else {
             let mut st = float_button_style(t)(theme, status);
-            st.border.radius = (t.control_radius(k::CAPSULE / 2.0)).into();
+            st.border.radius = (t.button_radius(k::CAPSULE / 2.0)).into();
             st
         }
     })
@@ -5417,7 +5462,7 @@ fn mcp_connect_button<'a>(t: &Skin, on_press: Option<Action>) -> Element<'a, Act
     .padding(Padding::from([0.0, k::CAPSULE_PAD]))
     .style(move |theme, status| {
         let mut st = float_button_style(t)(theme, status);
-        st.border.radius = (t.control_radius(k::CONNECT_H / 2.0)).into();
+        st.border.radius = (t.button_radius(k::CONNECT_H / 2.0)).into();
         st
     });
     if let Some(a) = on_press {
@@ -6056,7 +6101,8 @@ fn conversation_row<'a>(
         .align_y(Alignment::Center)
         .clip(t.chrome.is_some())
         .into();
-    let inner: Element<'a, Action> = if selected {
+    let hide_bar = t.chrome.is_some_and(|c| c.hide_selected_bar);
+    let inner: Element<'a, Action> = if selected && !hide_bar {
         let accent = t.palette.accent;
         let (bar_w, bar_h, bar_r) = t.chrome.and_then(|c| c.selected_pill).unwrap_or((
             SELECTED_BAR,
@@ -6159,9 +6205,7 @@ fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
             border: Border {
                 color: color(t.palette.border2),
                 width: 1.0,
-                radius: t
-                    .control_radius(robroz_tokens::home::FLOAT_BTN / 2.0)
-                    .into(),
+                radius: t.button_radius(robroz_tokens::home::FLOAT_BTN / 2.0).into(),
             },
             ..button::Style::default()
         }
@@ -6624,6 +6668,40 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             )
             .padding(12.0),
         );
+    } else if let Some(radius) = t.chrome.and_then(|c| c.boxed_list) {
+        // Adwaita boxed list: all rows inside one rounded card, split by
+        // 1px separators.
+        let mut boxed = column![].spacing(0).width(Fill);
+        for (i, c) in shown.into_iter().enumerate() {
+            if i > 0 {
+                boxed = boxed.push(divider(t, 0.0));
+            }
+            boxed = boxed.push(conversation_row(
+                t,
+                c,
+                home.selected == Some(c.group_id.as_str()),
+                home.now,
+                home.width - 16.0,
+            ));
+        }
+        let boxed_bg = t.palette.surface;
+        let boxed_border = t.palette.border;
+        rows =
+            rows.push(
+                container(container(boxed).width(Fill).clip(true).style(move |_| {
+                    container::Style {
+                        background: Some(color(boxed_bg).into()),
+                        border: Border {
+                            color: color(boxed_border),
+                            width: 1.0,
+                            radius: radius.into(),
+                        },
+                        ..container::Style::default()
+                    }
+                }))
+                .width(Fill)
+                .padding(Padding::from([8.0, 8.0])),
+            );
     } else {
         for c in shown {
             rows = rows.push(conversation_row(
@@ -6841,7 +6919,11 @@ pub fn chat_header<'a>(
                     t,
                     bros.avatars,
                     bros.more,
-                    t.palette.surface,
+                    if t.chrome.is_some_and(|c| c.flat_chat_title) {
+                        t.palette.window
+                    } else {
+                        t.palette.surface
+                    },
                 ));
             }
             inner = match rename {
@@ -6865,7 +6947,10 @@ pub fn chat_header<'a>(
             if dm {
                 inner = inner.push(tag(t, Key::ViewDmTag.as_str(), t.palette.text2));
             }
-            let left = if bros.avatars.is_empty() {
+            let flat_title = t.chrome.is_some_and(|c| c.flat_chat_title);
+            let left = if flat_title {
+                0.0
+            } else if bros.avatars.is_empty() {
                 14.0
             } else {
                 tok::TITLE_PAD
@@ -6876,7 +6961,7 @@ pub fn chat_header<'a>(
                     .align_y(Alignment::Center)
                     .padding(Padding {
                         top: 0.0,
-                        right: 14.0,
+                        right: if flat_title { 0.0 } else { 14.0 },
                         bottom: 0.0,
                         left,
                     })
@@ -8358,7 +8443,7 @@ fn compact_action_btn<'a>(
         border: Border {
             color: color(t.palette.border2),
             width: 1.0,
-            radius: t.control_radius(999.0).into(),
+            radius: t.button_radius(999.0).into(),
         },
         text_color: color(if enabled {
             t.palette.text2
@@ -9389,7 +9474,7 @@ pub fn voice_composer_controls<'a>(
                         skin.palette.accent_strong
                     }),
                     width: 1.0,
-                    radius: skin.control_radius(8.0).into(),
+                    radius: skin.button_radius(8.0).into(),
                 },
                 text_color: color(skin.palette.text),
                 ..button::Style::default()
@@ -9428,7 +9513,7 @@ pub fn voice_composer_controls<'a>(
                                 )
                                 .into(),
                             ),
-                            border: Border::default().rounded(skin.control_radius(8.0)),
+                            border: Border::default().rounded(skin.button_radius(8.0)),
                             text_color: color(skin.palette.on_accent),
                             ..button::Style::default()
                         }
@@ -9670,7 +9755,7 @@ pub fn webhook_secret_once_card<'a>(
                     fill
                 }),
                 width: 1.0,
-                radius: t_copy.control_radius(8.0).into(),
+                radius: t_copy.button_radius(8.0).into(),
             },
             text_color: color(if card.copied {
                 t_copy.status.done
@@ -9830,7 +9915,7 @@ pub fn routines_wave4_panel<'a>(
                         t_copy.palette.border2
                     }),
                     width: 1.0,
-                    radius: t_copy.control_radius(999.0).into(),
+                    radius: t_copy.button_radius(999.0).into(),
                 },
                 text_color: color(if active {
                     t_copy.palette.on_accent
@@ -9863,9 +9948,15 @@ pub fn routines_wave4_panel<'a>(
                 root = root.push(routines_panel(t, routines, now, false));
                 return root.into();
             }
+            let boxed_radius = t.chrome.and_then(|c| c.boxed_routines);
+            let mut boxed = column![].spacing(0).width(Fill);
             for (i, r) in routines.rows.iter().enumerate() {
                 if i > 0 {
-                    root = root.push(divider(t, m.row_pad_h));
+                    if boxed_radius.is_some() {
+                        boxed = boxed.push(divider(t, 0.0));
+                    } else {
+                        root = root.push(divider(t, m.row_pad_h));
+                    }
                 }
                 let name_color = if r.paused {
                     t.palette.text3
@@ -10167,19 +10258,37 @@ pub fn routines_wave4_panel<'a>(
                                 background: Some(color(t_copy.palette.sunken).into()),
                                 border: Border {
                                     color: color(t_copy.palette.border),
-                                    width: 1.0,
-                                    radius: 8.0.into(),
+                                    width: if boxed_radius.is_some() { 0.0 } else { 1.0 },
+                                    radius: if boxed_radius.is_some() {
+                                        6.0_f32
+                                    } else {
+                                        8.0_f32
+                                    }
+                                    .into(),
                                 },
                                 ..container::Style::default()
                             }),
                     );
                 }
 
-                root = root.push(
-                    container(item_col)
-                        .padding(Padding::from([10.0, m.row_pad_h]))
-                        .width(Fill),
-                );
+                if boxed_radius.is_some() {
+                    boxed = boxed.push(crate::content_height::content_height(
+                        container(item_col.height(Length::Shrink))
+                            .padding(Padding::from([12.0, 14.0]))
+                            .width(Fill)
+                            .height(Length::Shrink)
+                            .into(),
+                    ));
+                } else {
+                    root = root.push(
+                        container(item_col)
+                            .padding(Padding::from([10.0, m.row_pad_h]))
+                            .width(Fill),
+                    );
+                }
+            }
+            if let Some(radius) = boxed_radius {
+                root = root.push(boxed_routines_list(t, boxed.into(), radius));
             }
         }
         RoutinesTab::Triggers => {
@@ -10726,7 +10835,7 @@ pub fn routine_proposal_card<'a>(
                     border: Border {
                         color: color(fill),
                         width: 1.0,
-                        radius: t_copy.control_radius(8.0).into(),
+                        radius: t_copy.button_radius(8.0).into(),
                     },
                     text_color: color(t_copy.palette.on_accent),
                     ..button::Style::default()
@@ -11135,7 +11244,7 @@ pub fn group_settings_card<'a>(
                 background: Some(faded(base, alpha).into()),
                 text_color: faded(t_copy.palette.on_accent, alpha),
                 border: Border {
-                    radius: t_copy.control_radius(8.0).into(),
+                    radius: t_copy.button_radius(8.0).into(),
                     ..Border::default()
                 },
                 shadow: IcedShadow::default(),
@@ -11616,7 +11725,7 @@ fn admin_primary_btn<'a, M: Clone + 'a>(
                 border: Border {
                     color: color(t.palette.border),
                     width: 1.0,
-                    radius: t.control_radius(8.0).into(),
+                    radius: t.button_radius(8.0).into(),
                 },
                 text_color: color(t.palette.text3),
                 ..button::Style::default()
@@ -11632,7 +11741,7 @@ fn admin_primary_btn<'a, M: Clone + 'a>(
             border: Border {
                 color: color(fill),
                 width: 1.0,
-                radius: t.control_radius(8.0).into(),
+                radius: t.button_radius(8.0).into(),
             },
             text_color: color(t.palette.on_accent),
             ..button::Style::default()
@@ -11676,7 +11785,7 @@ fn admin_outline_btn<'a, M: Clone + 'a>(
                 color(t.palette.border)
             },
             width: 1.0,
-            radius: t.control_radius(8.0).into(),
+            radius: t.button_radius(8.0).into(),
         },
         text_color: if enabled {
             text_col
@@ -11727,7 +11836,7 @@ fn admin_chip_btn<'a>(
             border: Border {
                 color: bd,
                 width: 1.0,
-                radius: t.control_radius(6.0).into(),
+                radius: t.button_radius(6.0).into(),
             },
             text_color: text_col,
             ..button::Style::default()
@@ -11947,7 +12056,7 @@ fn admin_users_panel<'a>(
                                 Color::TRANSPARENT
                             },
                             width: if selected { 1.0 } else { 0.0 },
-                            radius: t.control_radius(8.0).into(),
+                            radius: t.button_radius(8.0).into(),
                         },
                         text_color: color(t.palette.text),
                         ..button::Style::default()
@@ -12410,7 +12519,7 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
         border: Border {
             color: admin_warning_banner_bg(),
             width: 1.0,
-            radius: t.control_radius(8.0).into(),
+            radius: t.button_radius(8.0).into(),
         },
         text_color: Color::WHITE,
         ..button::Style::default()
@@ -12901,4 +13010,182 @@ pub fn admin_tokens_page<'a>(
         .into();
     }
     base
+}
+
+#[cfg(test)]
+mod boxed_routine_layout_tests {
+    use super::*;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct Collected {
+        rows: Vec<Rectangle>,
+        texts: Vec<(String, Rectangle)>,
+    }
+
+    impl Operation for Collected {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.texts.push((text.to_string(), bounds));
+        }
+        fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+            if state.is::<crate::content_height::ContentHeightMarker>() {
+                self.rows.push(bounds);
+            }
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(v) => return v,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn contains(outer: Rectangle, inner: Rectangle) -> bool {
+        inner.width > 0.0
+            && inner.height > 0.0
+            && inner.y >= outer.y - 0.01
+            && inner.y + inner.height <= outer.y + outer.height + 0.01
+    }
+
+    #[test]
+    fn boxed_routine_rows_fit_title_subtitle_and_actions() {
+        use iced::advanced::renderer::Headless;
+        let chrome = crate::theme::Chrome {
+            field_radius: 6.0,
+            field_border: 1.0,
+            field_label_gap: 6.0,
+            field_group_gap: 14.0,
+            save_h: 34.0,
+            search_h: 34.0,
+            search_radius: 999.0,
+            search_touch_h: 44.0,
+            search_touch_radius: 999.0,
+            search_gap: 8.0,
+            conversation_h: 56.0,
+            conversation_radius: 6.0,
+            sidebar_button_h: 34.0,
+            dismiss_fill: None,
+            selected_pill: None,
+            content_card: None,
+            control_radius: Some(6.0),
+            primary_colors: Some(crate::theme::PrimaryColors {
+                fill: [0xb8, 0x4d, 0x1b],
+                hover: [0x9f, 0x42, 0x17],
+                pressed: [0x8f, 0x3c, 0x17],
+            }),
+            pending_tag: None,
+            radio_off: Some([0x8a, 0x85, 0x78]),
+            button_radius: Some(999.0),
+            boxed_list: Some(12.0),
+            hide_selected_bar: true,
+            flat_chat_title: true,
+            boxed_routines: Some(12.0),
+        };
+
+        let mut t = Skin::light();
+        t.chrome = Some(chrome);
+        t.controls.switch_w = 46.0;
+        t.controls.switch_h = 24.0;
+
+        let routines = Routines {
+            rows: (0..3)
+                .map(|i| routines::RoutineRow {
+                    id: i.to_string(),
+                    name: format!("Routine {i}"),
+                    cron: format!("0 {} * * *", i + 8),
+                    next_run_at: None,
+                    paused: false,
+                    group_id: String::new(),
+                    assignee_bot_id: "bot-dee".into(),
+                })
+                .collect(),
+            loaded: true,
+            ..Default::default()
+        };
+        let mut state = crate::cards::v047::RoutinesWave4State::default();
+        state.run_now.insert(
+            "0".into(),
+            crate::cards::v047::RunNowState {
+                conflict_inline: true,
+                ..Default::default()
+            },
+        );
+        let triggers = crate::cards::v047::TriggersState::default();
+
+        let renderer = block_on(<iced::Renderer as Headless>::new(
+            Font::DEFAULT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("headless renderer");
+
+        for width in [760.0, 390.0] {
+            // A short viewport must not compress rows or hide their subtitles.
+            for available_height in [1200.0, 180.0] {
+                let mut panel = routines_wave4_panel(
+                    &t,
+                    &routines,
+                    &state,
+                    &triggers,
+                    Vec::new(),
+                    None,
+                    0,
+                    width < 480.0,
+                );
+                let mut tree = Tree::new(&panel);
+                let limits = layout::Limits::new(Size::ZERO, Size::new(width, available_height));
+                let node = panel.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let mut out = Collected::default();
+                panel
+                    .as_widget_mut()
+                    .operate(&mut tree, Layout::new(&node), &renderer, &mut out);
+                assert_eq!(out.rows.len(), 3);
+                let find = |label: &str| {
+                    out.texts
+                        .iter()
+                        .find(|(s, _)| s == label)
+                        .unwrap_or_else(|| panic!("missing text {label}"))
+                        .1
+                };
+                for (i, row) in out.rows.iter().enumerate() {
+                    let title = find(&format!("Routine {i}"));
+                    let subtitle = find(&format!("0 {} * * *", i + 8));
+                    assert!(
+                        contains(*row, title),
+                        "title outside row {i}: {row:?} {title:?}"
+                    );
+                    assert!(
+                        contains(*row, subtitle),
+                        "subtitle outside row {i}: {row:?} {subtitle:?}"
+                    );
+                    assert!(subtitle.y >= title.y + title.height - 0.01);
+                    let actions: Vec<_> = out
+                        .texts
+                        .iter()
+                        .filter(|(s, b)| s == crate::i18n::t(Key::RoutineRunNow) && b.y >= title.y)
+                        .map(|(_, b)| *b)
+                        .collect();
+                    let action = *actions.first().expect("run-now action");
+                    assert!(contains(*row, action), "action outside row {i}");
+                    assert!(action.y >= subtitle.y + subtitle.height - 0.01);
+                    assert!(row.y + row.height >= action.y + action.height + 11.0);
+                    if i > 0 {
+                        let prev = out.rows[i - 1];
+                        assert!(row.y >= prev.y + prev.height);
+                    }
+                }
+            }
+        }
+    }
 }

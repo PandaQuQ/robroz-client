@@ -15,6 +15,8 @@ pub mod avatar;
 #[cfg(feature = "gui")]
 pub mod avatar_view;
 pub mod cards;
+#[cfg(feature = "gui")]
+mod content_height;
 pub mod conversations;
 #[cfg(feature = "gui")]
 pub mod disabled_button;
