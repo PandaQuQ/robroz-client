@@ -77,3 +77,46 @@ Replace `127.0.0.1:8787` with the host's listen address. Put TLS in front for
 anything other than localhost: the bearer token travels in the
 `Authorization` header. For local development, `trunk serve --proxy-backend=...`
 also proxies, but note that its `/api` suffix form forwards only `/api`.
+
+
+### Precompressed brotli and gzip
+
+The release wasm is about 11 MB uncompressed. Precompress the bundle once at
+build time and let the proxy serve the precompressed file when the browser
+accepts it:
+
+```sh
+cd web/dist
+for f in *.wasm *.js *.css index.html; do
+  brotli -k -q 11 "$f"
+  gzip -k -9 "$f"
+done
+```
+
+Caddy serves these automatically when you enable precompressed files:
+
+```caddyfile
+    handle {
+        root * /srv/robroz-web/dist
+        try_files {path} /index.html
+        file_server {
+            precompressed br gzip
+        }
+    }
+```
+
+nginx needs `gzip_static` (built in) and, for brotli, the `ngx_brotli` module:
+
+```nginx
+    gzip_static on;
+    brotli_static on;
+```
+
+Do not compress `/api/` responses that carry SSE; leave streaming unbuffered as above.
+
+### CORS
+
+The web client is **same-origin only by design**. It talks to the host through
+the reverse proxy on its own origin, and the host sends no CORS headers. Do not
+add `Access-Control-Allow-Origin: *`. If cross-origin access is ever needed, it
+would use an explicit allowlist of origins, never `*`.
