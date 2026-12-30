@@ -211,37 +211,20 @@ self.addEventListener('notificationclick', function (event) {
   }));
 });
 
-function b64urlToBytes(s) {
-  var pad = '='.repeat((4 - (s.length % 4)) % 4);
-  var b64 = (s + pad).replace(/-/g, '+').replace(/_/g, '/');
-  var raw = atob(b64);
-  var out = new Uint8Array(raw.length);
-  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
-}
-
 self.addEventListener('pushsubscriptionchange', function (event) {
+  // The host needs the bearer token, which the service worker does not have.
+  // Resubscribe in the browser when possible, then ask open pages to register
+  // the new subscription with the host. Never POST from here.
   event.waitUntil((function () {
     var old = event.oldSubscription;
-    var keyPromise = old && old.options && old.options.applicationServerKey
-      ? Promise.resolve(old.options.applicationServerKey)
-      : fetch('/api/push/vapid-public-key', { credentials: 'same-origin', cache: 'no-store' })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (j) { return j && j.publicKey ? b64urlToBytes(j.publicKey) : null; });
-    return keyPromise.then(function (key) {
-      if (!key) return null;
-      return self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-    }).then(function (sub) {
-      if (!sub) return null;
-      // Same-origin session cookie/token is not available here; the page re-registers
-      // on next load. Try with cookies only.
-      return fetch('/api/me/push-subscriptions', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sub.toJSON())
-      }).catch(function () {});
-    }).then(function () {
+    var next = event.newSubscription;
+    var key = old && old.options && old.options.applicationServerKey;
+    var subPromise = next
+      ? Promise.resolve(next)
+      : key
+        ? self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+        : Promise.resolve(null);
+    return subPromise.catch(function () { return null; }).then(function () {
       return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
         list.forEach(function (c) { c.postMessage({ type: 'robroz-push-resubscribed' }); });
       });

@@ -300,3 +300,191 @@ mod tests {
         assert!(parse_deep_link("?group=bad%20id").is_none());
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// Push settings: environment decision, subscription API and error mapping.
+// ---------------------------------------------------------------------------
+
+/// What the 「通知」 section shows for this browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushSupport {
+    /// Service worker, PushManager and Notification are all available.
+    Supported,
+    /// The browser lacks push (or the page is not a secure context).
+    Unsupported,
+    /// iOS/iPadOS Safari in a normal tab: push only works once installed.
+    IosNeedsInstall,
+}
+
+/// Decide from browser facts. `ios` covers iPhone/iPad, including iPadOS
+/// desktop-class Safari (`Macintosh` UA with touch). `standalone` is
+/// `navigator.standalone === true` or `display-mode: standalone`.
+pub fn push_support(ios: bool, standalone: bool, apis_available: bool) -> PushSupport {
+    if ios && !standalone {
+        return PushSupport::IosNeedsInstall;
+    }
+    if apis_available {
+        PushSupport::Supported
+    } else {
+        PushSupport::Unsupported
+    }
+}
+
+pub fn is_ios(user_agent: &str, platform: &str, max_touch_points: u32) -> bool {
+    let ua = user_agent.to_ascii_lowercase();
+    if ua.contains("iphone") || ua.contains("ipad") || ua.contains("ipod") {
+        return true;
+    }
+    // iPadOS 13+ reports itself as a Mac; only iPads have multi-touch there.
+    (platform == "MacIntel" || ua.contains("macintosh")) && max_touch_points > 1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Permission {
+    #[default]
+    Default,
+    Granted,
+    Denied,
+}
+
+pub fn parse_permission(value: &str) -> Permission {
+    match value {
+        "granted" => Permission::Granted,
+        "denied" => Permission::Denied,
+        _ => Permission::Default,
+    }
+}
+
+/// Friendly failure shown in the 「通知」 section. Never carries backend text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFailure {
+    SignedOut,
+    NoUserRecord,
+    OwnedByOtherUser,
+    LimitReached,
+    Rejected,
+    NotFound,
+    Network,
+    Browser,
+}
+
+impl PushFailure {
+    pub fn text(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::SignedOut, true) => "登录已失效，请重新连接",
+            (Self::SignedOut, false) => "Your sign-in expired. Connect again.",
+            (Self::NoUserRecord, true) => "当前账号暂时不能开启通知",
+            (Self::NoUserRecord, false) => "This account can't turn on notifications right now.",
+            (Self::OwnedByOtherUser, true) => "这台设备的通知已绑定其他账号，请关闭后重新开启",
+            (Self::OwnedByOtherUser, false) => {
+                "Notifications on this device belong to another account. Turn them off and on again."
+            }
+            (Self::LimitReached, true) => "已登记的设备太多，请先移除一台",
+            (Self::LimitReached, false) => "Too many registered devices. Remove one first.",
+            (Self::Rejected, true) => "没能更新通知设置，请稍后再试",
+            (Self::Rejected, false) => "Couldn't update notifications. Try again later.",
+            (Self::NotFound, true) => "这台设备已经不在列表里了",
+            (Self::NotFound, false) => "That device is no longer listed.",
+            (Self::Network, true) => "网络连接失败，请检查网络后重试",
+            (Self::Network, false) => "Network error. Check your connection and try again.",
+            (Self::Browser, true) => "浏览器没能完成订阅，请稍后再试",
+            (Self::Browser, false) => "The browser couldn't finish subscribing. Try again later.",
+        }
+    }
+}
+
+/// Map a subscription API failure (HTTP status and error `code`) to a friendly
+/// failure. The backend message and requestId are never used.
+pub fn map_subscription_error(status: Option<u16>, code: Option<&str>) -> PushFailure {
+    let Some(status) = status else {
+        return PushFailure::Network;
+    };
+    match (status, code.unwrap_or("")) {
+        (401, _) => PushFailure::SignedOut,
+        (403, "push_user_record_missing") => PushFailure::NoUserRecord,
+        (403, _) => PushFailure::SignedOut,
+        (409, "push_subscription_conflict") => PushFailure::OwnedByOtherUser,
+        (409, "push_subscription_limit_reached") => PushFailure::LimitReached,
+        (404, _) => PushFailure::NotFound,
+        _ => PushFailure::Rejected,
+    }
+}
+
+/// Decode unpadded or padded base64url (the VAPID public key).
+pub fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits = 0;
+    for c in input.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn ios_hint_decision() {
+        assert!(is_ios("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", "iPhone", 5));
+        assert!(is_ios("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 5));
+        assert!(!is_ios("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 0));
+        assert!(!is_ios("Mozilla/5.0 (Linux; Android 14)", "Linux armv8l", 5));
+
+        // iOS Safari tab: hint, even if PushManager is missing there.
+        assert_eq!(push_support(true, false, false), PushSupport::IosNeedsInstall);
+        assert_eq!(push_support(true, false, true), PushSupport::IosNeedsInstall);
+        // Installed to the home screen.
+        assert_eq!(push_support(true, true, true), PushSupport::Supported);
+        assert_eq!(push_support(true, true, false), PushSupport::Unsupported);
+        // Other browsers.
+        assert_eq!(push_support(false, false, true), PushSupport::Supported);
+        assert_eq!(push_support(false, false, false), PushSupport::Unsupported);
+    }
+
+    #[test]
+    fn subscription_error_mapping() {
+        assert_eq!(map_subscription_error(Some(401), Some("token_rejected")), PushFailure::SignedOut);
+        assert_eq!(map_subscription_error(Some(403), Some("push_user_record_missing")), PushFailure::NoUserRecord);
+        assert_eq!(map_subscription_error(Some(409), Some("push_subscription_conflict")), PushFailure::OwnedByOtherUser);
+        assert_eq!(map_subscription_error(Some(409), Some("push_subscription_limit_reached")), PushFailure::LimitReached);
+        assert_eq!(map_subscription_error(Some(404), Some("push_subscription_not_found")), PushFailure::NotFound);
+        assert_eq!(map_subscription_error(Some(400), Some("push_keys_invalid")), PushFailure::Rejected);
+        assert_eq!(map_subscription_error(Some(500), None), PushFailure::Rejected);
+        assert_eq!(map_subscription_error(None, None), PushFailure::Network);
+        for f in [PushFailure::SignedOut, PushFailure::Rejected, PushFailure::Network] {
+            assert!(!f.text(true).contains('_'));
+            assert!(!f.text(false).contains("requestId"));
+        }
+    }
+
+    #[test]
+    fn base64url_decodes_vapid_key() {
+        let key = decode_base64url("BAAB_v8").unwrap();
+        assert_eq!(key, vec![4, 0, 1, 254, 255]);
+        assert!(decode_base64url("abc$").is_none());
+    }
+
+    #[test]
+    fn permission_parsing() {
+        assert_eq!(parse_permission("denied"), Permission::Denied);
+        assert_eq!(parse_permission("granted"), Permission::Granted);
+        assert_eq!(parse_permission("default"), Permission::Default);
+    }
+}

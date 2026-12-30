@@ -48,6 +48,8 @@ const SIDEBAR_WIDTH: f32 = 300.0;
 pub enum Screen {
     Connect,
     Chat,
+    /// Web settings page with the 「通知」 section.
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,18 +106,32 @@ pub enum Message {
     StreamEvent(StreamUpdate),
     /// Notification click: open this group (and optional event).
     DeepLink(crate::push::DeepLink),
+    OpenSettings,
+    CloseSettings,
+    PushToggle,
+    PushRemove(String),
+    PushEnvChecked(crate::push_browser::BrowserEnv, Option<String>),
+    PushListLoaded(
+        Result<Vec<robroz_contract::v0415::PushSubscriptionInfo>, crate::push::PushFailure>,
+    ),
+    PushEnableFinished(Result<crate::push_browser::Enabled, crate::push::PushFailure>),
+    PushDisableFinished(Result<(), crate::push::PushFailure>),
+    PushRemoveFinished(String, Result<(), crate::push::PushFailure>),
+    PushResync,
+    PushResyncFinished(Result<Option<crate::push_browser::Enabled>, crate::push::PushFailure>),
+    PushNoop,
     Ime(ImeBridgeEvent),
 }
 
 pub struct App {
     screen: Screen,
     narrow_pane: NarrowPane,
-    demo_mode: bool,
+    pub(crate) demo_mode: bool,
     board_ui: std::collections::HashMap<String, robroz_ui::cards::v0414::BoardUi>,
     component_images: robroz_ui::cards::v0414::ImageStates,
     component_images_requested: std::collections::HashSet<String>,
     mode: Mode,
-    locale: Locale,
+    pub(crate) locale: Locale,
     width: f32,
     /// Bottom inset (CSS px) when mobile visualViewport shrinks for the soft keyboard.
     keyboard_inset: f32,
@@ -150,6 +166,7 @@ pub struct App {
     pending_link: Option<crate::push::DeepLink>,
     /// Event to reveal after the linked group's events load.
     pending_event: Option<String>,
+    pub(crate) push: crate::push_ui::PushSettings,
     card_ui: CardUi,
     local_store: BrowserStore,
     session_store: BrowserStore,
@@ -240,6 +257,7 @@ impl App {
             next_demo_seq: 10,
             pending_link: None,
             pending_event: None,
+            push: crate::push_ui::PushSettings::default(),
             card_ui: CardUi::default(),
             local_store,
             session_store,
@@ -453,6 +471,61 @@ impl App {
         Subscription::batch([resize, sse, ime_sub, sw_messages()])
     }
 
+
+    fn store_push_device_id(&mut self, id: &str) {
+        let _ = self
+            .local_store
+            .set(crate::push_browser::KEY_PUSH_ID, id);
+        self.push.current_id = Some(id.to_owned());
+    }
+
+    fn clear_push_device_id(&mut self) {
+        let _ = self.local_store.remove(crate::push_browser::KEY_PUSH_ID);
+        self.push.current_id = None;
+    }
+
+    fn load_push_list(&mut self) -> Task<Message> {
+        if self.demo_mode {
+            return Task::none();
+        }
+        self.push.loading = true;
+        let api = self.api();
+        Task::perform(
+            async move { crate::push_browser::list_subscriptions(&api).await },
+            Message::PushListLoaded,
+        )
+    }
+
+    fn refresh_push(&mut self) -> Task<Message> {
+        self.push.current_id = self.local_store.get(crate::push_browser::KEY_PUSH_ID);
+        let env = Task::perform(
+            async {
+                let env = crate::push_browser::browser_env();
+                let endpoint = crate::push_browser::current_endpoint().await;
+                (env, endpoint)
+            },
+            |(env, endpoint)| Message::PushEnvChecked(env, endpoint),
+        );
+        Task::batch([env, self.load_push_list()])
+    }
+
+    /// When push was enabled on this device, register the current browser
+    /// subscription again if it changed (or appeared after a resubscribe).
+    fn resync_push(&mut self) -> Task<Message> {
+        if self.demo_mode || self.screen == Screen::Connect {
+            return Task::none();
+        }
+        let Some(_) = self.local_store.get(crate::push_browser::KEY_PUSH_ID) else {
+            return Task::none();
+        };
+        self.push.current_id = self.local_store.get(crate::push_browser::KEY_PUSH_ID);
+        let api = self.api();
+        Task::perform(
+            async move { crate::push_browser::register_current(&api).await },
+            Message::PushResyncFinished,
+        )
+    }
+
     fn select_group(&mut self, gid: String) -> Task<Message> {
         self.active_group = Some(gid.clone());
         self.narrow_pane = NarrowPane::Conversation;
@@ -612,6 +685,7 @@ impl App {
                 self.me_id = me_id;
                 self.groups = groups;
                 self.sync_conversations();
+                let resync = self.resync_push();
                 let bros_api = self.api();
                 let bros_task = Task::perform(
                     async move { bros_api.get_bros().await },
@@ -634,6 +708,7 @@ impl App {
                     let api = self.api();
                     let gid_clone = gid.clone();
                     Task::batch([
+                        resync,
                         bros_task,
                         Task::perform(
                             async move { api.get_events(&gid_clone).await },
@@ -641,7 +716,7 @@ impl App {
                         ),
                     ])
                 } else {
-                    bros_task
+                    Task::batch([resync, bros_task])
                 }
             }
             Message::BrosLoaded(result) => {
@@ -774,6 +849,151 @@ impl App {
                 self.pending_event = link.event_id;
                 self.select_group(link.group_id)
             }
+            Message::OpenSettings => {
+                self.list_menu_open = false;
+                self.screen = Screen::Settings;
+                self.push.error = None;
+                self.refresh_push()
+            }
+            Message::CloseSettings => {
+                self.screen = Screen::Chat;
+                Task::none()
+            }
+            Message::PushEnvChecked(env, endpoint) => {
+                self.push.support = Some(env.support);
+                self.push.permission = env.permission;
+                self.push.subscribed = endpoint.is_some();
+                if endpoint.is_none() && self.push.current_id.is_some() && !self.push.busy {
+                    // Browser subscription is gone; forget the stored id.
+                    self.clear_push_device_id();
+                }
+                Task::none()
+            }
+            Message::PushListLoaded(result) => {
+                self.push.loading = false;
+                match result {
+                    Ok(list) => {
+                        if let Some(id) = self.push.current_id.clone() {
+                            if !list.iter().any(|d| d.id == id) {
+                                self.clear_push_device_id();
+                            }
+                        }
+                        self.push.devices = list;
+                    }
+                    Err(f) => self.push.error = Some(f),
+                }
+                Task::none()
+            }
+            Message::PushToggle => {
+                if self.push.busy || self.demo_mode {
+                    return Task::none();
+                }
+                self.push.error = None;
+                self.push.busy = true;
+                let api = self.api();
+                if self.push.subscribed {
+                    let id = self.push.current_id.clone();
+                    Task::perform(
+                        async move { crate::push_browser::disable(&api, id.as_deref()).await },
+                        Message::PushDisableFinished,
+                    )
+                } else {
+                    Task::perform(
+                        async move { crate::push_browser::enable(&api).await },
+                        Message::PushEnableFinished,
+                    )
+                }
+            }
+            Message::PushEnableFinished(result) => {
+                self.push.busy = false;
+                match result {
+                    Ok(enabled) => {
+                        self.push.subscribed = true;
+                        self.push.permission = crate::push::Permission::Granted;
+                        self.store_push_device_id(&enabled.id);
+                        self.load_push_list()
+                    }
+                    Err(f) => {
+                        if crate::push_browser::browser_env().permission
+                            == crate::push::Permission::Denied
+                        {
+                            self.push.permission = crate::push::Permission::Denied;
+                        } else {
+                            self.push.error = Some(f);
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::PushDisableFinished(result) => {
+                self.push.busy = false;
+                self.push.subscribed = false;
+                self.clear_push_device_id();
+                if let Err(f) = result {
+                    if f != crate::push::PushFailure::NotFound {
+                        self.push.error = Some(f);
+                    }
+                }
+                self.load_push_list()
+            }
+            Message::PushRemove(id) => {
+                if self.push.busy || self.demo_mode {
+                    return Task::none();
+                }
+                self.push.error = None;
+                self.push.busy = true;
+                let current = self.push.current_id.as_deref() == Some(id.as_str());
+                let api = self.api();
+                let rid = id.clone();
+                Task::perform(
+                    async move {
+                        if current {
+                            crate::push_browser::disable(&api, Some(&rid)).await
+                        } else {
+                            crate::push_browser::delete_subscription(&api, &rid).await
+                        }
+                    },
+                    move |res| Message::PushRemoveFinished(id.clone(), res),
+                )
+            }
+            Message::PushRemoveFinished(id, result) => {
+                self.push.busy = false;
+                if self.push.current_id.as_deref() == Some(id.as_str()) {
+                    self.push.subscribed = false;
+                    self.clear_push_device_id();
+                }
+                match result {
+                    Ok(()) | Err(crate::push::PushFailure::NotFound) => {}
+                    Err(f) => self.push.error = Some(f),
+                }
+                self.load_push_list()
+            }
+            Message::PushResync => self.resync_push(),
+            Message::PushResyncFinished(result) => {
+                match result {
+                    Ok(Some(enabled)) => {
+                        let old = self.push.current_id.clone();
+                        self.store_push_device_id(&enabled.id);
+                        self.push.subscribed = true;
+                        if let Some(old) = old.filter(|o| *o != enabled.id) {
+                            let api = self.api();
+                            return Task::perform(
+                                async move {
+                                    let _ = crate::push_browser::delete_subscription(&api, &old).await;
+                                },
+                                |_| Message::PushNoop,
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        self.push.subscribed = false;
+                        self.clear_push_device_id();
+                    }
+                    Err(_) => {}
+                }
+                Task::none()
+            }
+            Message::PushNoop => Task::none(),
             Message::UiAction(action) => self.ui_action(action),
             Message::ApprovalFinished(card, approve, Ok(())) => {
                 self.apply_local_approval(&card, approve);
@@ -1013,6 +1233,7 @@ impl App {
         let root = match self.screen {
             Screen::Connect => self.view_connect(&t),
             Screen::Chat => self.view_workspace(&t),
+            Screen::Settings => self.view_settings(&t),
         };
         ime_tracker(root)
     }
@@ -1201,6 +1422,11 @@ impl App {
             space::horizontal(),
             Self::small_button(t, self.language_label(), Message::ToggleLanguage),
             Self::small_button(t, self.theme_label(), Message::ToggleTheme),
+            Self::small_button(
+                t,
+                crate::push_ui::settings_label(self.locale),
+                Message::OpenSettings,
+            ),
             Self::small_button(t, Key::WebDisconnect.as_str(), Message::DisconnectPressed),
         ]
         .spacing(6)
@@ -1330,7 +1556,7 @@ impl App {
         .padding(0)
         .width(Length::Fixed(touch))
         .height(Length::Fixed(touch))
-        .style(flat_btn(t))
+        .style(flat_btn_public(t))
         .on_press(Message::ToggleListMenu)
     }
 
@@ -1351,13 +1577,17 @@ impl App {
                 .width(Fill)
                 .height(Length::Fixed(touch))
                 .padding(Padding::from([0, 14]))
-                .style(flat_btn(t))
+                .style(flat_btn_public(t))
                 .on_press(msg)
         };
         let menu = container(
             column![
                 item(self.language_label(), Message::ToggleLanguage),
                 item(self.theme_label(), Message::ToggleTheme),
+                item(
+                    crate::push_ui::settings_label(self.locale),
+                    Message::OpenSettings,
+                ),
                 item(Key::WebDisconnect.as_str(), Message::DisconnectPressed),
             ]
             .width(Length::Fixed(160.0)),
@@ -1809,7 +2039,7 @@ fn sw_message_stream() -> impl futures::Stream<Item = Message> {
         let Ok(target) = container.dyn_into::<web_sys::EventTarget>() else {
             return;
         };
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<crate::push::DeepLink>();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Message>();
         let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
             move |ev: web_sys::MessageEvent| {
                 let data = ev.data();
@@ -1818,6 +2048,10 @@ fn sw_message_stream() -> impl futures::Stream<Item = Message> {
                         .ok()
                         .and_then(|v| v.as_string())
                 };
+                if get("type").as_deref() == Some("robroz-push-resubscribed") {
+                    let _ = tx.unbounded_send(Message::PushResync);
+                    return;
+                }
                 if get("type").as_deref() != Some("robroz-open") {
                     return;
                 }
@@ -1825,13 +2059,16 @@ fn sw_message_stream() -> impl futures::Stream<Item = Message> {
                     return;
                 };
                 let event_id = get("eventId").filter(|e| crate::push::valid_push_id(e));
-                let _ = tx.unbounded_send(crate::push::DeepLink { group_id, event_id });
+                let _ = tx.unbounded_send(Message::DeepLink(crate::push::DeepLink {
+                    group_id,
+                    event_id,
+                }));
             },
         );
         let _ = target.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref());
         cb.forget();
-        while let Some(link) = rx.next().await {
-            let _ = output.send(Message::DeepLink(link)).await;
+        while let Some(msg) = rx.next().await {
+            let _ = output.send(msg).await;
         }
     })
 }
@@ -1956,7 +2193,7 @@ fn primary_btn(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
 }
 
 /// Frameless button for the flat header.
-fn flat_btn(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub(crate) fn flat_btn_public(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover = color(t.palette.control_hover);
     let fg = color(t.palette.text);
     let radius = t.radii.button;

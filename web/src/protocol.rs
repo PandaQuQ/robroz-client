@@ -252,6 +252,16 @@ impl WebApi {
         Err(ApiError::Network(String::from("wasm32 only")))
     }
 
+    /// v0.4.15: same-origin push subscription request. Returns the body.
+    pub async fn push_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<String, ApiError> {
+        self.request_text(method, path, body).await
+    }
+
     /// v0.4.14: answer an option board. Returns the raw card event JSON.
     pub async fn answer_option_board(
         &self,
