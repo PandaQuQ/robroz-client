@@ -10272,11 +10272,13 @@ pub fn routines_wave4_panel<'a>(
                 }
 
                 if boxed_radius.is_some() {
-                    boxed = boxed.push(
-                        container(item_col)
+                    boxed = boxed.push(crate::content_height::content_height(
+                        container(item_col.height(Length::Shrink))
                             .padding(Padding::from([12.0, 14.0]))
-                            .width(Fill),
-                    );
+                            .width(Fill)
+                            .height(Length::Shrink)
+                            .into(),
+                    ));
                 } else {
                     root = root.push(
                         container(item_col)
@@ -13008,4 +13010,182 @@ pub fn admin_tokens_page<'a>(
         .into();
     }
     base
+}
+
+#[cfg(test)]
+mod boxed_routine_layout_tests {
+    use super::*;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct Collected {
+        rows: Vec<Rectangle>,
+        texts: Vec<(String, Rectangle)>,
+    }
+
+    impl Operation for Collected {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.texts.push((text.to_string(), bounds));
+        }
+        fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+            if state.is::<crate::content_height::ContentHeightMarker>() {
+                self.rows.push(bounds);
+            }
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(v) => return v,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn contains(outer: Rectangle, inner: Rectangle) -> bool {
+        inner.width > 0.0
+            && inner.height > 0.0
+            && inner.y >= outer.y - 0.01
+            && inner.y + inner.height <= outer.y + outer.height + 0.01
+    }
+
+    #[test]
+    fn boxed_routine_rows_fit_title_subtitle_and_actions() {
+        use iced::advanced::renderer::Headless;
+        let chrome = crate::theme::Chrome {
+            field_radius: 6.0,
+            field_border: 1.0,
+            field_label_gap: 6.0,
+            field_group_gap: 14.0,
+            save_h: 34.0,
+            search_h: 34.0,
+            search_radius: 999.0,
+            search_touch_h: 44.0,
+            search_touch_radius: 999.0,
+            search_gap: 8.0,
+            conversation_h: 56.0,
+            conversation_radius: 6.0,
+            sidebar_button_h: 34.0,
+            dismiss_fill: None,
+            selected_pill: None,
+            content_card: None,
+            control_radius: Some(6.0),
+            primary_colors: Some(crate::theme::PrimaryColors {
+                fill: [0xb8, 0x4d, 0x1b],
+                hover: [0x9f, 0x42, 0x17],
+                pressed: [0x8f, 0x3c, 0x17],
+            }),
+            pending_tag: None,
+            radio_off: Some([0x8a, 0x85, 0x78]),
+            button_radius: Some(999.0),
+            boxed_list: Some(12.0),
+            hide_selected_bar: true,
+            flat_chat_title: true,
+            boxed_routines: Some(12.0),
+        };
+
+        let mut t = Skin::light();
+        t.chrome = Some(chrome);
+        t.controls.switch_w = 46.0;
+        t.controls.switch_h = 24.0;
+
+        let routines = Routines {
+            rows: (0..3)
+                .map(|i| routines::RoutineRow {
+                    id: i.to_string(),
+                    name: format!("Routine {i}"),
+                    cron: format!("0 {} * * *", i + 8),
+                    next_run_at: None,
+                    paused: false,
+                    group_id: String::new(),
+                    assignee_bot_id: "bot-dee".into(),
+                })
+                .collect(),
+            loaded: true,
+            ..Default::default()
+        };
+        let mut state = crate::cards::v047::RoutinesWave4State::default();
+        state.run_now.insert(
+            "0".into(),
+            crate::cards::v047::RunNowState {
+                conflict_inline: true,
+                ..Default::default()
+            },
+        );
+        let triggers = crate::cards::v047::TriggersState::default();
+
+        let renderer = block_on(<iced::Renderer as Headless>::new(
+            Font::DEFAULT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("headless renderer");
+
+        for width in [760.0, 390.0] {
+            // A short viewport must not compress rows or hide their subtitles.
+            for available_height in [1200.0, 180.0] {
+                let mut panel = routines_wave4_panel(
+                    &t,
+                    &routines,
+                    &state,
+                    &triggers,
+                    Vec::new(),
+                    None,
+                    0,
+                    width < 480.0,
+                );
+                let mut tree = Tree::new(&panel);
+                let limits = layout::Limits::new(Size::ZERO, Size::new(width, available_height));
+                let node = panel.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let mut out = Collected::default();
+                panel
+                    .as_widget_mut()
+                    .operate(&mut tree, Layout::new(&node), &renderer, &mut out);
+                assert_eq!(out.rows.len(), 3);
+                let find = |label: &str| {
+                    out.texts
+                        .iter()
+                        .find(|(s, _)| s == label)
+                        .unwrap_or_else(|| panic!("missing text {label}"))
+                        .1
+                };
+                for (i, row) in out.rows.iter().enumerate() {
+                    let title = find(&format!("Routine {i}"));
+                    let subtitle = find(&format!("0 {} * * *", i + 8));
+                    assert!(
+                        contains(*row, title),
+                        "title outside row {i}: {row:?} {title:?}"
+                    );
+                    assert!(
+                        contains(*row, subtitle),
+                        "subtitle outside row {i}: {row:?} {subtitle:?}"
+                    );
+                    assert!(subtitle.y >= title.y + title.height - 0.01);
+                    let actions: Vec<_> = out
+                        .texts
+                        .iter()
+                        .filter(|(s, b)| s == crate::i18n::t(Key::RoutineRunNow) && b.y >= title.y)
+                        .map(|(_, b)| *b)
+                        .collect();
+                    let action = *actions.first().expect("run-now action");
+                    assert!(contains(*row, action), "action outside row {i}");
+                    assert!(action.y >= subtitle.y + subtitle.height - 0.01);
+                    assert!(row.y + row.height >= action.y + action.height + 11.0);
+                    if i > 0 {
+                        let prev = out.rows[i - 1];
+                        assert!(row.y >= prev.y + prev.height);
+                    }
+                }
+            }
+        }
+    }
 }
