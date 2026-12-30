@@ -176,13 +176,18 @@ pub fn round_button<'a>(t: &Skin, glyph: crate::icons::Glyph, on: Action) -> Ele
 
 /// The capsule behind the chat title: surface fill, fully rounded.
 pub fn capsule_style(t: Skin) -> impl Fn(&IcedTheme) -> container::Style {
-    move |_| container::Style {
-        background: Some(color(t.palette.surface).into()),
-        border: Border::default()
-            .width(t.stroke.card)
-            .color(color(t.palette.border))
-            .rounded(t.button_radius(tok::TITLE_HEIGHT / 2.0)),
-        ..container::Style::default()
+    move |_| {
+        if t.chrome.is_some_and(|c| c.flat_chat_title) {
+            return container::Style::default();
+        }
+        container::Style {
+            background: Some(color(t.palette.surface).into()),
+            border: Border::default()
+                .width(t.stroke.card)
+                .color(color(t.palette.border))
+                .rounded(t.button_radius(tok::TITLE_HEIGHT / 2.0)),
+            ..container::Style::default()
+        }
     }
 }
 

@@ -2305,6 +2305,32 @@ fn divider<'a, M: 'a>(t: &Skin, inset: f32) -> Element<'a, M> {
     .into()
 }
 
+fn boxed_routines_list<'a>(
+    t: &Skin,
+    rows: Element<'a, Action>,
+    radius: f32,
+) -> Element<'a, Action> {
+    let bg = t.palette.surface;
+    let border = t.palette.border;
+    container(
+        container(rows)
+            .width(Fill)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(color(bg).into()),
+                border: Border {
+                    color: color(border),
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..container::Style::default()
+            }),
+    )
+    .width(Fill)
+    .padding(Padding::from([12.0, t.metrics.row_pad_h]))
+    .into()
+}
+
 /// The routines panel (SPEC §7). `now` is Unix seconds; times show in the
 /// computer's local zone.
 pub fn routines_panel<'a>(
@@ -2367,9 +2393,15 @@ pub fn routines_panel<'a>(
             .align_y(Alignment::Center),
         );
     } else {
+        let boxed_radius = t.chrome.and_then(|c| c.boxed_routines);
+        let mut boxed = column![].spacing(0).width(Fill);
         for (i, r) in routines.rows.iter().enumerate() {
             if i > 0 {
-                col = col.push(divider(t, m.row_pad_h));
+                if boxed_radius.is_some() {
+                    boxed = boxed.push(divider(t, 0.0));
+                } else {
+                    col = col.push(divider(t, m.row_pad_h));
+                }
             }
             let name_color = if r.paused {
                 t.palette.text3
@@ -2407,20 +2439,33 @@ pub fn routines_panel<'a>(
                 Some(Action::TogglePause { id: r.id.clone() }),
             );
             right = right.push(toggle);
-            col = col.push(
-                row![
-                    text(r.name.as_str())
-                        .size(t.type_.row_name)
-                        .color(color(name_color))
-                        .wrapping(Wrapping::None)
-                        .width(Fill),
-                    right,
-                ]
-                .spacing(m.row_time_gap)
-                .height(Length::Fixed(t.controls.row_h))
-                .padding(Padding::from([0.0, m.row_pad_h]))
-                .align_y(Alignment::Center),
-            );
+            let item = row![
+                text(r.name.as_str())
+                    .size(t.type_.row_name)
+                    .color(color(name_color))
+                    .wrapping(Wrapping::None)
+                    .width(Fill),
+                right,
+            ]
+            .spacing(m.row_time_gap)
+            .height(Length::Fixed(t.controls.row_h))
+            .padding(Padding::from([
+                0.0,
+                if boxed_radius.is_some() {
+                    14.0
+                } else {
+                    m.row_pad_h
+                },
+            ]))
+            .align_y(Alignment::Center);
+            if boxed_radius.is_some() {
+                boxed = boxed.push(item);
+            } else {
+                col = col.push(item);
+            }
+        }
+        if let Some(radius) = boxed_radius {
+            col = col.push(boxed_routines_list(t, boxed.into(), radius));
         }
     }
 
@@ -6874,7 +6919,11 @@ pub fn chat_header<'a>(
                     t,
                     bros.avatars,
                     bros.more,
-                    t.palette.surface,
+                    if t.chrome.is_some_and(|c| c.flat_chat_title) {
+                        t.palette.window
+                    } else {
+                        t.palette.surface
+                    },
                 ));
             }
             inner = match rename {
@@ -6898,7 +6947,10 @@ pub fn chat_header<'a>(
             if dm {
                 inner = inner.push(tag(t, Key::ViewDmTag.as_str(), t.palette.text2));
             }
-            let left = if bros.avatars.is_empty() {
+            let flat_title = t.chrome.is_some_and(|c| c.flat_chat_title);
+            let left = if flat_title {
+                0.0
+            } else if bros.avatars.is_empty() {
                 14.0
             } else {
                 tok::TITLE_PAD
@@ -6909,7 +6961,7 @@ pub fn chat_header<'a>(
                     .align_y(Alignment::Center)
                     .padding(Padding {
                         top: 0.0,
-                        right: 14.0,
+                        right: if flat_title { 0.0 } else { 14.0 },
                         bottom: 0.0,
                         left,
                     })
@@ -9896,9 +9948,15 @@ pub fn routines_wave4_panel<'a>(
                 root = root.push(routines_panel(t, routines, now, false));
                 return root.into();
             }
+            let boxed_radius = t.chrome.and_then(|c| c.boxed_routines);
+            let mut boxed = column![].spacing(0).width(Fill);
             for (i, r) in routines.rows.iter().enumerate() {
                 if i > 0 {
-                    root = root.push(divider(t, m.row_pad_h));
+                    if boxed_radius.is_some() {
+                        boxed = boxed.push(divider(t, 0.0));
+                    } else {
+                        root = root.push(divider(t, m.row_pad_h));
+                    }
                 }
                 let name_color = if r.paused {
                     t.palette.text3
@@ -10200,19 +10258,35 @@ pub fn routines_wave4_panel<'a>(
                                 background: Some(color(t_copy.palette.sunken).into()),
                                 border: Border {
                                     color: color(t_copy.palette.border),
-                                    width: 1.0,
-                                    radius: 8.0.into(),
+                                    width: if boxed_radius.is_some() { 0.0 } else { 1.0 },
+                                    radius: if boxed_radius.is_some() {
+                                        6.0_f32
+                                    } else {
+                                        8.0_f32
+                                    }
+                                    .into(),
                                 },
                                 ..container::Style::default()
                             }),
                     );
                 }
 
-                root = root.push(
-                    container(item_col)
-                        .padding(Padding::from([10.0, m.row_pad_h]))
-                        .width(Fill),
-                );
+                if boxed_radius.is_some() {
+                    boxed = boxed.push(
+                        container(item_col)
+                            .padding(Padding::from([12.0, 14.0]))
+                            .width(Fill),
+                    );
+                } else {
+                    root = root.push(
+                        container(item_col)
+                            .padding(Padding::from([10.0, m.row_pad_h]))
+                            .width(Fill),
+                    );
+                }
+            }
+            if let Some(radius) = boxed_radius {
+                root = root.push(boxed_routines_list(t, boxed.into(), radius));
             }
         }
         RoutinesTab::Triggers => {

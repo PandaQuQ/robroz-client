@@ -455,6 +455,11 @@ pub struct Chrome {
     pub boxed_list: Option<f32>,
     /// Hide the accent bar on the selected conversation row.
     pub hide_selected_bar: bool,
+    /// Draw the chat header title without a capsule (no border or fill).
+    pub flat_chat_title: bool,
+    /// Draw routines as a boxed list with this card radius.
+    /// `None` keeps the original full-width routines rows.
+    pub boxed_routines: Option<f32>,
 }
 
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component

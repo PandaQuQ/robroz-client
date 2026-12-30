@@ -100,6 +100,8 @@ fn build(mode: Mode) -> Skin {
             button_radius: None,
             boxed_list: None,
             hide_selected_bar: false,
+            flat_chat_title: false,
+            boxed_routines: None,
         }),
         mode,
         material: MaterialKind::Mica,

@@ -96,6 +96,8 @@ fn build(mode: Mode) -> Skin {
             button_radius: Some(999.0),
             boxed_list: Some(12.0),
             hide_selected_bar: true,
+            flat_chat_title: true,
+            boxed_routines: Some(12.0),
         }),
         mode,
         material: MaterialKind::Tonal,
@@ -400,6 +402,8 @@ mod tests {
             assert!(c.content_card.is_none());
             assert!(c.hide_selected_bar);
             assert_eq!(c.boxed_list, Some(12.0));
+            assert_eq!(c.boxed_routines, Some(12.0));
+            assert!(c.flat_chat_title);
             assert_eq!(c.button_radius, Some(999.0));
             assert_eq!(a.chat.own_bg, solid.chat.own_bg);
             assert_eq!(a.chat.bro_bg, solid.chat.bro_bg);
