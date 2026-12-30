@@ -668,7 +668,11 @@ pub(crate) fn faded(c: Rgb, alpha: f32) -> Color {
 pub const fn ui_family() -> font::Family {
     #[cfg(target_arch = "wasm32")]
     {
-        font::Family::Name("Fira Sans")
+        // The browser build embeds a Noto Sans CJK SC subset (see
+        // robroz-web). cosmic-text's fallback lists are empty on wasm, so a
+        // CJK font is never picked as a fallback: select it explicitly.
+        // The face also covers Latin.
+        font::Family::Name("Noto Sans CJK SC")
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
     {

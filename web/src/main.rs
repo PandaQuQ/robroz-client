@@ -31,6 +31,9 @@ pub fn main() -> iced::Result {
 
     iced::application(App::boot, App::update, App::view)
         .title("robroz")
+        // Embedded so the CJK face is in the font database before the first frame.
+        .font(include_bytes!("../fonts/robroz-cjk-sc-subset.otf").as_slice())
+        .default_font(robroz_ui::view::regular())
         .subscription(App::subscription)
         .theme(App::theme)
         .window(window::Settings {

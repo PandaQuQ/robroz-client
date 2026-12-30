@@ -41,9 +41,6 @@ pub const NARROW_BREAKPOINT: f32 = 480.0;
 /// Sidebar width on wide screens, matching the desktop list.
 const SIDEBAR_WIDTH: f32 = 300.0;
 
-/// Bundled OFL CJK font (Noto Sans CJK SC subset), copied by Trunk.
-pub const CJK_FONT_URL: &str = "assets/robroz-cjk-sc-subset.otf";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Connect,
@@ -88,7 +85,6 @@ pub enum Message {
     SendTask,
     UiAction(Action),
     WindowResized(f32, f32),
-    FontLoaded(Option<Vec<u8>>),
     GroupsLoaded(Result<(Option<String>, Vec<GroupSummary>), ApiError>),
     EventsLoaded(String, Result<Vec<Event>, ApiError>),
     SayFinished(String, Result<(), ApiError>),
@@ -225,7 +221,7 @@ impl App {
             }
         }
 
-        (app, Task::perform(fetch_cjk_font(), Message::FontLoaded))
+        (app, Task::none())
     }
 
     fn enter_demo(&mut self) {
@@ -431,8 +427,6 @@ impl App {
                 self.set_locale(next);
                 Task::none()
             }
-            Message::FontLoaded(Some(bytes)) => iced::font::load(bytes).discard(),
-            Message::FontLoaded(None) => Task::none(),
             Message::DemoPressed => {
                 self.enter_demo();
                 self.narrow_pane = NarrowPane::Conversation;
@@ -1230,31 +1224,6 @@ fn browser_language() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
         web_sys::window().and_then(|w| w.navigator().language())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        None
-    }
-}
-
-/// Fetch the bundled CJK subset. `None` when it cannot be loaded; the UI
-/// still works, CJK then shows as missing glyphs.
-async fn fetch_cjk_font() -> Option<Vec<u8>> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        use wasm_bindgen::JsCast;
-        use wasm_bindgen_futures::JsFuture;
-        let win = web_sys::window()?;
-        let resp: web_sys::Response = JsFuture::from(win.fetch_with_str(CJK_FONT_URL))
-            .await
-            .ok()?
-            .dyn_into()
-            .ok()?;
-        if !resp.ok() {
-            return None;
-        }
-        let buf = JsFuture::from(resp.array_buffer().ok()?).await.ok()?;
-        Some(js_sys::Uint8Array::new(&buf).to_vec())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
