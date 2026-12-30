@@ -93,6 +93,8 @@ impl SkinId {
             d.split(':')
                 .any(|part| part.trim().eq_ignore_ascii_case("gnome"))
         });
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = gnome;
         #[cfg(target_os = "macos")]
         {
             Self::Macos
@@ -108,10 +110,6 @@ impl SkinId {
             } else {
                 Self::Solid
             }
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            let _ = gnome;
         }
     }
 
