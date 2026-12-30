@@ -56,3 +56,22 @@ jobs:
         # New crates are picked up automatically. The mobile crate is built
         # for Android and iOS by mobile.yml and is not checked here.
         run: cargo check --locked --all-targets --workspace --exclude robroz-mobile
+
+  # Single required status for the ruleset. When `check` is skipped for a
+  # docs-only PR, GitHub reports one skipped `check` and never the matrix
+  # names, so requiring `check (windows-latest)` / `check (macos-latest)`
+  # would leave docs PRs blocked. This job always reports and passes only if
+  # `check` succeeded or was skipped.
+  cross-check-ok:
+    needs: [changes, check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require check to pass or be skipped
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CHECK: ${{ needs.check.result }}
+        run: |
+          echo "changes=$CHANGES check=$CHECK"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$CHECK" = success ] || [ "$CHECK" = skipped ] || exit 1
