@@ -1,12 +1,18 @@
-//! Main iced application for `robroz-web`.
+//! Shell glue for the `robroz-web` iced application.
 //!
-//! Supports:
-//! - Connect screen with host URL + bearer token (`rbzu_...`, stored in `sessionStorage` only)
-//! - Responsive wide (1040px+) 2-column layout and narrow (390px) single-pane layout with 44px touch targets
-//! - Complete send-task and approval flows against a live robroz host or offline demo mode
-//! - Live SSE stream via `fetch()` + `ReadableStream` with zero threads
+//! The visible pieces are the shared `robroz_ui` views, so the browser build
+//! looks like the desktop client and picks up later card work:
+//! - conversation list: `view::conversation_list` (desktop rows, unread dot)
+//! - chat header: `view::chat_header` (narrow back chevron + unread count)
+//! - composer: `view::composer` (centred ↑ send button)
+//! - cards: `view::card` (choice, approval, draft, confirm)
+//! - bubbles: `view::bubble_style` / `view::bubble_padding`
+//!
+//! This file owns only the connect screen, the responsive shell, the host
+//! calls and the browser storage. Every UI string goes through
+//! `robroz_ui::i18n`; the product default language is Chinese.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{
@@ -15,7 +21,9 @@ use iced::{
 };
 use robroz_contract::{Event, TaskState};
 use robroz_ui::cards::interact::CardUi;
-use robroz_ui::cards::{ApprovalCard, ApprovalState};
+use robroz_ui::cards::{ApprovalState, Card};
+use robroz_ui::conversations::{self, Conversations};
+use robroz_ui::i18n::{self, Key, Locale};
 use robroz_ui::storage::Store;
 use robroz_ui::view::{self, color, Action};
 use robroz_ui::{Mode, Skin};
@@ -25,10 +33,16 @@ use crate::protocol::{
     is_unencrypted_remote, normalize_base_url, ApiError, GroupSummary, Token, WebApi,
 };
 use crate::sse::StreamUpdate;
-use crate::storage::{BrowserStore, KEY_HOST, KEY_THEME, KEY_TOKEN};
+use crate::storage::{BrowserStore, KEY_HOST, KEY_LANG, KEY_THEME, KEY_TOKEN};
 
 /// Width threshold below which the app uses single-pane mobile layout + 44px touch targets.
 pub const NARROW_BREAKPOINT: f32 = 480.0;
+
+/// Sidebar width on wide screens, matching the desktop list.
+const SIDEBAR_WIDTH: f32 = 300.0;
+
+/// Bundled OFL CJK font (Noto Sans CJK SC subset), copied by Trunk.
+pub const CJK_FONT_URL: &str = "assets/robroz-cjk-sc-subset.otf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -42,6 +56,25 @@ pub enum NarrowPane {
     Conversation,
 }
 
+/// A status line kept as a key so it follows a language switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    Key(Key),
+    WithDetail(Key, String),
+    /// Host-provided text (already in the host's language).
+    Raw(String),
+}
+
+impl Note {
+    fn text(&self) -> String {
+        match self {
+            Note::Key(k) => k.as_str().to_owned(),
+            Note::WithDetail(k, d) => k.fill(&[d]),
+            Note::Raw(s) => s.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     HostChanged(String),
@@ -50,12 +83,12 @@ pub enum Message {
     DemoPressed,
     DisconnectPressed,
     ToggleTheme,
-    SelectGroup(String),
-    BackToList,
+    ToggleLanguage,
     ComposerChanged(String),
     SendTask,
     UiAction(Action),
     WindowResized(f32, f32),
+    FontLoaded(Option<Vec<u8>>),
     GroupsLoaded(Result<(Option<String>, Vec<GroupSummary>), ApiError>),
     EventsLoaded(String, Result<Vec<Event>, ApiError>),
     SayFinished(String, Result<(), ApiError>),
@@ -68,23 +101,34 @@ pub struct App {
     narrow_pane: NarrowPane,
     demo_mode: bool,
     mode: Mode,
+    locale: Locale,
     width: f32,
     host_input: String,
     token_input: String,
     connecting: bool,
-    conn_error: Option<String>,
+    conn_error: Option<Note>,
     live_connected: bool,
     me_id: Option<String>,
     groups: Vec<GroupSummary>,
+    conversations: Conversations,
     active_group: Option<String>,
     feeds: HashMap<String, Vec<FeedItem>>,
     composer: String,
     sending: bool,
-    status_banner: Option<String>,
+    status_banner: Option<Note>,
     next_demo_seq: u32,
     card_ui: CardUi,
     local_store: BrowserStore,
     session_store: BrowserStore,
+}
+
+/// Language choice: `?lang=` (screenshots, links) > stored `robroz.lang`
+/// > browser `navigator.language` > Chinese.
+pub fn choose_locale(url: Option<&str>, stored: Option<&str>, browser: Option<&str>) -> Locale {
+    url.and_then(Locale::parse)
+        .or_else(|| stored.and_then(Locale::parse))
+        .or_else(|| browser.and_then(Locale::parse))
+        .unwrap_or(Locale::Zh)
 }
 
 impl App {
@@ -111,11 +155,19 @@ impl App {
             }
         }
 
+        let locale = choose_locale(
+            params.get("lang").map(String::as_str),
+            local_store.get(KEY_LANG).as_deref(),
+            browser_language().as_deref(),
+        );
+        i18n::set_locale(locale);
+
         let mut app = Self {
             screen: Screen::Connect,
             narrow_pane: NarrowPane::Conversation,
             demo_mode: false,
             mode,
+            locale,
             width,
             host_input: saved_host,
             token_input: saved_token,
@@ -124,6 +176,7 @@ impl App {
             live_connected: false,
             me_id: None,
             groups: Vec::new(),
+            conversations: Conversations::default(),
             active_group: None,
             feeds: HashMap::new(),
             composer: String::new(),
@@ -144,11 +197,11 @@ impl App {
                 }
                 "send" => {
                     app.enter_demo();
-                    app.composer = String::from("@Ada verify the web bundle and report status");
+                    app.composer = fake::demo_composer(locale);
                 }
                 "sent" => {
                     app.enter_demo();
-                    app.composer = String::from("@Ada verify the web bundle and report status");
+                    app.composer = fake::demo_composer(locale);
                     let _ = app.update(Message::SendTask);
                 }
                 "approved" => {
@@ -172,7 +225,7 @@ impl App {
             }
         }
 
-        (app, Task::none())
+        (app, Task::perform(fetch_cjk_font(), Message::FontLoaded))
     }
 
     fn enter_demo(&mut self) {
@@ -182,12 +235,50 @@ impl App {
         self.connecting = false;
         self.live_connected = true;
         self.me_id = Some(String::from("u-me"));
-        self.groups = fake::demo_groups();
+        self.groups = fake::demo_groups(self.locale);
         self.feeds.clear();
         for g in &self.groups {
-            self.feeds.insert(g.id.clone(), fake::demo_feed(&g.id));
+            self.feeds
+                .insert(g.id.clone(), fake::demo_feed(&g.id, self.locale));
         }
         self.active_group = self.groups.first().map(|g| g.id.clone());
+        self.sync_conversations();
+    }
+
+    /// Mirror `groups` into the shared conversation model used by
+    /// `view::conversation_list`.
+    fn sync_conversations(&mut self) {
+        let mut list = Conversations::default();
+        for g in &self.groups {
+            list.upsert(&g.id, &g.name, g.dm);
+            list.apply_unread(&g.id, u64::from(g.unread), None);
+            if let Some(preview) = self.feeds.get(&g.id).and_then(|f| f.last()).map(preview_of) {
+                list.set_preview(&g.id, preview);
+            }
+        }
+        self.conversations = list;
+    }
+
+    fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        i18n::set_locale(locale);
+        if self.demo_mode {
+            // Demo content is written in the UI language; keep read state.
+            let unread: HashMap<String, u32> = self
+                .groups
+                .iter()
+                .map(|g| (g.id.clone(), g.unread))
+                .collect();
+            self.groups = fake::demo_groups(locale);
+            for g in &mut self.groups {
+                g.unread = unread.get(&g.id).copied().unwrap_or(g.unread);
+            }
+            self.feeds.clear();
+            for g in &self.groups {
+                self.feeds.insert(g.id.clone(), fake::demo_feed(&g.id, locale));
+            }
+            self.sync_conversations();
+        }
     }
 
     pub fn is_narrow(&self) -> bool {
@@ -242,6 +333,72 @@ impl App {
         Subscription::batch([resize, sse])
     }
 
+    fn select_group(&mut self, gid: String) -> Task<Message> {
+        self.active_group = Some(gid.clone());
+        self.narrow_pane = NarrowPane::Conversation;
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
+            g.unread = 0;
+        }
+        self.conversations.mark_read(&gid);
+        self.sync_conversations();
+        if self.demo_mode {
+            Task::none()
+        } else {
+            let api = self.api();
+            let gid_clone = gid.clone();
+            Task::perform(
+                async move { api.get_events(&gid_clone).await },
+                move |res| Message::EventsLoaded(gid.clone(), res),
+            )
+        }
+    }
+
+    fn send_task(&mut self) -> Task<Message> {
+        let text = self.composer.trim().to_owned();
+        if text.is_empty() {
+            return Task::none();
+        }
+        let Some(gid) = self.active_group.clone() else {
+            return Task::none();
+        };
+        self.composer.clear();
+        if self.demo_mode {
+            self.next_demo_seq += 1;
+            let seq = self.next_demo_seq;
+            let me = fake::me_name(self.locale);
+            let detail = Key::WebDemoTaskDetail.fill(&[&"Ada"]);
+            let now = Key::RoutineRunJustNow.as_str().to_owned();
+            let feed = self.feeds.entry(gid).or_default();
+            feed.push(FeedItem::UserMessage {
+                id: format!("m-demo-{seq}"),
+                sender: me,
+                text: text.clone(),
+                time: now,
+            });
+            feed.push(FeedItem::TaskCard {
+                id: format!("t-demo-{seq}"),
+                bot: String::from("Ada"),
+                title: text,
+                status: TaskStatus::Running,
+                detail,
+                elapsed: String::from("1s"),
+            });
+            self.status_banner = Some(Note::Key(Key::WebTaskSent));
+            self.sync_conversations();
+            return Task::none();
+        }
+        self.sending = true;
+        let api = self.api();
+        let gid_req = gid.clone();
+        Task::perform(
+            async move {
+                let _ = api.say(&gid_req, &text).await?;
+                Ok(())
+            },
+            move |res| Message::SayFinished(gid.clone(), res),
+        )
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::HostChanged(v) => {
@@ -264,6 +421,17 @@ impl App {
                 let _ = self.local_store.set(KEY_THEME, val);
                 Task::none()
             }
+            Message::ToggleLanguage => {
+                let next = match self.locale {
+                    Locale::Zh => Locale::En,
+                    Locale::En => Locale::Zh,
+                };
+                let _ = self.local_store.set(KEY_LANG, next.code());
+                self.set_locale(next);
+                Task::none()
+            }
+            Message::FontLoaded(Some(bytes)) => iced::font::load(bytes).discard(),
+            Message::FontLoaded(None) => Task::none(),
             Message::DemoPressed => {
                 self.enter_demo();
                 self.narrow_pane = NarrowPane::Conversation;
@@ -305,6 +473,7 @@ impl App {
                 self.screen = Screen::Chat;
                 self.me_id = me_id;
                 self.groups = groups;
+                self.sync_conversations();
                 let first = self.groups.first().map(|g| g.id.clone());
                 self.active_group = first.clone();
                 if let Some(gid) = first {
@@ -321,32 +490,9 @@ impl App {
             Message::GroupsLoaded(Err(err)) => {
                 self.connecting = false;
                 self.conn_error = Some(match err {
-                    ApiError::Unauthorized => {
-                        String::from("Token rejected (401). Check your rbzu_ token.")
-                    }
-                    other => format!("Connection failed: {other}"),
+                    ApiError::Unauthorized => Note::Key(Key::ClientTokenRejectedTitle),
+                    other => Note::WithDetail(Key::WebConnectFailed, other.to_string()),
                 });
-                Task::none()
-            }
-            Message::SelectGroup(gid) => {
-                self.active_group = Some(gid.clone());
-                self.narrow_pane = NarrowPane::Conversation;
-                if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
-                    g.unread = 0;
-                }
-                if self.demo_mode {
-                    Task::none()
-                } else {
-                    let api = self.api();
-                    let gid_clone = gid.clone();
-                    Task::perform(
-                        async move { api.get_events(&gid_clone).await },
-                        move |res| Message::EventsLoaded(gid.clone(), res),
-                    )
-                }
-            }
-            Message::BackToList => {
-                self.narrow_pane = NarrowPane::List;
                 Task::none()
             }
             Message::EventsLoaded(gid, Ok(events)) => {
@@ -355,60 +501,21 @@ impl App {
                     .filter_map(event_to_feed_item)
                     .collect::<Vec<_>>();
                 self.feeds.insert(gid, items);
+                self.sync_conversations();
                 Task::none()
             }
             Message::EventsLoaded(_gid, Err(err)) => {
-                self.status_banner = Some(format!("Failed to load events: {err}"));
+                self.status_banner = Some(Note::WithDetail(Key::WebLoadFailed, err.to_string()));
                 Task::none()
             }
             Message::ComposerChanged(v) => {
                 self.composer = v;
                 Task::none()
             }
-            Message::SendTask => {
-                let text = self.composer.trim().to_owned();
-                if text.is_empty() {
-                    return Task::none();
-                }
-                let Some(gid) = self.active_group.clone() else {
-                    return Task::none();
-                };
-                self.composer.clear();
-                if self.demo_mode {
-                    self.next_demo_seq += 1;
-                    let seq = self.next_demo_seq;
-                    let feed = self.feeds.entry(gid).or_default();
-                    feed.push(FeedItem::UserMessage {
-                        id: format!("m-demo-{seq}"),
-                        sender: String::from("Me"),
-                        text: text.clone(),
-                        time: String::from("Just now"),
-                    });
-                    feed.push(FeedItem::TaskCard {
-                        id: format!("t-demo-{seq}"),
-                        bot: String::from("Ada"),
-                        title: text,
-                        status: TaskStatus::Running,
-                        detail: String::from("Dispatched to Ada on web client."),
-                        elapsed: String::from("1s"),
-                    });
-                    self.status_banner = Some(String::from("Task dispatched."));
-                    return Task::none();
-                }
-                self.sending = true;
-                let api = self.api();
-                let gid_req = gid.clone();
-                Task::perform(
-                    async move {
-                        let _ = api.say(&gid_req, &text).await?;
-                        Ok(())
-                    },
-                    move |res| Message::SayFinished(gid.clone(), res),
-                )
-            }
+            Message::SendTask => self.send_task(),
             Message::SayFinished(gid, Ok(())) => {
                 self.sending = false;
-                self.status_banner = Some(String::from("Task sent."));
+                self.status_banner = Some(Note::Key(Key::WebTaskSent));
                 let api = self.api();
                 let gid_req = gid.clone();
                 Task::perform(async move { api.get_events(&gid_req).await }, move |res| {
@@ -417,38 +524,22 @@ impl App {
             }
             Message::SayFinished(_gid, Err(err)) => {
                 self.sending = false;
-                self.status_banner = Some(format!("Send failed: {err}"));
+                self.status_banner = Some(Note::WithDetail(Key::WebSendFailed, err.to_string()));
                 Task::none()
             }
-            Message::UiAction(Action::Decide { card, approve }) => {
-                if self.demo_mode {
-                    self.apply_local_approval(&card, approve);
-                    self.status_banner = Some(if approve {
-                        String::from("Approved.")
-                    } else {
-                        String::from("Denied.")
-                    });
-                    return Task::none();
-                }
-                let api = self.api();
-                let card_req = card.clone();
-                Task::perform(
-                    async move { api.decide_approval(&card_req, approve).await },
-                    move |res| Message::ApprovalFinished(card.clone(), approve, res),
-                )
-            }
-            Message::UiAction(_) => Task::none(),
+            Message::UiAction(action) => self.ui_action(action),
             Message::ApprovalFinished(card, approve, Ok(())) => {
                 self.apply_local_approval(&card, approve);
-                self.status_banner = Some(if approve {
-                    String::from("Approved.")
+                self.status_banner = Some(Note::Key(if approve {
+                    Key::WebApproved
                 } else {
-                    String::from("Denied.")
-                });
+                    Key::WebDenied
+                }));
                 Task::none()
             }
             Message::ApprovalFinished(_card, _approve, Err(err)) => {
-                self.status_banner = Some(format!("Approval failed: {err}"));
+                self.status_banner =
+                    Some(Note::WithDetail(Key::WebApprovalFailed, err.to_string()));
                 Task::none()
             }
             Message::StreamEvent(StreamUpdate::Connected) => {
@@ -465,6 +556,7 @@ impl App {
                 {
                     let feed = self.feeds.entry(gid).or_default();
                     upsert_feed_item(feed, item);
+                    self.sync_conversations();
                 }
                 Task::none()
             }
@@ -475,20 +567,57 @@ impl App {
         }
     }
 
+    /// Actions emitted by the shared `robroz_ui` views.
+    fn ui_action(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::OpenChat { group } => self.select_group(group),
+            Action::BackToList => {
+                self.narrow_pane = NarrowPane::List;
+                Task::none()
+            }
+            Action::ComposerEdit { text } => {
+                self.composer = text;
+                Task::none()
+            }
+            Action::ComposerSend => self.send_task(),
+            Action::Decide { card, approve } => {
+                if self.demo_mode {
+                    self.apply_local_approval(&card, approve);
+                    self.status_banner = Some(Note::Key(if approve {
+                        Key::WebApproved
+                    } else {
+                        Key::WebDenied
+                    }));
+                    return Task::none();
+                }
+                let api = self.api();
+                let card_req = card.clone();
+                Task::perform(
+                    async move { api.decide_approval(&card_req, approve).await },
+                    move |res| Message::ApprovalFinished(card.clone(), approve, res),
+                )
+            }
+            // Other shared actions (settings, group menu, tasks page, …) are
+            // not wired in the web shell yet.
+            _ => Task::none(),
+        }
+    }
+
     fn apply_local_approval(&mut self, card_id: &str, approve: bool) {
         let now = chrono::Utc::now().timestamp();
+        let me = fake::me_name(self.locale);
         for feed in self.feeds.values_mut() {
             for item in feed.iter_mut() {
-                if let FeedItem::Approval(card) = item {
+                if let FeedItem::Card(Card::Approval(card)) = item {
                     if card.id == card_id {
                         card.state = if approve {
                             ApprovalState::Approved {
-                                by: Some(String::from("Me")),
+                                by: Some(me.clone()),
                                 at: now,
                             }
                         } else {
                             ApprovalState::Denied {
-                                by: Some(String::from("Me")),
+                                by: Some(me.clone()),
                                 at: now,
                             }
                         };
@@ -502,14 +631,15 @@ impl App {
                             TaskStatus::Failed
                         };
                         *detail = if approve {
-                            String::from("Approved — executing deploy/preflight.sh...")
+                            Key::WebDemoApprovedDetail.as_str().to_owned()
                         } else {
-                            String::from("Denied by owner.")
+                            Key::WebDemoDeniedDetail.as_str().to_owned()
                         };
                     }
                 }
             }
         }
+        self.sync_conversations();
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -517,6 +647,34 @@ impl App {
         match self.screen {
             Screen::Connect => self.view_connect(&t),
             Screen::Chat => self.view_workspace(&t),
+        }
+    }
+
+    fn small_button<'a>(
+        t: &Skin,
+        label: &'a str,
+        msg: Message,
+    ) -> iced::widget::Button<'a, Message> {
+        button(text(label).size(12).align_y(Alignment::Center).height(Fill))
+            .height(Length::Fixed(t.controls.touch_target.max(32.0)))
+            .padding(Padding::from([0, 10]))
+            .style(secondary_btn(t))
+            .on_press(msg)
+    }
+
+    fn theme_label(&self) -> &'static str {
+        if self.mode == Mode::Dark {
+            Key::ClientThemeLight.as_str()
+        } else {
+            Key::ClientThemeDark.as_str()
+        }
+    }
+
+    /// Label of the language switch: the other language's own name.
+    fn language_label(&self) -> &'static str {
+        match self.locale {
+            Locale::Zh => Locale::En.native_name(),
+            Locale::En => Locale::Zh.native_name(),
         }
     }
 
@@ -534,43 +692,32 @@ impl App {
                     .size(24)
                     .font(view::bold())
                     .color(color(t.palette.text)),
-                text("Connect to your robroz host")
+                text(Key::WebConnectSubtitle.as_str())
                     .size(13)
                     .color(color(t.palette.text2)),
             ]
             .spacing(4),
             space::horizontal(),
-            button(
-                text(if self.mode == Mode::Dark {
-                    "Light"
-                } else {
-                    "Dark"
-                })
-                .size(13)
-            )
-            .padding(Padding::from([8, 12]))
-            .style(secondary_btn(t))
-            .on_press(Message::ToggleTheme),
+            Self::small_button(t, self.language_label(), Message::ToggleLanguage),
+            Self::small_button(t, self.theme_label(), Message::ToggleTheme),
         ]
+        .spacing(6)
         .align_y(Alignment::Center);
 
         let host_field = column![
-            text("Host URL")
+            text(Key::ConnHostLabel.as_str())
                 .size(13)
                 .font(view::semibold())
                 .color(color(t.palette.text)),
-            text_input(
-                "https://host.example (blank for same origin)",
-                &self.host_input
-            )
-            .on_input(Message::HostChanged)
-            .padding(10)
-            .size(14),
+            text_input(Key::WebHostPlaceholder.as_str(), &self.host_input)
+                .on_input(Message::HostChanged)
+                .padding(10)
+                .size(14),
         ]
         .spacing(6);
 
         let token_field = column![
-            text("Bearer Token (rbzu_...)")
+            text(Key::ConnTokenLabel.as_str())
                 .size(13)
                 .font(view::semibold())
                 .color(color(t.palette.text)),
@@ -580,7 +727,7 @@ impl App {
                 .on_submit(Message::ConnectPressed)
                 .padding(10)
                 .size(14),
-            text("Stored only in sessionStorage for this tab; never logged.")
+            text(Key::WebTokenStorageHint.as_str())
                 .size(12)
                 .color(color(t.palette.text2)),
         ]
@@ -590,21 +737,25 @@ impl App {
 
         if is_unencrypted_remote(&self.host_input) {
             card_col = card_col.push(
-                text("Warning: unencrypted http:// sends bearer tokens in plaintext.")
+                text(Key::ConnUnencryptedHint.as_str())
                     .size(12)
                     .color(color(robroz_ui::theme::DANGER)),
             );
         }
 
         if let Some(err) = &self.conn_error {
-            card_col = card_col.push(text(err).size(13).color(color(robroz_ui::theme::DANGER)));
+            card_col = card_col.push(
+                text(err.text())
+                    .size(13)
+                    .color(color(robroz_ui::theme::DANGER)),
+            );
         }
 
         let connect_btn = button(
             text(if self.connecting {
-                "Connecting..."
+                Key::ConnConnecting.as_str()
             } else {
-                "Connect"
+                Key::ConnConnect.as_str()
             })
             .size(14)
             .font(view::semibold())
@@ -620,7 +771,7 @@ impl App {
         .on_press_maybe((!self.connecting).then_some(Message::ConnectPressed));
 
         let demo_btn = button(
-            text("Open Demo Workspace")
+            text(Key::WebOpenDemo.as_str())
                 .size(14)
                 .color(color(t.palette.text))
                 .align_x(Alignment::Center)
@@ -658,7 +809,7 @@ impl App {
             }
         } else {
             row![
-                self.view_sidebar(t, Length::Fixed(268.0)),
+                self.view_sidebar(t, Length::Fixed(SIDEBAR_WIDTH)),
                 self.view_chat_pane(t),
             ]
             .width(Fill)
@@ -668,158 +819,109 @@ impl App {
     }
 
     fn view_sidebar(&self, t: &Skin, width: Length) -> Element<'_, Message> {
-        let touch_h = t.controls.touch_target.max(44.0);
-        let head = row![
-            text("Chats")
-                .size(19)
-                .font(view::bold())
-                .color(color(t.palette.text)),
+        let list_width = if self.is_narrow() {
+            self.width
+        } else {
+            SIDEBAR_WIDTH
+        };
+        let tools = row![
             space::horizontal(),
-            button(
-                text(if self.mode == Mode::Dark {
-                    "Light"
-                } else {
-                    "Dark"
-                })
-                .size(12)
-            )
-            .padding(Padding::from([6, 10]))
-            .style(secondary_btn(t))
-            .on_press(Message::ToggleTheme),
-            button(text("Disconnect").size(12))
-                .padding(Padding::from([6, 10]))
-                .style(secondary_btn(t))
-                .on_press(Message::DisconnectPressed),
+            Self::small_button(t, self.language_label(), Message::ToggleLanguage),
+            Self::small_button(t, self.theme_label(), Message::ToggleTheme),
+            Self::small_button(
+                t,
+                Key::WebDisconnect.as_str(),
+                Message::DisconnectPressed
+            ),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center);
 
-        let mut list = column![].spacing(6);
-        for g in &self.groups {
-            let selected = self.active_group.as_deref() == Some(g.id.as_str());
-            let mut item_row = row![
-                column![
-                    text(&g.name)
-                        .size(14)
-                        .font(if selected {
-                            view::semibold()
-                        } else {
-                            view::regular()
-                        })
-                        .color(color(t.palette.text)),
-                    text(if g.dm { "Direct message" } else { "Group" })
-                        .size(12)
-                        .color(color(t.palette.text2)),
-                ]
-                .spacing(2),
-                space::horizontal(),
-            ]
-            .align_y(Alignment::Center);
-
-            if g.unread > 0 {
-                let badge = container(
-                    text(g.unread.to_string())
-                        .size(11)
-                        .font(view::semibold())
-                        .color(color(t.palette.on_accent))
-                        .align_y(Alignment::Center)
-                        .height(Fill),
-                )
-                .padding(Padding::from([2, 7]))
-                .style(badge_style(t));
-                item_row = item_row.push(badge);
-            }
-
-            let btn = button(item_row)
-                .width(Fill)
-                .height(Length::Fixed(touch_h.max(52.0)))
-                .padding(Padding::from([8, 12]))
-                .style(sidebar_row_btn(t, selected))
-                .on_press(Message::SelectGroup(g.id.clone()));
-            list = list.push(btn);
-        }
+        let list = view::conversation_list(
+            t,
+            view::HomeList {
+                list: &self.conversations,
+                selected: if self.is_narrow() {
+                    None
+                } else {
+                    self.active_group.as_deref()
+                },
+                now: chrono::Utc::now().timestamp(),
+                width: list_width,
+                query: "",
+                me_name: None,
+                self_menu: false,
+                scale: 1.0,
+                active_tasks: 0,
+                pinned_groups: HashSet::new(),
+                hidden_groups: HashSet::new(),
+                paused_groups: HashSet::new(),
+                show_hidden: false,
+            },
+        )
+        .map(Message::UiAction);
 
         let status_line = text(if self.demo_mode {
-            "Demo mode (offline)"
+            Key::WebDemoMode.as_str()
         } else if self.live_connected {
-            "Connected (SSE live)"
+            Key::WebConnectedLive.as_str()
         } else {
-            "Connected"
+            Key::WebConnected.as_str()
         })
         .size(12)
         .color(color(t.palette.text2));
 
-        let body = column![head, scrollable(list).height(Fill), status_line,]
-            .spacing(12)
-            .height(Fill);
+        let body = column![
+            container(tools).padding(Padding::from([8, 12])),
+            container(list).height(Fill),
+            container(status_line).padding(Padding::from([6, 14])),
+        ]
+        .height(Fill);
 
         container(body)
             .width(width)
             .height(Fill)
-            .padding(14)
             .style(sidebar_bg_style(t))
             .into()
     }
 
     fn view_chat_pane(&self, t: &Skin) -> Element<'_, Message> {
-        let touch_h = t.controls.touch_target.max(40.0);
-        let active_name = self
+        let active = self
             .active_group
             .as_deref()
-            .and_then(|id| self.groups.iter().find(|g| g.id == id))
-            .map(|g| g.name.as_str())
-            .unwrap_or("robroz");
+            .and_then(|id| self.groups.iter().find(|g| g.id == id));
+        let active_name = active.map(|g| g.name.as_str()).unwrap_or("robroz");
+        let dm = active.map(|g| g.dm).unwrap_or(false);
+        let other_unread = self
+            .conversations
+            .unread_except(self.active_group.as_deref());
 
-        let mut header = row![].spacing(8).align_y(Alignment::Center);
-        if self.is_narrow() {
-            header = header.push(
-                button(
-                    text("< Chats")
-                        .size(13)
-                        .font(view::semibold())
-                        .color(color(t.palette.text))
-                        .align_y(Alignment::Center)
-                        .height(Fill),
-                )
-                .height(Length::Fixed(touch_h))
-                .padding(Padding::from([0, 12]))
-                .style(secondary_btn(t))
-                .on_press(Message::BackToList),
-            );
-        }
-        header = header
-            .push(
-                text(active_name)
-                    .size(17)
-                    .font(view::bold())
-                    .color(color(t.palette.text)),
-            )
-            .push(space::horizontal());
+        let mut header = row![view::chat_header(
+            t,
+            active_name,
+            dm,
+            self.is_narrow(),
+            other_unread,
+            None,
+            view::HeaderBros::default(),
+        )
+        .map(Message::UiAction)]
+        .spacing(8)
+        .align_y(Alignment::Center);
 
         if self.is_narrow() {
-            header = header.push(
-                button(
-                    text(if self.mode == Mode::Dark {
-                        "Light"
-                    } else {
-                        "Dark"
-                    })
-                    .size(12)
-                    .align_y(Alignment::Center)
-                    .height(Fill),
-                )
-                .height(Length::Fixed(touch_h))
-                .padding(Padding::from([0, 10]))
-                .style(secondary_btn(t))
-                .on_press(Message::ToggleTheme),
-            );
+            header = header.push(Self::small_button(
+                t,
+                self.theme_label(),
+                Message::ToggleTheme,
+            ));
         } else {
             let pill_label = if self.demo_mode {
-                "Demo"
+                Key::WebDemoBadge.as_str()
             } else if self.live_connected {
-                "Live"
+                Key::WebLiveBadge.as_str()
             } else {
-                "Online"
+                Key::WebOnlineBadge.as_str()
             };
             header = header.push(
                 container(
@@ -835,13 +937,13 @@ impl App {
 
         let header_bar = container(header)
             .width(Fill)
-            .padding(Padding::from([10, 16]))
+            .padding(Padding::from([4, if self.is_narrow() { 6 } else { 12 }]))
             .style(header_bar_style(t));
 
         let card_width = if self.is_narrow() {
             (self.width - 28.0).max(280.0)
         } else {
-            (self.width - 310.0).clamp(360.0, 680.0)
+            (self.width - SIDEBAR_WIDTH - 48.0).clamp(360.0, 680.0)
         };
 
         let mut feed_col = column![].spacing(12).width(Fill);
@@ -851,12 +953,16 @@ impl App {
             .and_then(|id| self.feeds.get(id))
         {
             for item in items {
-                feed_col = feed_col.push(self.view_feed_item(t, item, card_width));
+                feed_col = feed_col.push(self.view_feed_item(t, item, card_width, dm));
             }
         }
 
         if let Some(banner) = &self.status_banner {
-            feed_col = feed_col.push(text(banner).size(12).color(color(t.palette.text2)));
+            feed_col = feed_col.push(
+                text(banner.text())
+                    .size(12)
+                    .color(color(t.palette.text2)),
+            );
         }
 
         let stream = scrollable(
@@ -866,35 +972,16 @@ impl App {
         )
         .height(Fill);
 
-        let composer_bar = container(
-            row![
-                text_input("Send a task to your bro...", &self.composer)
-                    .on_input(Message::ComposerChanged)
-                    .on_submit(Message::SendTask)
-                    .padding(10)
-                    .size(14)
-                    .width(Fill),
-                button(
-                    text(if self.sending { "..." } else { "Send" })
-                        .size(14)
-                        .font(view::semibold())
-                        .color(color(t.palette.on_accent))
-                        .align_y(Alignment::Center)
-                        .height(Fill),
-                )
-                .height(Length::Fixed(touch_h))
-                .padding(Padding::from([0, 18]))
-                .style(primary_btn(t))
-                .on_press_maybe((!self.sending).then_some(Message::SendTask)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding(Padding::from([10, if self.is_narrow() { 10 } else { 16 }]))
-        .style(composer_bar_style(t));
+        let hint = conversations::composer_hint(active_name, dm);
+        let note = self
+            .status_banner
+            .as_ref()
+            .filter(|n| matches!(n, Note::WithDetail(Key::WebSendFailed, _)))
+            .map(Note::text);
+        let composer = view::composer(t, &self.composer, &hint, self.sending, note.as_deref(), None)
+            .map(Message::UiAction);
 
-        container(column![header_bar, stream, composer_bar].height(Fill))
+        container(column![header_bar, stream, composer].height(Fill))
             .width(Fill)
             .height(Fill)
             .style(window_bg_style(t))
@@ -906,6 +993,7 @@ impl App {
         t: &Skin,
         item: &'a FeedItem,
         card_width: f32,
+        in_group: bool,
     ) -> Element<'a, Message> {
         match item {
             FeedItem::UserMessage {
@@ -913,7 +1001,7 @@ impl App {
             } => {
                 let bubble = container(
                     column![
-                        text(body).size(14).color(color(t.chat.own_text)),
+                        text(body).size(t.type_.body).color(color(t.chat.own_text)),
                         text(time)
                             .size(11)
                             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.8)),
@@ -921,8 +1009,8 @@ impl App {
                     .spacing(4),
                 )
                 .max_width(card_width * 0.85)
-                .padding(Padding::from([10, 14]))
-                .style(own_bubble_style(t));
+                .padding(view::bubble_padding(t))
+                .style(view::bubble_style(*t, true, true));
                 row![space::horizontal(), bubble].width(Fill).into()
             }
             FeedItem::BotMessage {
@@ -941,13 +1029,13 @@ impl App {
                             space::horizontal(),
                             text(time).size(11).color(color(t.palette.text2)),
                         ],
-                        text(body).size(14).color(color(t.palette.text)),
+                        text(body).size(t.type_.body).color(color(t.palette.text)),
                     ]
                     .spacing(4),
                 )
                 .max_width(card_width)
-                .padding(Padding::from([10, 14]))
-                .style(surface_card_style(t));
+                .padding(view::bubble_padding(t))
+                .style(view::bubble_style(*t, false, true));
                 row![bubble, space::horizontal()].width(Fill).into()
             }
             FeedItem::TaskCard {
@@ -958,12 +1046,16 @@ impl App {
                 elapsed,
                 ..
             } => {
+                // Status card drawing lives in the desktop binary today; this
+                // uses the shared status-card style, dot and i18n status words.
                 let (status_label, dot_rgb) = match status {
-                    TaskStatus::Queued => ("Queued", t.status.waiting),
-                    TaskStatus::Running => ("Running", t.palette.accent),
-                    TaskStatus::AwaitingApproval => ("Waiting approval", t.status.waiting),
-                    TaskStatus::Done => ("Done", t.status.done),
-                    TaskStatus::Failed => ("Stopped", t.status.blocked),
+                    TaskStatus::Queued => (Key::CardQueued.as_str(), t.status.waiting),
+                    TaskStatus::Running => (Key::CardRunning.as_str(), t.palette.accent),
+                    TaskStatus::AwaitingApproval => {
+                        (Key::ClientAwaitingApproval.as_str(), t.status.waiting)
+                    }
+                    TaskStatus::Done => (Key::CardDone.as_str(), t.status.done),
+                    TaskStatus::Failed => (Key::CardBlocked.as_str(), t.status.blocked),
                 };
                 let card = container(
                     column![
@@ -988,30 +1080,43 @@ impl App {
                     .spacing(6),
                 )
                 .width(Length::Fixed(card_width))
-                .padding(14)
-                .style(surface_card_style(t));
+                .padding(view::card_padding(t))
+                .style(view::card_style(*t));
                 row![card, space::horizontal()].width(Fill).into()
             }
-            FeedItem::Approval(card) => {
-                let el = view::approval(
-                    t,
-                    card,
-                    &self.card_ui,
-                    card_width,
-                    false,
-                    false,
-                    self.me_id.as_deref(),
-                )
-                .map(Message::UiAction);
-                container(el).width(Length::Fixed(card_width)).into()
-            }
+            FeedItem::Card(card) => view::card(
+                t,
+                card,
+                &self.card_ui,
+                view::Caps::HOST,
+                card_width,
+                in_group,
+                false,
+                self.me_id.as_deref(),
+            )
+            .map(Message::UiAction),
         }
     }
 }
 
+fn preview_of(item: &FeedItem) -> String {
+    match item {
+        FeedItem::UserMessage { text, .. } | FeedItem::BotMessage { text, .. } => text.clone(),
+        FeedItem::TaskCard { title, .. } => title.clone(),
+        FeedItem::Card(Card::Approval(c)) => c.summary.clone(),
+        FeedItem::Card(_) => String::new(),
+    }
+}
+
 fn event_to_feed_item(event: &Event) -> Option<FeedItem> {
-    if let Some(card) = ApprovalCard::from_event(event) {
-        return Some(FeedItem::Approval(card));
+    if let Some(card) = robroz_ui::cards::ApprovalCard::from_event(event) {
+        return Some(FeedItem::approval(card));
+    }
+    if let Some(card) = robroz_ui::cards::ChoiceCard::from_event(event) {
+        return Some(FeedItem::Card(Card::Choice(card)));
+    }
+    if let Some(card) = robroz_ui::cards::confirm::ConfirmCard::from_event(event) {
+        return Some(FeedItem::Card(Card::Confirm(card)));
     }
     match event {
         Event::Message {
@@ -1021,7 +1126,7 @@ fn event_to_feed_item(event: &Event) -> Option<FeedItem> {
             ..
         } => Some(FeedItem::UserMessage {
             id: id.clone(),
-            sender: String::from("User"),
+            sender: String::new(),
             text: body.clone(),
             time: short_time(created_at),
         }),
@@ -1054,11 +1159,11 @@ fn event_to_feed_item(event: &Event) -> Option<FeedItem> {
             let detail = failure
                 .clone()
                 .or_else(|| progress.clone())
-                .unwrap_or_else(|| String::from("Working on task"));
+                .unwrap_or_default();
             Some(FeedItem::TaskCard {
                 id: id.clone(),
                 bot: bot_name.clone(),
-                title: format!("{bot_name} task"),
+                title: bot_name.clone(),
                 status,
                 detail,
                 elapsed: String::new(),
@@ -1069,21 +1174,16 @@ fn event_to_feed_item(event: &Event) -> Option<FeedItem> {
 }
 
 fn upsert_feed_item(feed: &mut Vec<FeedItem>, item: FeedItem) {
-    let id = match &item {
-        FeedItem::UserMessage { id, .. }
-        | FeedItem::BotMessage { id, .. }
-        | FeedItem::TaskCard { id, .. } => id.as_str(),
-        FeedItem::Approval(c) => c.id.as_str(),
-    };
-    if let Some(existing) = feed.iter_mut().find(|existing| {
-        let eid = match existing {
+    fn id_of(item: &FeedItem) -> &str {
+        match item {
             FeedItem::UserMessage { id, .. }
             | FeedItem::BotMessage { id, .. }
             | FeedItem::TaskCard { id, .. } => id.as_str(),
-            FeedItem::Approval(c) => c.id.as_str(),
-        };
-        eid == id
-    }) {
+            FeedItem::Card(c) => c.id(),
+        }
+    }
+    let id = id_of(&item);
+    if let Some(existing) = feed.iter_mut().find(|existing| id_of(existing) == id) {
         *existing = item;
     } else {
         feed.push(item);
@@ -1123,6 +1223,42 @@ fn initial_viewport_width() -> f32 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         1040.0
+    }
+}
+
+fn browser_language() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window().and_then(|w| w.navigator().language())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+/// Fetch the bundled CJK subset. `None` when it cannot be loaded; the UI
+/// still works, CJK then shows as missing glyphs.
+async fn fetch_cjk_font() -> Option<Vec<u8>> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen_futures::JsFuture;
+        let win = web_sys::window()?;
+        let resp: web_sys::Response = JsFuture::from(win.fetch_with_str(CJK_FONT_URL))
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        if !resp.ok() {
+            return None;
+        }
+        let buf = JsFuture::from(resp.array_buffer().ok()?).await.ok()?;
+        Some(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
     }
 }
 
@@ -1184,20 +1320,6 @@ fn header_bar_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-fn composer_bar_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
-    let bg = color(t.palette.surface);
-    let border = color(t.palette.divider);
-    move |_| container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
 fn surface_card_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
     let bg = color(t.palette.surface);
     let border = color(t.palette.border);
@@ -1220,33 +1342,6 @@ fn surface_card_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
             radius: radius.into(),
         },
         shadow: shadow.unwrap_or_default(),
-        ..Default::default()
-    }
-}
-
-fn own_bubble_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
-    let bg = color(t.chat.own_bg);
-    let radius = t.radii.card;
-    move |_| container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn badge_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
-    let bg = color(t.palette.accent_strong);
-    move |_| container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
         ..Default::default()
     }
 }
@@ -1314,33 +1409,6 @@ fn secondary_btn(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
-fn sidebar_row_btn(t: &Skin, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let base = if selected {
-        color(t.palette.control_checked)
-    } else {
-        Color::TRANSPARENT
-    };
-    let hover = color(t.palette.control_hover);
-    let fg = color(t.palette.text);
-    let radius = t.radii.row;
-    move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => hover,
-            _ => base,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: fg,
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: radius.into(),
-            },
-            ..Default::default()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1355,14 +1423,18 @@ mod tests {
         // Enter demo workspace and navigate list -> chat
         let _ = app.update(Message::DemoPressed);
         assert_eq!(app.screen, Screen::Chat);
-        let _ = app.update(Message::BackToList);
+        let _ = app.update(Message::UiAction(Action::BackToList));
         assert_eq!(app.narrow_pane, NarrowPane::List);
-        let _ = app.update(Message::SelectGroup(String::from("g-launch")));
+        let _ = app.update(Message::UiAction(Action::OpenChat {
+            group: String::from("g-launch"),
+        }));
         assert_eq!(app.narrow_pane, NarrowPane::Conversation);
 
-        // Send a task
-        let _ = app.update(Message::ComposerChanged(String::from("@Ada run tests")));
-        let _ = app.update(Message::SendTask);
+        // Send a task through the shared composer action
+        let _ = app.update(Message::UiAction(Action::ComposerEdit {
+            text: String::from("@Ada run tests"),
+        }));
+        let _ = app.update(Message::UiAction(Action::ComposerSend));
         assert!(app.composer.is_empty());
         let feed = app.feeds.get("g-launch").unwrap();
         assert!(feed
@@ -1377,7 +1449,17 @@ mod tests {
         let feed = app.feeds.get("g-launch").unwrap();
         assert!(feed.iter().any(|i| matches!(
             i,
-            FeedItem::Approval(c) if c.id == "apr-demo-1" && matches!(c.state, ApprovalState::Approved { .. })
+            FeedItem::Card(Card::Approval(c)) if c.id == "apr-demo-1" && matches!(c.state, ApprovalState::Approved { .. })
         )));
+    }
+
+    #[test]
+    fn locale_choice_prefers_url_then_stored_then_browser_then_zh() {
+        assert_eq!(choose_locale(Some("en"), Some("zh"), Some("zh-CN")), Locale::En);
+        assert_eq!(choose_locale(None, Some("en"), Some("zh-CN")), Locale::En);
+        assert_eq!(choose_locale(None, None, Some("en-US")), Locale::En);
+        assert_eq!(choose_locale(None, None, Some("fr-FR")), Locale::Zh);
+        assert_eq!(choose_locale(None, None, None), Locale::Zh);
+        assert_eq!(choose_locale(Some("xx"), None, None), Locale::Zh);
     }
 }

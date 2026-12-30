@@ -1888,5 +1888,47 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateDone => "Done",
         // Needs UI review.
         Key::DelegationNotAccepted => "Doesn't accept delegations",
+        // 连接到你的 robroz 宿主
+        Key::WebConnectSubtitle => "Connect to your robroz host",
+        // https://…（留空表示同源）
+        Key::WebHostPlaceholder => "https://... (blank = same origin)",
+        // 令牌只保存在本标签页的会话存储里，关闭标签页即清除，不会写入日志。
+        Key::WebTokenStorageHint => "The token is kept only in this tab's session storage, cleared when the tab closes, and never logged.",
+        // 打开演示
+        Key::WebOpenDemo => "Open demo",
+        // 断开
+        Key::WebDisconnect => "Disconnect",
+        // 演示模式（离线）
+        Key::WebDemoMode => "Demo mode (offline)",
+        // 已连接（实时推送）
+        Key::WebConnectedLive => "Connected (live)",
+        // 已连接
+        Key::WebConnected => "Connected",
+        // 演示
+        Key::WebDemoBadge => "Demo",
+        // 实时
+        Key::WebLiveBadge => "Live",
+        // 在线
+        Key::WebOnlineBadge => "Online",
+        // 任务已发送。
+        Key::WebTaskSent => "Task sent.",
+        // 已批准。
+        Key::WebApproved => "Approved.",
+        // 已拒绝。
+        Key::WebDenied => "Denied.",
+        // 连接失败：{0}
+        Key::WebConnectFailed => "Connection failed: {0}",
+        // 加载消息失败：{0}
+        Key::WebLoadFailed => "Failed to load events: {0}",
+        // 发送失败：{0}
+        Key::WebSendFailed => "Send failed: {0}",
+        // 审批失败：{0}
+        Key::WebApprovalFailed => "Approval failed: {0}",
+        // 已派给 {0}。
+        Key::WebDemoTaskDetail => "Dispatched to {0}.",
+        // 已批准，继续执行。
+        Key::WebDemoApprovedDetail => "Approved, continuing.",
+        // 已被拒绝。
+        Key::WebDemoDeniedDetail => "Denied by owner.",
     }
 }
