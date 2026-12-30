@@ -120,6 +120,12 @@ pub enum Message {
     PushResync,
     PushResyncFinished(Result<Option<crate::push_browser::Enabled>, crate::push::PushFailure>),
     PushNoop,
+    ThreadLoaded(
+        String,
+        String,
+        Result<crate::protocol::WebThreadPage, ApiError>,
+    ),
+    ThreadReplied(String, String, Result<(), ApiError>),
     Ime(ImeBridgeEvent),
 }
 
@@ -167,6 +173,12 @@ pub struct App {
     /// Event to reveal after the linked group's events load.
     pending_event: Option<String>,
     pub(crate) push: crate::push_ui::PushSettings,
+    /// Open web thread panel.
+    pub(crate) thread: Option<robroz_ui::cards::threads::ThreadDrawer>,
+    /// Root message id -> (reply count, last reply time) for thread entries.
+    thread_roots: HashMap<String, (u32, Option<String>)>,
+    /// Loaded group events, used to route a deep-linked event.
+    group_events: HashMap<String, Vec<Event>>,
     card_ui: CardUi,
     local_store: BrowserStore,
     session_store: BrowserStore,
@@ -258,6 +270,9 @@ impl App {
             pending_link: None,
             pending_event: None,
             push: crate::push_ui::PushSettings::default(),
+            thread: None,
+            thread_roots: HashMap::new(),
+            group_events: HashMap::new(),
             card_ui: CardUi::default(),
             local_store,
             session_store,
@@ -526,7 +541,137 @@ impl App {
         )
     }
 
+
+    fn open_thread(&mut self, root: String) -> Task<Message> {
+        let Some(group_id) = self.active_group.clone() else {
+            return Task::none();
+        };
+        if self.demo_mode {
+            return Task::none();
+        }
+        self.thread = Some(robroz_ui::cards::threads::ThreadDrawer::open(
+            group_id,
+            root,
+        ));
+        self.reload_thread()
+    }
+
+    fn reload_thread(&mut self) -> Task<Message> {
+        let Some(drawer) = self.thread.as_ref() else {
+            return Task::none();
+        };
+        let gid = drawer.group_id.clone();
+        let root = drawer.root_message_id.clone();
+        let api = self.api();
+        let g = gid.clone();
+        let r = root.clone();
+        Task::perform(
+            async move { api.get_thread_page(&g, &r).await },
+            move |res| Message::ThreadLoaded(gid.clone(), root.clone(), res),
+        )
+    }
+
+    fn record_thread_roots(&mut self, events: &[Event]) {
+        for event in events {
+            if let Some((id, count, last)) = crate::thread::reply_count(event) {
+                self.thread_roots.insert(id, (count, last));
+            }
+        }
+    }
+
+    fn thread_action(&mut self, action: &Action) -> Option<Task<Message>> {
+        match action {
+            Action::ThreadOpen { root_message_id } => Some(self.open_thread(root_message_id.clone())),
+            Action::ThreadClose => {
+                self.thread = None;
+                Some(Task::none())
+            }
+            Action::ThreadRetry => {
+                if let Some(d) = self.thread.as_mut() {
+                    d.loading = true;
+                    d.error = None;
+                }
+                Some(self.reload_thread())
+            }
+            Action::ThreadToggleRootExpand => {
+                if let Some(d) = self.thread.as_mut() {
+                    d.root_expanded = !d.root_expanded;
+                }
+                Some(Task::none())
+            }
+            Action::ThreadDraftChanged(text) => {
+                if let Some(d) = self.thread.as_mut() {
+                    d.draft = text.clone();
+                }
+                Some(Task::none())
+            }
+            Action::ThreadSend => {
+                let Some(d) = self.thread.as_mut() else {
+                    return Some(Task::none());
+                };
+                let Some(body) = d.take_draft() else {
+                    return Some(Task::none());
+                };
+                let gid = d.group_id.clone();
+                let root = d.root_message_id.clone();
+                let api = self.api();
+                let g = gid.clone();
+                let r = root.clone();
+                Some(Task::perform(
+                    async move { api.say_in_thread(&g, &r, &body).await.map(|_| ()) },
+                    move |res| Message::ThreadReplied(gid.clone(), root.clone(), res),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+
+    fn with_thread_entry<'a>(
+        &'a self,
+        t: &Skin,
+        id: &'a str,
+        bubble: Element<'a, Message>,
+        own: bool,
+    ) -> Element<'a, Message> {
+        if self.demo_mode || !self.thread_roots.contains_key(id) {
+            return bubble;
+        }
+        let (count, last) = self
+            .thread_roots
+            .get(id)
+            .map(|(c, l)| (*c, l.as_deref()))
+            .unwrap_or((0, None));
+        let entry = view::thread_entry(t, id, count, last, false).map(Message::UiAction);
+        column![bubble, entry]
+            .spacing(4)
+            .align_x(if own { Alignment::End } else { Alignment::Start })
+            .width(Fill)
+            .into()
+    }
+
+    fn view_thread_panel<'a>(&'a self, t: &Skin, narrow: bool, width: f32) -> Option<Element<'a, Message>> {
+        let drawer = self.thread.as_ref()?;
+        if self.active_group.as_deref() != Some(drawer.group_id.as_str()) {
+            return None;
+        }
+        Some(
+            view::thread_drawer(
+                t,
+                drawer,
+                narrow,
+                &self.board_ui,
+                &self.component_images,
+                width,
+            )
+            .map(Message::UiAction),
+        )
+    }
+
     fn select_group(&mut self, gid: String) -> Task<Message> {
+        if self.active_group.as_deref() != Some(gid.as_str()) {
+            self.thread = None;
+        }
         self.active_group = Some(gid.clone());
         self.narrow_pane = NarrowPane::Conversation;
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
@@ -754,7 +899,13 @@ impl App {
                     Ok(raw) => {
                         self.board_ui.entry(card.clone()).or_default().finish_ok();
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                            robroz_ui::cards::v0414::remember_raw(&value);
+                            let card_now = robroz_ui::cards::v0414::remember_raw(&value);
+                            if let (Some(drawer), Ok(event)) = (
+                                self.thread.as_mut(),
+                                serde_json::from_value::<Event>(value.clone()),
+                            ) {
+                                drawer.apply_delivery(&event, card_now);
+                            }
                             if let Ok(event) = serde_json::from_value::<Event>(value) {
                                 if let Some(item) = event_to_feed_item(&event) {
                                     for feed in self.feeds.values_mut() {
@@ -780,6 +931,12 @@ impl App {
                             .or_default()
                             .finish_err(status, code.as_deref());
                         if status == 409 {
+                            let in_thread = self.thread.as_ref().is_some_and(|d| {
+                                d.components.iter().any(|c| c.id == card)
+                            });
+                            if in_thread {
+                                return self.reload_thread();
+                            }
                             if let Some(group) = self.group_of_component(&card) {
                                 let api = self.api();
                                 return Task::perform(
@@ -810,9 +967,22 @@ impl App {
                     .iter()
                     .filter_map(event_to_feed_item)
                     .collect::<Vec<_>>();
-                self.feeds.insert(gid, items);
+                self.record_thread_roots(&events);
+                self.group_events.insert(gid.clone(), events);
+                self.feeds.insert(gid.clone(), items);
                 self.sync_conversations();
-                self.load_component_images()
+                let images = self.load_component_images();
+                if self.active_group.as_deref() == Some(gid.as_str()) {
+                    if let Some(event) = self.pending_event.take() {
+                        let events = self.group_events.get(&gid).cloned().unwrap_or_default();
+                        if let crate::thread::ThreadRoute::Thread(root) =
+                            crate::thread::route_deep_link_event(&events, &event)
+                        {
+                            return Task::batch([images, self.open_thread(root)]);
+                        }
+                    }
+                }
+                images
             }
             Message::EventsLoaded(_gid, Err(err)) => {
                 self.status_banner = Some(Note::WithDetail(Key::WebLoadFailed, err.to_string()));
@@ -994,6 +1164,46 @@ impl App {
                 Task::none()
             }
             Message::PushNoop => Task::none(),
+            Message::ThreadLoaded(gid, root, result) => {
+                let Some(drawer) = self.thread.as_mut() else {
+                    return Task::none();
+                };
+                if drawer.group_id != gid || drawer.root_message_id != root {
+                    return Task::none();
+                }
+                match result {
+                    Ok(page) => drawer.loaded(page.page, page.components),
+                    Err(_) => drawer.failed(if self.locale == Locale::Zh {
+                        "没能加载话题，请重试".to_owned()
+                    } else {
+                        "Couldn't load the thread. Try again.".to_owned()
+                    }),
+                }
+                self.load_component_images()
+            }
+            Message::ThreadReplied(gid, root, result) => {
+                let Some(drawer) = self.thread.as_mut() else {
+                    return Task::none();
+                };
+                if drawer.group_id != gid || drawer.root_message_id != root {
+                    return Task::none();
+                }
+                match result {
+                    Ok(()) => {
+                        drawer.sending = false;
+                        self.reload_thread()
+                    }
+                    Err(_) => {
+                        drawer.sending = false;
+                        drawer.error = Some(if self.locale == Locale::Zh {
+                            "回复没发出去，请重试".to_owned()
+                        } else {
+                            "The reply wasn't sent. Try again.".to_owned()
+                        });
+                        Task::none()
+                    }
+                }
+            }
             Message::UiAction(action) => self.ui_action(action),
             Message::ApprovalFinished(card, approve, Ok(())) => {
                 self.apply_local_approval(&card, approve);
@@ -1129,6 +1339,9 @@ impl App {
     }
 
     fn ui_action(&mut self, action: Action) -> Task<Message> {
+        if let Some(task) = self.thread_action(&action) {
+            return task;
+        }
         match action {
             Action::OpenChat { group } => self.select_group(group),
             Action::BackToList => {
@@ -1397,18 +1610,22 @@ impl App {
 
     fn view_workspace(&self, t: &Skin) -> Element<'_, Message> {
         if self.is_narrow() {
+            if let Some(panel) = self.view_thread_panel(t, true, self.width) {
+                return panel;
+            }
             match self.narrow_pane {
                 NarrowPane::List => self.view_sidebar(t, Fill),
                 NarrowPane::Conversation => self.view_chat_pane(t),
             }
         } else {
-            row![
+            let mut panes = row![
                 self.view_sidebar(t, Length::Fixed(SIDEBAR_WIDTH)),
                 self.view_chat_pane(t),
-            ]
-            .width(Fill)
-            .height(Fill)
-            .into()
+            ];
+            if let Some(panel) = self.view_thread_panel(t, false, 360.0) {
+                panes = panes.push(container(panel).width(Length::Fixed(360.0)).height(Fill));
+            }
+            panes.width(Fill).height(Fill).into()
         }
     }
 
@@ -1740,7 +1957,7 @@ impl App {
     ) -> Element<'a, Message> {
         match item {
             FeedItem::UserMessage {
-                text: body, time, ..
+                id, text: body, time, ..
             } => {
                 let bubble = container(
                     column![
@@ -1754,9 +1971,12 @@ impl App {
                 .max_width(card_width * 0.85)
                 .padding(view::bubble_padding(t))
                 .style(view::bubble_style(*t, true, true));
-                row![space::horizontal(), bubble].width(Fill).into()
+                let bubble: Element<'a, Message> =
+                    row![space::horizontal(), bubble].width(Fill).into();
+                self.with_thread_entry(t, id, bubble, true)
             }
             FeedItem::BotMessage {
+                id,
                 bot,
                 text: body,
                 time,
@@ -1779,7 +1999,9 @@ impl App {
                 .max_width(card_width)
                 .padding(view::bubble_padding(t))
                 .style(view::bubble_style(*t, false, true));
-                row![bubble, space::horizontal()].width(Fill).into()
+                let bubble: Element<'a, Message> =
+                    row![bubble, space::horizontal()].width(Fill).into();
+                self.with_thread_entry(t, id, bubble, false)
             }
             FeedItem::TaskCard {
                 bot,
