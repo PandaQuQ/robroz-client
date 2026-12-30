@@ -115,6 +115,15 @@ impl DelegationBook {
             .collect()
     }
 
+    /// Number of child tasks created under `parent_task_id`. A refused
+    /// delegation creates no child task and is not counted.
+    pub fn accepted_count(&self, parent_task_id: &str) -> usize {
+        self.items
+            .iter()
+            .filter(|x| x.parent_task_id == parent_task_id && !x.rejected)
+            .count()
+    }
+
     /// Parent delegation record if `task_id` is a delegated child task.
     pub fn parent_of(&self, task_id: &str) -> Option<&DelegationItem> {
         self.items.iter().find(|x| x.task_id == task_id)
@@ -153,11 +162,6 @@ pub fn parent_link_color(t: &crate::theme::Skin) -> crate::theme::Rgb {
         crate::theme::Mode::Light => t.palette.accent_strong,
         crate::theme::Mode::Dark => t.dark_accent_text(),
     }
-}
-
-/// Grey copy for a refused delegation: 「{name} 不接受委派」.
-pub fn rejected_label(bot_name: &str) -> String {
-    Key::DelegationRejected.fill(&[&bot_name])
 }
 
 /// Localized header label for the delegated subtasks list on a parent task card.
@@ -254,6 +258,53 @@ mod tests {
     }
 
     #[test]
+    fn count_excludes_rejected_delegations_in_zh_and_en() {
+        use crate::cards::status::contrast;
+        use crate::theme::{Mode, Skin};
+
+        let mut book = DelegationBook::default();
+        let mut rejected = DelegationItem::from(&sample_event(
+            "delegation:rejected-cy",
+            "t1",
+            "t-rejected",
+            TaskState::Queued,
+        ));
+        rejected.to_bot_id = "bot-cy".into();
+        rejected.rejected = true;
+        book.upsert(rejected);
+        assert_eq!(book.accepted_count("t1"), 0);
+
+        book.apply_event(&sample_event(
+            "delegation:t2",
+            "t1",
+            "t2",
+            TaskState::Queued,
+        ));
+        assert_eq!(book.children_of("t1").len(), 2);
+        assert_eq!(book.accepted_count("t1"), 1);
+        {
+            let _zh = scoped(Locale::Zh);
+            assert_eq!(
+                delegation_count_label(book.accepted_count("t1")),
+                "已委派 1 个子任务"
+            );
+        }
+        {
+            let _en = scoped(Locale::En);
+            assert_eq!(
+                delegation_count_label(book.accepted_count("t1")),
+                "Delegated 1 subtask"
+            );
+        }
+
+        for mode in [Mode::Light, Mode::Dark] {
+            let t = Skin::for_mode(mode);
+            let ratio = contrast(t.palette.text2, t.palette.sunken);
+            assert!(ratio >= 4.5, "{mode:?}: rejected row contrast {ratio}");
+        }
+    }
+
+    #[test]
     fn labels_localize_in_zh_and_en() {
         {
             let _zh = scoped(Locale::Zh);
@@ -261,7 +312,7 @@ mod tests {
             assert_eq!(delegation_count_label(3), "已委派 3 个子任务");
             assert_eq!(delegation_state_label(TaskState::Done), "完成");
             assert_eq!(delegation_state_label(TaskState::Queued), "排队中");
-            assert_eq!(rejected_label("Bea"), "Bea 不接受委派");
+            assert_eq!(Key::DelegationNotAccepted.as_str(), "不接受委派");
         }
         {
             let _en = scoped(Locale::En);
@@ -269,7 +320,10 @@ mod tests {
             assert_eq!(delegation_count_label(3), "Delegated 3 subtasks");
             assert_eq!(delegation_state_label(TaskState::Done), "Done");
             assert_eq!(delegation_state_label(TaskState::Queued), "Queued");
-            assert_eq!(rejected_label("Bea"), "Bea doesn't accept delegations");
+            assert_eq!(
+                Key::DelegationNotAccepted.as_str(),
+                "Doesn't accept delegations"
+            );
         }
     }
 }

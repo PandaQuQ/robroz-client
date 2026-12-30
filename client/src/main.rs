@@ -1090,11 +1090,22 @@ impl App {
         let (source, api, origin, conn): Parts = if fake {
             // `ROBROZ_FAKE_SCENE=approvals` or `status-codes`.
             let scene = std::env::var("ROBROZ_FAKE_SCENE").unwrap_or_default();
-            let (unread, bros) = match scene.as_str() {
+            let (unread, mut bros) = match scene.as_str() {
                 "approvals" => approvals_chats(),
                 "status-codes" => codes_chats(),
                 _ => fake_chats(),
             };
+            if std::env::var("ROBROZ_PAGE").as_deref() == Ok("delegation-rejected")
+                && !bros.iter().any(|b| b.id == "bot-cy")
+            {
+                bros.push(robroz_contract::Bro {
+                    avatar: None,
+                    id: "bot-cy".into(),
+                    name: "Cy".into(),
+                    dm_group_id: None,
+                    owner_user_id: Some("user-fake-other-owner".into()),
+                });
+            }
             let source: Box<dyn EventSource> = match scene.as_str() {
                 "approvals" => Box::new(approvals_source()),
                 "status-codes" => Box::new(codes_source()),
@@ -1843,13 +1854,13 @@ impl App {
                 self.narrow_open = true;
                 self.delegations
                     .upsert(robroz_ui::cards::v0413::DelegationItem {
-                        id: "delegation:rejected-bea".into(),
+                        id: "delegation:rejected-cy".into(),
                         parent_task_id: "t-hero".into(),
                         from_bot_id: "bot-ada".into(),
-                        to_bot_id: "bot-bea".into(),
-                        task_id: "t-rejected-bea".into(),
+                        to_bot_id: "bot-cy".into(),
+                        task_id: "t-rejected-cy".into(),
                         state: robroz_contract::TaskState::Queued,
-                        brief: String::new(),
+                        brief: "整理首页移动端适配问题清单".into(),
                         rejected: true,
                     });
                 Task::none()
@@ -9203,7 +9214,7 @@ fn delegation_section<'a>(
 
     if !children.is_empty() {
         let mut list = column![text(robroz_ui::cards::v0413::delegation_count_label(
-            children.len()
+            delegations.accepted_count(task_id)
         ))
         .size(t.type_.foot)
         .font(view::bold())
@@ -9214,49 +9225,54 @@ fn delegation_section<'a>(
         for child in children {
             let target_name = bro_display_name(bros, &child.to_bot_id);
             let mut item_row = row![].spacing(8).align_y(Alignment::Center).width(Fill);
-            if child.rejected {
-                item_row = item_row.push(
-                    text(robroz_ui::cards::v0413::rejected_label(target_name))
-                        .size(t.type_.foot)
-                        .color(color(t.palette.text2))
-                        .wrapping(Wrapping::Word)
-                        .width(Fill),
-                );
+            let state_label = if child.rejected {
+                String::from(Text::DelegationNotAccepted)
             } else {
-                let state_label = robroz_ui::cards::v0413::delegation_state_label(child.state);
-                let state_col = match child.state {
+                robroz_ui::cards::v0413::delegation_state_label(child.state)
+            };
+            let state_col = if child.rejected {
+                color(t.palette.text2)
+            } else {
+                match child.state {
                     robroz_contract::TaskState::Done => color(t.status.done),
                     robroz_contract::TaskState::Blocked => color(t.status.blocked),
                     robroz_contract::TaskState::Running => {
                         color(robroz_ui::cards::v0413::parent_link_color(t))
                     }
                     robroz_contract::TaskState::Queued => color(t.palette.text2),
-                };
-                item_row = item_row.push(delegation_state_dot(t, child.state)).push(
-                    text(target_name.to_string())
-                        .size(t.type_.foot)
-                        .font(view::bold())
-                        .color(color(t.palette.text))
-                        .wrapping(Wrapping::None),
-                );
-                if !child.brief.is_empty() {
-                    item_row = item_row.push(
-                        text(child.brief.as_str())
-                            .size(t.type_.foot)
-                            .color(color(t.palette.text2))
-                            .wrapping(Wrapping::Word)
-                            .width(Fill),
-                    );
-                } else {
-                    item_row = item_row.push(space::horizontal());
                 }
+            };
+            let dot = if child.rejected {
+                view::status_dot(t, robroz_ui::cards::status::Dot::Void).map(Message::Ui)
+            } else {
+                delegation_state_dot(t, child.state)
+            };
+            item_row = item_row.push(dot).push(
+                text(target_name.to_string())
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(color(t.palette.text))
+                    .wrapping(Wrapping::None),
+            );
+            if !child.brief.is_empty() {
                 item_row = item_row.push(
-                    text(state_label)
+                    text(child.brief.as_str())
                         .size(t.type_.foot)
-                        .font(view::bold())
-                        .color(state_col)
-                        .wrapping(Wrapping::None),
+                        .color(color(t.palette.text2))
+                        .wrapping(Wrapping::Word)
+                        .width(Fill),
                 );
+            } else {
+                item_row = item_row.push(space::horizontal());
+            }
+            item_row = item_row.push(
+                text(state_label)
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(state_col)
+                    .wrapping(Wrapping::None),
+            );
+            if !child.rejected {
                 item_row = item_row.push(
                     text("›")
                         .size(t.type_.foot)

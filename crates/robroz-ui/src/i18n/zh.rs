@@ -957,6 +957,6 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateRunning => "处理中",
         Key::DelegationStateBlocked => "卡住",
         Key::DelegationStateDone => "已完成",
-        Key::DelegationRejected => "{0} 不接受委派",
+        Key::DelegationNotAccepted => "不接受委派",
     }
 }
