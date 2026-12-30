@@ -5807,6 +5807,9 @@ dependencies = [
 name = "robroz-skin-web"
 version = "0.5.0"
 dependencies = [
+ "robroz-skin-adwaita",
+ "robroz-skin-fluent",
+ "robroz-skin-macos",
  "robroz-tokens",
  "robroz-ui",
 ]

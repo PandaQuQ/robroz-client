@@ -275,6 +275,78 @@ mod tests {
     use robroz_ui::theme::{DANGER, TOUCH_FLOOR};
 
     #[test]
+    fn desktop_skins_keep_web_review_flags_off() {
+        let mut skins = vec![
+            ("solid light", robroz_ui::Skin::light()),
+            ("solid dark", robroz_ui::Skin::dark()),
+        ];
+        for mode in [Mode::Light, Mode::Dark] {
+            skins.push(("adwaita", robroz_skin_adwaita::skin(mode)));
+            skins.push(("fluent", robroz_skin_fluent::skin(mode)));
+            skins.push(("macos", robroz_skin_macos::skin(mode)));
+        }
+        for (name, s) in skins {
+            if let Some(c) = s.chrome {
+                assert!(!c.ink_primary, "{name}: ink_primary");
+                assert!(!c.flat_back, "{name}: flat_back");
+                assert!(!c.compact_card_head, "{name}: compact_card_head");
+                assert!(!c.composer_send_inside, "{name}: composer_send_inside");
+                assert_eq!(c.row_name_size, None, "{name}: row_name_size");
+            }
+        }
+        assert!(robroz_ui::Skin::light().chrome.is_none());
+    }
+
+    #[test]
+    fn narrow_web_approve_deny_and_send_are_at_least_44px() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let m = mobile(mode);
+            // Approval 「批准」 and 「拒绝」 are drawn at controls.button_h.
+            assert!(
+                m.controls.button_h >= MOBILE_TOUCH_TARGET,
+                "[{mode:?}] button_h {} < 44",
+                m.controls.button_h
+            );
+            // Composer send button is drawn at chat.composer_send.
+            assert!(
+                m.chat.composer_send >= MOBILE_TOUCH_TARGET,
+                "[{mode:?}] composer_send {} < 44",
+                m.chat.composer_send
+            );
+            assert!(m.controls.touch_target >= MOBILE_TOUCH_TARGET);
+        }
+    }
+
+    #[test]
+    fn secondary_grey_contrast_at_least_4_5_light_and_dark() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for s in [skin(mode), mobile(mode)] {
+                let p = s.palette;
+                for (label, bg) in [
+                    ("window", p.window),
+                    ("content", p.content),
+                    ("surface", p.surface),
+                    ("sidebar", p.sidebar),
+                    ("sunken", p.sunken),
+                ] {
+                    let ratio = contrast_ratio(p.text2, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "[{mode:?}] text2 on {label} contrast {ratio:.2}:1 < 4.5:1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn web_review_flags_are_on_only_for_the_web_skin() {
+        let c = skin(Mode::Light).chrome.expect("web skin has chrome");
+        assert!(c.ink_primary && c.flat_back && c.compact_card_head && c.composer_send_inside);
+        assert_eq!(c.row_name_size, Some(17.0));
+    }
+
+    #[test]
     fn canonical_name_and_touch_targets() {
         assert_eq!(NAME, "web");
         assert_eq!(light().controls.touch_target, TOUCH_TARGET);

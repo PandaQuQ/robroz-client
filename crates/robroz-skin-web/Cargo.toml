@@ -9,3 +9,8 @@ description = "Web browser skin for robroz-ui (crisp web surfaces, responsive to
 [dependencies]
 robroz-tokens = { path = "../robroz-tokens" }
 robroz-ui = { path = "../robroz-ui", default-features = false }
+
+[dev-dependencies]
+robroz-skin-adwaita = { path = "../robroz-skin-adwaita" }
+robroz-skin-fluent = { path = "../robroz-skin-fluent" }
+robroz-skin-macos = { path = "../robroz-skin-macos" }
