@@ -502,14 +502,19 @@ mod tests {
 }
 
 /// Loaded gallery images by image id: `Ok(handle)` or `Err(())` on failure.
+/// A fetched gallery image could not be decoded.
 #[cfg(feature = "gui")]
-pub type ImageStates = HashMap<String, Result<iced::widget::image::Handle, ()>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GalleryImageError;
+
+#[cfg(feature = "gui")]
+pub type ImageStates = HashMap<String, Result<iced::widget::image::Handle, GalleryImageError>>;
 
 /// Decode a fetched gallery image before displaying it, so corrupt data
 /// shows the same error tile as a failed request.
 #[cfg(feature = "gui")]
-pub fn gallery_image(bytes: Vec<u8>) -> Result<iced::widget::image::Handle, ()> {
-    image::load_from_memory(&bytes).map_err(|_| ())?;
+pub fn gallery_image(bytes: Vec<u8>) -> Result<iced::widget::image::Handle, GalleryImageError> {
+    image::load_from_memory(&bytes).map_err(|_| GalleryImageError)?;
     Ok(iced::widget::image::Handle::from_bytes(bytes))
 }
 
@@ -631,7 +636,7 @@ mod view {
     fn tile<'a>(
         t: &Skin,
         item: &'a GalleryItem,
-        state: Option<&'a Result<image::Handle, ()>>,
+        state: Option<&'a Result<image::Handle, GalleryImageError>>,
         w: f32,
         h: f32,
     ) -> Element<'a, Action> {
@@ -648,7 +653,7 @@ mod view {
                 .height(Length::Fixed(h))
                 .content_fit(iced::ContentFit::Contain)
                 .into(),
-            Some(Err(())) => container(
+            Some(Err(_)) => container(
                 column![
                     text(i18n::t(Key::ImageLoadFailed))
                         .size(t.type_.foot)

@@ -613,7 +613,8 @@ impl App {
                             .insert(image_id, robroz_ui::cards::v0414::gallery_image(bytes));
                     }
                     _ => {
-                        self.component_images.insert(image_id, Err(()));
+                        self.component_images
+                            .insert(image_id, Err(robroz_ui::cards::v0414::GalleryImageError));
                     }
                 }
                 Task::none()
