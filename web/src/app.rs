@@ -987,35 +987,18 @@ impl App {
             .conversations
             .unread_except(self.active_group.as_deref());
 
-        let mut header = row![view::chat_header(
-            t,
-            active_name,
-            dm,
-            self.is_narrow(),
-            other_unread,
-            None,
-            view::HeaderBros {
-                hide_menu: true,
-                ..view::HeaderBros::default()
-            },
-        )
-        .map(Message::UiAction)]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if self.is_narrow() {
-            header = header.push(
-                button(
-                    text(self.theme_label())
-                        .size(13)
-                        .align_y(Alignment::Center)
-                        .height(Fill),
-                )
-                .height(Length::Fixed(t.controls.touch_target.max(32.0)))
-                .padding(Padding::from([0, 10]))
-                .style(flat_btn(t))
-                .on_press(Message::ToggleTheme),
-            );
+        let trailing: Element<'_, Message> = if self.is_narrow() {
+            button(
+                text(self.theme_label())
+                    .size(13)
+                    .align_y(Alignment::Center)
+                    .height(Fill),
+            )
+            .height(Length::Fixed(t.controls.touch_target.max(32.0)))
+            .padding(Padding::from([0, 10]))
+            .style(flat_btn(t))
+            .on_press(Message::ToggleTheme)
+            .into()
         } else {
             let pill_label = if self.demo_mode {
                 Key::WebDemoBadge.as_str()
@@ -1024,22 +1007,34 @@ impl App {
             } else {
                 Key::WebOnlineBadge.as_str()
             };
-            header = header.push(
-                container(
-                    text(pill_label)
-                        .size(11)
-                        .font(view::semibold())
-                        .color(color(t.palette.accent)),
-                )
-                .padding(Padding::from([4, 9]))
-                .style(pill_style(t)),
-            );
-        }
 
-        let header_bar = container(header)
-            .width(Fill)
-            .padding(Padding::from([4, if self.is_narrow() { 6 } else { 12 }]))
-            .style(header_bar_style(t));
+            container(
+                text(pill_label)
+                    .size(11)
+                    .font(view::semibold())
+                    .color(color(t.palette.accent)),
+            )
+            .padding(Padding::from([4, 9]))
+            .style(pill_style(t))
+            .into()
+        };
+
+        let header: Element<'_, Message> = view::chat_header_with_trailing(
+            t,
+            active_name,
+            dm,
+            self.is_narrow(),
+            other_unread,
+            view::HeaderBros {
+                hide_menu: true,
+                ..view::HeaderBros::default()
+            },
+            trailing,
+            Message::UiAction,
+            if self.is_narrow() { 6.0 } else { 20.0 },
+        );
+
+        let header_bar = container(header).width(Fill).style(header_bar_style(t));
 
         let card_width = if self.is_narrow() {
             (self.width - 28.0).max(280.0)

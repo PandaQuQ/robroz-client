@@ -7080,12 +7080,7 @@ pub struct HeaderBros<'a> {
     pub hide_menu: bool,
 }
 
-/// Top of the chat page: a floating bar with the stacked bro avatars
-/// (24px, 8px overlap, at most three then `+N`), the group or bro name
-/// and `私聊` for a DM; on the right a round `…` that opens the group
-/// menu. `back` adds 「‹」 and the unread count from other chats, for
-/// narrow screens. There is no divider under the bar.
-pub fn chat_header<'a>(
+fn chat_header_row<'a>(
     t: &Skin,
     name: &str,
     dm: bool,
@@ -7093,7 +7088,7 @@ pub fn chat_header<'a>(
     unread: u64,
     rename: Option<HeaderRename<'_>>,
     bros: HeaderBros<'_>,
-) -> Element<'a, Action> {
+) -> iced::widget::Row<'a, Action> {
     use robroz_tokens::base::avatar as tok;
     use robroz_tokens::home as h;
     let hbtn = h::FLOAT_BTN;
@@ -7268,6 +7263,24 @@ pub fn chat_header<'a>(
             }
         }
     }
+    bar
+}
+
+/// Top of the chat page: a floating bar with the stacked bro avatars
+/// (24px, 8px overlap, at most three then `+N`), the group or bro name
+/// and `私聊` for a DM; on the right a round `…` that opens the group
+/// menu. `back` adds 「‹」 and the unread count from other chats, for
+/// narrow screens. There is no divider under the bar.
+pub fn chat_header<'a>(
+    t: &Skin,
+    name: &str,
+    dm: bool,
+    back: bool,
+    unread: u64,
+    rename: Option<HeaderRename<'_>>,
+    bros: HeaderBros<'_>,
+) -> Element<'a, Action> {
+    let bar = chat_header_row(t, name, dm, back, unread, rename, bros);
     let mut col = column![container(bar)
         .width(Fill)
         .height(Length::Fixed(chat_header_height(t)))
@@ -7306,6 +7319,42 @@ pub fn chat_header<'a>(
         .style(move |_| container::Style {
             background: Some(color(bg).into()),
             border: Border::default(),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Web chat header: the trailing control is in the same row as the title,
+/// and the divider spans the whole header.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_header_with_trailing<'a, M: 'a>(
+    t: &Skin,
+    name: &str,
+    dm: bool,
+    back: bool,
+    unread: u64,
+    bros: HeaderBros<'_>,
+    trailing: Element<'a, M>,
+    map: impl Fn(Action) -> M + 'a,
+    horizontal_padding: f32,
+) -> Element<'a, M> {
+    let bar = chat_header_row(t, name, dm, back, unread, None, bros).width(Fill);
+    let leading: Element<'a, M> = Element::from(bar).map(map);
+    let content = container(
+        row![leading, trailing]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+    )
+    .width(Fill)
+    .height(Length::Fixed(chat_header_height(t)))
+    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, horizontal_padding]));
+    let bg = t.palette.window;
+    container(column![content, divider(t, 0.0)].spacing(0).width(Fill))
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(color(bg).into()),
             ..container::Style::default()
         })
         .into()
@@ -7378,47 +7427,61 @@ pub fn composer<'a>(
         send = send.on_press(Action::ComposerSend);
     }
     let send_inside = t.chrome.is_some_and(|c| c.composer_send_inside);
-    let input_row = row![
-        container(input)
-            .width(Fill)
-            .height(Fill)
-            .align_y(Alignment::Center),
-        send
-    ]
-    .spacing(0)
-    .align_y(if send_inside {
-        Alignment::Center
-    } else {
-        Alignment::End
-    })
-    .height(Length::Fixed(if send_inside {
-        c.composer_height.max(c.composer_send + 12.0)
-    } else {
-        c.composer_height - c.composer_send_inset
-    }))
-    .padding(if send_inside {
-        Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 0.0,
+    let input_row: Element<'a, Action> = if send_inside {
+        // Include the card border so the gap is measured from its inner edge.
+        let right = 8.0 + t.stroke.card;
+        let vertical = 8.0 + t.stroke.card;
+        let height = c
+            .composer_height
+            .max(c.composer_send.max(if t.narrow { 44.0 } else { 0.0 }) + 2.0 * vertical);
+        row![
+            container(input)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+            send
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(height))
+        .padding(Padding {
+            top: vertical,
+            right,
+            bottom: vertical,
             left: 0.0,
-        }
+        })
+        .into()
     } else {
-        Padding {
+        row![
+            container(input)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+            send
+        ]
+        .spacing(0)
+        .align_y(Alignment::End)
+        .height(Length::Fixed(c.composer_height - c.composer_send_inset))
+        .padding(Padding {
             top: 0.0,
             right: c.composer_send_inset,
             bottom: c.composer_send_inset,
             left: 0.0,
-        }
-    });
+        })
+        .into()
+    };
+
     // The 56px thumbnail row is reserved above this input row. It is
     // not drawn while there are no attachments.
     let mut card_body = column![];
     card_body = push_composer_thumbs(card_body, *t, &[]);
     card_body = card_body.push(input_row);
-    let card = container(card_body)
+    let mut card = container(card_body)
         .width(Fill)
         .style(composer_card_style(*t));
+    if send_inside {
+        card = card.clip(true);
+    }
     let mut col = column![].spacing(4);
     if let Some(n) = note {
         col = col.push(footnote(t, n.to_string()));
