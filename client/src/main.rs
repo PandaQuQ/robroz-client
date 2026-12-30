@@ -9786,8 +9786,14 @@ mod sidebar_contacts_tests {
                         .unwrap()
                         .1;
                     assert!(preview.y >= name_box.y + name_box.height - 0.5, "{context}");
-                    if bot_name != "Ada" {
+                    if bot_name.starts_with("A very") {
                         assert!(shown_name.ends_with('…'), "{context}");
+                    } else if bot_name != "Ada" {
+                        // CJK glyph widths depend on the installed fallback font.
+                        assert!(
+                            shown_name == bot_name || shown_name.ends_with('…'),
+                            "{context}"
+                        );
                     }
                     if bot_name == "Ada" && locale == Locale::Zh {
                         assert_eq!(shown_name, "Ada", "{context}");
