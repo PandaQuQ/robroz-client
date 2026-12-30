@@ -581,6 +581,7 @@ impl App {
         match action {
             Action::OpenChat { group } => self.select_group(group),
             Action::BackToList => {
+                self.list_menu_open = false;
                 self.narrow_pane = NarrowPane::List;
                 Task::none()
             }
@@ -895,7 +896,7 @@ impl App {
             .into()
     }
 
-    /// Narrow conversation list: bold 「会话」 title on the left, a 「⋯」
+    /// Narrow conversation list: bold 「会话」 title on the left, a 「···」
     /// button on the right that opens language, theme and disconnect.
     fn view_narrow_list<'a>(
         &'a self,
@@ -911,18 +912,7 @@ impl App {
                 .font(view::bold())
                 .color(color(t.palette.text)),
             space::horizontal(),
-            button(
-                text("···")
-                    .size(20)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .width(Fill)
-                    .height(Fill),
-            )
-            .width(Length::Fixed(touch))
-            .height(Length::Fixed(touch))
-            .style(flat_btn(t))
-            .on_press(Message::ToggleListMenu),
+            self.narrow_menu_button(t),
         ]
         .align_y(Alignment::Center);
         let body = column![
@@ -940,9 +930,56 @@ impl App {
             .width(width)
             .height(Fill)
             .style(sidebar_bg_style(t));
+        self.with_narrow_menu(t, width, base.into(), touch + 8.0)
+    }
+
+    fn narrow_menu_button(&self, t: &Skin) -> iced::widget::Button<'static, Message> {
+        let touch = t.controls.touch_target.max(44.0);
+        // The CJK middle dot is full-width; draw three compact centred dots.
+        let ink = color(t.palette.text);
+        let dot = move || {
+            container(space::horizontal())
+                .width(Length::Fixed(4.0))
+                .height(Length::Fixed(4.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(ink)),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+        };
+        button(
+            container(
+                row![dot(), dot(), dot()]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .padding(0)
+        .width(Length::Fixed(touch))
+        .height(Length::Fixed(touch))
+        .style(flat_btn(t))
+        .on_press(Message::ToggleListMenu)
+    }
+
+    /// The same language, theme and disconnect menu on both narrow pages.
+    fn with_narrow_menu<'a>(
+        &'a self,
+        t: &Skin,
+        width: Length,
+        base: Element<'a, Message>,
+        offset: f32,
+    ) -> Element<'a, Message> {
         if !self.list_menu_open {
-            return base.into();
+            return base;
         }
+        let touch = t.controls.touch_target.max(44.0);
         let item = |label: &'a str, msg: Message| {
             button(text(label).size(14).align_y(Alignment::Center).height(Fill))
                 .width(Fill)
@@ -963,7 +1000,7 @@ impl App {
         let dismiss = iced::widget::mouse_area(space::horizontal().width(Fill).height(Fill))
             .on_press(Message::CloseListMenu);
         let overlay = column![
-            space::vertical().height(Length::Fixed(touch + 8.0)),
+            space::vertical().height(Length::Fixed(offset)),
             row![
                 space::horizontal(),
                 menu,
@@ -988,17 +1025,7 @@ impl App {
             .unread_except(self.active_group.as_deref());
 
         let trailing: Element<'_, Message> = if self.is_narrow() {
-            button(
-                text(self.theme_label())
-                    .size(13)
-                    .align_y(Alignment::Center)
-                    .height(Fill),
-            )
-            .height(Length::Fixed(t.controls.touch_target.max(32.0)))
-            .padding(Padding::from([0, 10]))
-            .style(flat_btn(t))
-            .on_press(Message::ToggleTheme)
-            .into()
+            self.narrow_menu_button(t).into()
         } else {
             let pill_label = if self.demo_mode {
                 Key::WebDemoBadge.as_str()
@@ -1070,8 +1097,13 @@ impl App {
             .as_ref()
             .filter(|n| matches!(n, Note::WithDetail(Key::WebSendFailed, _)))
             .map(Note::text);
-        let composer = view::composer(
-            t,
+        let mut composer_skin = *t;
+        if !self.is_narrow() {
+            // The wide web shell supplies all four outer margins below.
+            composer_skin.chat.composer_bottom = 0.0;
+        }
+        let mut composer = view::composer(
+            &composer_skin,
             &self.composer,
             &hint,
             self.sending,
@@ -1079,12 +1111,21 @@ impl App {
             None,
         )
         .map(Message::UiAction);
+        if !self.is_narrow() {
+            composer = container(composer).width(Fill).padding(16).into();
+        }
 
-        container(column![header_bar, stream, composer].height(Fill))
-            .width(Fill)
-            .height(Fill)
-            .style(window_bg_style(t))
-            .into()
+        let pane: Element<'_, Message> =
+            container(column![header_bar, stream, composer].height(Fill))
+                .width(Fill)
+                .height(Fill)
+                .style(window_bg_style(t))
+                .into();
+        if self.is_narrow() {
+            self.with_narrow_menu(t, Fill, pane, view::chat_header_height(t) + 4.0)
+        } else {
+            pane
+        }
     }
 
     fn view_feed_item<'a>(

@@ -410,7 +410,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ClientTimedOut => "超时",
         Key::ClientHostNotFound => "找不到主机",
         Key::ClientTokenRejected => "宿主拒绝了令牌，请检查 ROBROZ_TOKEN。",
-        Key::ClientTokenRejectedTitle => "令牌被拒绝",
+        Key::ClientTokenRejectedTitle => "令牌无效或已被吊销，请检查后重试",
         Key::ClientCantReachHost => "连不上宿主。",
         Key::ConnHostLabel => "地址",
         Key::ConnTokenLabel => "令牌",

@@ -286,16 +286,16 @@ mod tests {
         );
         assert_eq!(
             text_in(Locale::En, Text::ClientTokenRejectedTitle),
-            "Token rejected"
+            "Token is invalid or has been revoked. Check it and try again."
         );
         assert_eq!(
             text_in(Locale::Zh, Text::ClientTokenRejectedTitle),
-            "令牌被拒绝"
+            "令牌无效或已被吊销，请检查后重试"
         );
         let _en = scoped(Locale::En);
         assert_eq!(
             down.notice(Some("returned 401")).map(|k| k.as_str()),
-            Some("Token rejected")
+            Some("Token is invalid or has been revoked. Check it and try again.")
         );
     }
 

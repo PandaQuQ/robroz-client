@@ -82,7 +82,7 @@ Fill in Host and Token on the offline pane or in Settings, under Connection (「
 
 `ROBROZ_HOST` and `ROBROZ_TOKEN` override saved values for this run and are never written back. A field set by the environment is read-only and shows Set by ROBROZ_HOST (「由 ROBROZ_HOST 设置」) or Set by ROBROZ_TOKEN (「由 ROBROZ_TOKEN 设置」). When both are set by the environment, Connect is disabled. The client reads `ROBROZ_TOKEN` only, not the host's `ROBROZ_TOKEN_FILE`. A non-local `http://` host shows Unencrypted. Use HTTPS for remote hosts. (「未加密，远程请用 HTTPS。」)
 
-A 401 is titled Token rejected (「令牌被拒绝」). The reason is The host rejected the token. Check ROBROZ_TOKEN. (「宿主拒绝了令牌，请检查 ROBROZ_TOKEN。」). An unreachable host is titled Can't reach the host (「连不上宿主」); the reason line is Can't reach host. (「连不上宿主。」) followed by the detail. If the host has never answered, the form stays on that pane. After the host has answered once, a later failure keeps what is already on screen and shows the error in the bottom bar.
+A 401 is titled Token is invalid or has been revoked. Check it and try again. (「令牌无效或已被吊销，请检查后重试」). The reason is The host rejected the token. Check ROBROZ_TOKEN. (「宿主拒绝了令牌，请检查 ROBROZ_TOKEN。」). An unreachable host is titled Can't reach the host (「连不上宿主」); the reason line is Can't reach host. (「连不上宿主。」) followed by the detail. If the host has never answered, the form stays on that pane. After the host has answered once, a later failure keeps what is already on screen and shows the error in the bottom bar.
 
 Linux / macOS:
 

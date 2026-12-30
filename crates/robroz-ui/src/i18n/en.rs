@@ -805,8 +805,9 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ClientHostNotFound => "Host not found",
         // 宿主拒绝了令牌，请检查 ROBROZ_TOKEN。  [approved, connection form]
         Key::ClientTokenRejected => "The host rejected the token. Check ROBROZ_TOKEN.",
-        // 令牌被拒绝  [approved, connection form]
-        Key::ClientTokenRejectedTitle => "Token rejected",
+        // 令牌无效或已被吊销，请检查后重试
+        // Needs UI review.
+        Key::ClientTokenRejectedTitle => "Token is invalid or has been revoked. Check it and try again.",
         // 连不上宿主。  [approved, disconnected state]
         Key::ClientCantReachHost => "Can't reach host.",
         // 地址  [approved, connection form]
