@@ -979,5 +979,6 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::WebDemoTaskDetail => "已派给 {0}。",
         Key::WebDemoApprovedDetail => "已批准，继续执行。",
         Key::WebDemoDeniedDetail => "已被拒绝。",
+        Key::WebListTitle => "会话",
     }
 }

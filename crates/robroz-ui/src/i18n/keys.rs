@@ -941,6 +941,7 @@ pub enum Key {
     WebDemoTaskDetail,
     WebDemoApprovedDetail,
     WebDemoDeniedDetail,
+    WebListTitle,
 }
 
 impl Key {
@@ -1873,5 +1874,6 @@ impl Key {
         Key::WebDemoTaskDetail,
         Key::WebDemoApprovedDetail,
         Key::WebDemoDeniedDetail,
+        Key::WebListTitle,
     ];
 }

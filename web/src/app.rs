@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Padding, Shadow, Subscription,
     Task, Theme, Vector,
@@ -81,6 +81,8 @@ pub enum Message {
     DisconnectPressed,
     ToggleTheme,
     ToggleLanguage,
+    ToggleListMenu,
+    CloseListMenu,
     ComposerChanged(String),
     SendTask,
     UiAction(Action),
@@ -112,6 +114,8 @@ pub struct App {
     composer: String,
     /// Sidebar search text (shared search capsule).
     query: String,
+    /// Narrow list: the right-side more menu is open.
+    list_menu_open: bool,
     sending: bool,
     status_banner: Option<Note>,
     next_demo_seq: u32,
@@ -179,6 +183,7 @@ impl App {
             feeds: HashMap::new(),
             composer: String::new(),
             query: String::new(),
+            list_menu_open: false,
             sending: false,
             status_banner: None,
             next_demo_seq: 10,
@@ -412,6 +417,7 @@ impl App {
                 Task::none()
             }
             Message::ToggleTheme => {
+                self.list_menu_open = false;
                 self.mode = self.mode.toggled();
                 let val = if self.mode == Mode::Dark {
                     "dark"
@@ -421,7 +427,16 @@ impl App {
                 let _ = self.local_store.set(KEY_THEME, val);
                 Task::none()
             }
+            Message::ToggleListMenu => {
+                self.list_menu_open = !self.list_menu_open;
+                Task::none()
+            }
+            Message::CloseListMenu => {
+                self.list_menu_open = false;
+                Task::none()
+            }
             Message::ToggleLanguage => {
+                self.list_menu_open = false;
                 let next = match self.locale {
                     Locale::Zh => Locale::En,
                     Locale::En => Locale::Zh,
@@ -528,11 +543,7 @@ impl App {
             Message::UiAction(action) => self.ui_action(action),
             Message::ApprovalFinished(card, approve, Ok(())) => {
                 self.apply_local_approval(&card, approve);
-                self.status_banner = Some(Note::Key(if approve {
-                    Key::WebApproved
-                } else {
-                    Key::WebDenied
-                }));
+                self.status_banner = None;
                 Task::none()
             }
             Message::ApprovalFinished(_card, _approve, Err(err)) => {
@@ -585,11 +596,7 @@ impl App {
             Action::Decide { card, approve } => {
                 if self.demo_mode {
                     self.apply_local_approval(&card, approve);
-                    self.status_banner = Some(Note::Key(if approve {
-                        Key::WebApproved
-                    } else {
-                        Key::WebDenied
-                    }));
+                    self.status_banner = None;
                     return Task::none();
                 }
                 let api = self.api();
@@ -870,6 +877,10 @@ impl App {
         .size(12)
         .color(color(t.palette.text2));
 
+        if self.is_narrow() {
+            return self.view_narrow_list(t, width, list, status_line.into());
+        }
+
         let body = column![
             container(tools).padding(Padding::from([8, 12])),
             container(list).height(Fill),
@@ -881,6 +892,87 @@ impl App {
             .width(width)
             .height(Fill)
             .style(sidebar_bg_style(t))
+            .into()
+    }
+
+    /// Narrow conversation list: bold 「会话」 title on the left, a 「⋯」
+    /// button on the right that opens language, theme and disconnect.
+    fn view_narrow_list<'a>(
+        &'a self,
+        t: &Skin,
+        width: Length,
+        list: Element<'a, Message>,
+        status_line: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let touch = t.controls.touch_target.max(44.0);
+        let top = row![
+            text(Key::WebListTitle.as_str())
+                .size(17)
+                .font(view::bold())
+                .color(color(t.palette.text)),
+            space::horizontal(),
+            button(
+                text("⋯")
+                    .size(20)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .width(Fill)
+                    .height(Fill),
+            )
+            .width(Length::Fixed(touch))
+            .height(Length::Fixed(touch))
+            .style(flat_btn(t))
+            .on_press(Message::ToggleListMenu),
+        ]
+        .align_y(Alignment::Center);
+        let body = column![
+            container(top).padding(Padding {
+                top: 4.0,
+                right: 6.0,
+                bottom: 4.0,
+                left: 16.0,
+            }),
+            container(list).height(Fill),
+            container(status_line).padding(Padding::from([6, 14])),
+        ]
+        .height(Fill);
+        let base = container(body)
+            .width(width)
+            .height(Fill)
+            .style(sidebar_bg_style(t));
+        if !self.list_menu_open {
+            return base.into();
+        }
+        let item = |label: &'a str, msg: Message| {
+            button(text(label).size(14).align_y(Alignment::Center).height(Fill))
+                .width(Fill)
+                .height(Length::Fixed(touch))
+                .padding(Padding::from([0, 14]))
+                .style(flat_btn(t))
+                .on_press(msg)
+        };
+        let menu = container(
+            column![
+                item(self.language_label(), Message::ToggleLanguage),
+                item(self.theme_label(), Message::ToggleTheme),
+                item(Key::WebDisconnect.as_str(), Message::DisconnectPressed),
+            ]
+            .width(Length::Fixed(160.0)),
+        )
+        .style(menu_style(t));
+        let dismiss = iced::widget::mouse_area(space::horizontal().width(Fill).height(Fill))
+            .on_press(Message::CloseListMenu);
+        let overlay = column![
+            space::vertical().height(Length::Fixed(touch + 8.0)),
+            row![
+                space::horizontal(),
+                menu,
+                space::horizontal().width(Length::Fixed(8.0))
+            ],
+        ];
+        stack![base, dismiss, overlay]
+            .width(width)
+            .height(Fill)
             .into()
     }
 
@@ -912,11 +1004,18 @@ impl App {
         .align_y(Alignment::Center);
 
         if self.is_narrow() {
-            header = header.push(Self::small_button(
-                t,
-                self.theme_label(),
-                Message::ToggleTheme,
-            ));
+            header = header.push(
+                button(
+                    text(self.theme_label())
+                        .size(13)
+                        .align_y(Alignment::Center)
+                        .height(Fill),
+                )
+                .height(Length::Fixed(t.controls.touch_target.max(32.0)))
+                .padding(Padding::from([0, 10]))
+                .style(flat_btn(t))
+                .on_press(Message::ToggleTheme),
+            );
         } else {
             let pill_label = if self.demo_mode {
                 Key::WebDemoBadge.as_str()
@@ -1030,11 +1129,11 @@ impl App {
                             text(bot)
                                 .size(12)
                                 .font(view::semibold())
-                                .color(color(t.palette.accent)),
+                                .color(color(t.palette.text)),
                             space::horizontal(),
                             text(time).size(11).color(color(t.palette.text2)),
                         ],
-                        text(body).size(t.type_.body).color(color(t.palette.text)),
+                        text(body).size(t.type_.body).color(color(t.palette.text2)),
                     ]
                     .spacing(4),
                 )
@@ -1286,16 +1385,12 @@ fn sidebar_bg_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// One flat bar in the content colour, no divider: it reads as part of
+/// the chat area.
 fn header_bar_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
-    let bg = color(t.palette.surface);
-    let border = color(t.palette.divider);
+    let bg = color(t.palette.window);
     move |_| container::Style {
         background: Some(Background::Color(bg)),
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
         ..Default::default()
     }
 }
@@ -1362,6 +1457,39 @@ fn primary_btn(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
             },
             ..Default::default()
         }
+    }
+}
+
+/// Frameless button for the flat header.
+fn flat_btn(t: &Skin) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let hover = color(t.palette.control_hover);
+    let fg = color(t.palette.text);
+    let radius = t.radii.button;
+    move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(Background::Color(hover)),
+        text_color: fg,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn menu_style(t: &Skin) -> impl Fn(&Theme) -> container::Style {
+    let bg = color(t.palette.surface);
+    let border = color(t.palette.border);
+    let radius = t.radii.card;
+    move |_| container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
     }
 }
 

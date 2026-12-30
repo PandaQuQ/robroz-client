@@ -1096,11 +1096,13 @@ fn header<'a>(
         None => name(bot.to_string()).into(),
     };
     row![bot_name, space::horizontal(), status,]
-        .height(Length::Fixed(t.metrics.head_height.max(if t.narrow {
-            t.controls.touch_target
-        } else {
-            0.0
-        })))
+        .height(Length::Fixed(t.metrics.head_height.max(
+            if t.narrow && !t.chrome.is_some_and(|c| c.compact_card_head) {
+                t.controls.touch_target
+            } else {
+                0.0
+            },
+        )))
         .align_y(Alignment::Center)
         .into()
 }
@@ -1457,6 +1459,7 @@ fn btn_sized<'a>(
     };
     let fg = match look {
         Look::Primary | Look::Danger => t.palette.on_accent,
+        Look::Ink if t.chrome.is_some_and(|c| c.ink_primary) => t.palette.on_accent,
         Look::Ink => t.chat.primary_text,
         _ => t.palette.text,
     };
@@ -1521,6 +1524,17 @@ fn btn_sized<'a>(
                 (Some(faded(fill, alpha)), Border::default())
             }
             // Chat cards: ink on light, inverted on dark.
+            Look::Ink if t.chrome.is_some_and(|c| c.ink_primary) => {
+                let fill = match t.primary_colors() {
+                    Some(p) => match state {
+                        0 => p.fill,
+                        1 => p.hover,
+                        _ => p.pressed,
+                    },
+                    None => t.palette.accent,
+                };
+                (Some(faded(fill, alpha)), Border::default())
+            }
             Look::Ink => (Some(faded(t.chat.primary_bg, alpha)), Border::default()),
             // Proposed red for 「删除规则」; UI姐 to confirm the exact colour.
             Look::Danger => {
@@ -6185,7 +6199,11 @@ fn conversation_row<'a>(
             }
             candidates.push(
                 text(candidate)
-                    .size(h::ROW_NAME)
+                    .size(
+                        t.chrome
+                            .and_then(|c| c.row_name_size)
+                            .unwrap_or(h::ROW_NAME),
+                    )
                     .font(bold())
                     .wrapping(Wrapping::None)
                     .color(color(t.palette.text))
@@ -6201,7 +6219,11 @@ fn conversation_row<'a>(
         )
     } else {
         let name_row = row![text(name)
-            .size(h::ROW_NAME)
+            .size(
+                t.chrome
+                    .and_then(|c| c.row_name_size)
+                    .unwrap_or(h::ROW_NAME)
+            )
             .font(bold())
             .wrapping(Wrapping::None)
             .color(color(t.palette.text)),]
@@ -6357,6 +6379,22 @@ fn translucent(rgb: crate::theme::Rgb, a: f32) -> Color {
     let mut c = color(rgb);
     c.a = a;
     c
+}
+
+/// Flat, frameless button: no fill or border at rest, a light hover fill.
+fn flat_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then(|| Background::Color(color(t.palette.control_hover))),
+            text_color: color(t.palette.text),
+            border: Border {
+                radius: t.radii.button.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
 }
 
 fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
@@ -7091,7 +7129,16 @@ pub fn chat_header<'a>(
             )
             .height(Length::Fixed(hbtn))
             .padding(Padding::from([0.0, 12.0]))
-            .style(float_button_style(*t))
+            .style({
+                let t = *t;
+                move |theme, status| {
+                    if t.chrome.is_some_and(|c| c.flat_back) {
+                        flat_button_style(t)(theme, status)
+                    } else {
+                        float_button_style(t)(theme, status)
+                    }
+                }
+            })
             .on_press(Action::BackToList),
         );
     }
@@ -7330,6 +7377,7 @@ pub fn composer<'a>(
     if can_send {
         send = send.on_press(Action::ComposerSend);
     }
+    let send_inside = t.chrome.is_some_and(|c| c.composer_send_inside);
     let input_row = row![
         container(input)
             .width(Fill)
@@ -7338,13 +7386,30 @@ pub fn composer<'a>(
         send
     ]
     .spacing(0)
-    .align_y(Alignment::End)
-    .height(Length::Fixed(c.composer_height - c.composer_send_inset))
-    .padding(Padding {
-        top: 0.0,
-        right: c.composer_send_inset,
-        bottom: c.composer_send_inset,
-        left: 0.0,
+    .align_y(if send_inside {
+        Alignment::Center
+    } else {
+        Alignment::End
+    })
+    .height(Length::Fixed(if send_inside {
+        c.composer_height.max(c.composer_send + 12.0)
+    } else {
+        c.composer_height - c.composer_send_inset
+    }))
+    .padding(if send_inside {
+        Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 0.0,
+        }
+    } else {
+        Padding {
+            top: 0.0,
+            right: c.composer_send_inset,
+            bottom: c.composer_send_inset,
+            left: 0.0,
+        }
     });
     // The 56px thumbnail row is reserved above this input row. It is
     // not drawn while there are no attachments.
@@ -13425,6 +13490,11 @@ mod boxed_routine_layout_tests {
             hide_selected_bar: true,
             flat_chat_title: true,
             boxed_routines: Some(12.0),
+            ink_primary: false,
+            flat_back: false,
+            compact_card_head: false,
+            composer_send_inside: false,
+            row_name_size: None,
         };
 
         let mut t = Skin::light();

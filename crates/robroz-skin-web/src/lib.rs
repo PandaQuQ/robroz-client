@@ -43,6 +43,9 @@ pub fn dark() -> Skin {
 pub fn mobile(mode: Mode) -> Skin {
     let mut s = skin(mode);
     s.controls.touch_target = MOBILE_TOUCH_TARGET;
+    // Approval, deny and other card buttons are drawn at button_h.
+    s.controls.button_h = s.controls.button_h.max(MOBILE_TOUCH_TARGET);
+    s.chat.composer_send = s.chat.composer_send.max(MOBILE_TOUCH_TARGET);
     s.narrow = true;
     s.phone = true;
     s
@@ -92,6 +95,11 @@ fn build(mode: Mode) -> Skin {
             hide_selected_bar: false,
             flat_chat_title: true,
             boxed_routines: None,
+            ink_primary: true,
+            flat_back: true,
+            compact_card_head: true,
+            composer_send_inside: true,
+            row_name_size: Some(17.0),
         }),
         mode,
         material: MaterialKind::Solid,
@@ -104,7 +112,7 @@ fn build(mode: Mode) -> Skin {
         controls: web_controls(base.controls),
         metrics: web_metrics(base.metrics),
         type_: Type {
-            list_title: 19.0,
+            list_title: 17.0,
             ..base.type_
         },
         motion: Motion {

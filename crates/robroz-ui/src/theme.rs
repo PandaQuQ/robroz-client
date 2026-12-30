@@ -472,6 +472,20 @@ pub struct Chrome {
     /// Draw routines as a boxed list with this card radius.
     /// `None` keeps the original full-width routines rows.
     pub boxed_routines: Option<f32>,
+    /// Web review flags. All false keeps every desktop skin unchanged.
+    ///
+    /// Draw 「批准」-style ink buttons with the skin's primary colours.
+    pub ink_primary: bool,
+    /// Draw the narrow back button flat, without the floating button frame.
+    pub flat_back: bool,
+    /// Keep the card header row at its normal height on narrow screens
+    /// instead of growing it to the touch target.
+    pub compact_card_head: bool,
+    /// Composer: put the send button inside the input box, vertically
+    /// centred, 8px from the right edge.
+    pub composer_send_inside: bool,
+    /// Conversation row name size override.
+    pub row_name_size: Option<f32>,
 }
 
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component

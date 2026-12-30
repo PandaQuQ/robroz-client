@@ -1930,5 +1930,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::WebDemoApprovedDetail => "Approved, continuing.",
         // Needs UI review.
         Key::WebDemoDeniedDetail => "Denied by owner.",
+        // Needs UI review.
+        Key::WebListTitle => "Chats",
     }
 }
