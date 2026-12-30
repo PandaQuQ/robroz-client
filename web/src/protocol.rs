@@ -126,6 +126,7 @@ pub fn decode_events_lenient(body: &str) -> Result<Vec<Event>, ApiError> {
     let mut out = Vec::with_capacity(env.events.len());
     for item in env.events {
         robroz_ui::cards::v0414::remember_raw(&item);
+        crate::thread::remember_delivery_root(&item);
         if let Ok(ev) = serde_json::from_value::<Event>(item) {
             out.push(ev);
         }
@@ -252,6 +253,16 @@ impl WebApi {
         Err(ApiError::Network(String::from("wasm32 only")))
     }
 
+    /// v0.4.15: same-origin push subscription request. Returns the body.
+    pub async fn push_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<String, ApiError> {
+        self.request_text(method, path, body).await
+    }
+
     /// v0.4.14: answer an option board. Returns the raw card event JSON.
     pub async fn answer_option_board(
         &self,
@@ -370,6 +381,12 @@ impl WebApi {
         decode_events_lenient(&body)
     }
 
+    pub async fn get_events_with_threads(&self, group_id: &str) -> Result<Vec<Event>, ApiError> {
+        let path = format!("/api/groups/{group_id}/events?includeThreadReplies=true");
+        let body = self.request_text("GET", &path, None).await?;
+        decode_events_lenient(&body)
+    }
+
     pub async fn say(&self, group_id: &str, text: &str) -> Result<Said, ApiError> {
         let path = format!("/api/groups/{group_id}/say");
         let payload = serde_json::json!({ "body": text }).to_string();
@@ -438,5 +455,77 @@ mod tests {
             format!(r#"{{"events":[{{"type":"unknown_future_card","id":"x1"}},{valid_json}]}}"#);
         let events = decode_events_lenient(&raw).unwrap();
         assert_eq!(events.len(), 1);
+    }
+}
+
+/// Thread page with decoded gallery and option-board cards.
+#[derive(Debug, Clone)]
+pub struct WebThreadPage {
+    pub page: robroz_contract::ThreadEvents,
+    pub components: Vec<robroz_ui::cards::v0414::ComponentCard>,
+}
+
+pub fn decode_thread_page(body: &str) -> Result<WebThreadPage, ApiError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        group_id: String,
+        root_message: robroz_contract::Message,
+        #[serde(default)]
+        events: Vec<serde_json::Value>,
+        #[serde(default)]
+        reply_count: u32,
+        #[serde(default)]
+        next_cursor: Option<String>,
+    }
+    let raw: Raw = serde_json::from_str(body).map_err(|e| ApiError::Decode(e.to_string()))?;
+    let mut events = Vec::with_capacity(raw.events.len());
+    let mut components = Vec::new();
+    for value in raw.events {
+        robroz_ui::cards::v0414::remember_raw(&value);
+        if let Some(card) = robroz_ui::cards::v0414::read_card(&value) {
+            components.push(card);
+        }
+        if let Ok(ev) = serde_json::from_value::<Event>(value) {
+            events.push(ev);
+        }
+    }
+    Ok(WebThreadPage {
+        page: robroz_contract::ThreadEvents {
+            group_id: raw.group_id,
+            root_message: raw.root_message,
+            events,
+            reply_count: raw.reply_count,
+            next_cursor: raw.next_cursor,
+        },
+        components,
+    })
+}
+
+impl WebApi {
+    pub async fn get_thread_page(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+    ) -> Result<WebThreadPage, ApiError> {
+        let path = format!(
+            "/api/groups/{group_id}/threads/{root_message_id}?limit={}",
+            robroz_contract::THREAD_EVENTS_DEFAULT_LIMIT
+        );
+        let body = self.request_text("GET", &path, None).await?;
+        decode_thread_page(&body)
+    }
+
+    pub async fn say_in_thread(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        text: &str,
+    ) -> Result<Said, ApiError> {
+        let path = format!("/api/groups/{group_id}/say");
+        let payload =
+            serde_json::json!({ "body": text, "threadRootId": root_message_id }).to_string();
+        let body = self.request_text("POST", &path, Some(&payload)).await?;
+        serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))
     }
 }

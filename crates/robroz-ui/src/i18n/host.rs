@@ -188,6 +188,24 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
         Key::HostOptionBoardOptionDuplicate,
     ),
     (ht::OPTION_BOARD_NOT_FOUND, Key::HostOptionBoardNotFound),
+    (ht::PUSH_ENDPOINT_TOO_LONG, Key::HostPushEndpointTooLong),
+    (ht::PUSH_ENDPOINT_INVALID, Key::HostPushEndpointInvalid),
+    (ht::PUSH_ENDPOINT_FORBIDDEN, Key::HostPushEndpointForbidden),
+    (ht::PUSH_KEYS_INVALID, Key::HostPushKeysInvalid),
+    (ht::PUSH_EXPIRATION_INVALID, Key::HostPushExpirationInvalid),
+    (
+        ht::PUSH_SUBSCRIPTION_NOT_FOUND,
+        Key::HostPushSubscriptionNotFound,
+    ),
+    (
+        ht::PUSH_SUBSCRIPTION_CONFLICT,
+        Key::HostPushSubscriptionConflict,
+    ),
+    (
+        ht::PUSH_SUBSCRIPTION_LIMIT_REACHED,
+        Key::HostPushSubscriptionLimitReached,
+    ),
+    (ht::PUSH_USER_RECORD_MISSING, Key::HostPushUserRecordMissing),
     (
         ht::OPTION_BOARD_ALREADY_ANSWERED,
         Key::HostOptionBoardAlreadyAnswered,

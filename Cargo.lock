@@ -5695,7 +5695,7 @@ dependencies = [
 [[package]]
 name = "robroz-contract"
 version = "0.5.0"
-source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.14#85d59b20b11b90b13099069d126f12abf11e05ed"
+source = "git+https://github.com/PandaQuQ/robroz?tag=contract-v0.4.15#e7062ffaed209f988be6fadd715eb2116e13ae5b"
 dependencies = [
  "serde",
  "serde_json",

@@ -7,6 +7,12 @@
   <title>robroz</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="robroz" />
+  <link data-trunk rel="copy-file" href="sw.js" />
   <link data-trunk rel="copy-dir" href="assets" />
   <link data-trunk rel="rust" data-wasm-opt="0" />
   <style>
@@ -62,6 +68,13 @@
       box-shadow: none;
     }
   </style>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+      });
+    }
+  </script>
 </head>
 <body><div id="robroz-safe-probe"></div></body>
 </html>
