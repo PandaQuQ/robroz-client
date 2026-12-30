@@ -275,7 +275,8 @@ impl App {
             }
             self.feeds.clear();
             for g in &self.groups {
-                self.feeds.insert(g.id.clone(), fake::demo_feed(&g.id, locale));
+                self.feeds
+                    .insert(g.id.clone(), fake::demo_feed(&g.id, locale));
             }
             self.sync_conversations();
         }
@@ -828,11 +829,7 @@ impl App {
             space::horizontal(),
             Self::small_button(t, self.language_label(), Message::ToggleLanguage),
             Self::small_button(t, self.theme_label(), Message::ToggleTheme),
-            Self::small_button(
-                t,
-                Key::WebDisconnect.as_str(),
-                Message::DisconnectPressed
-            ),
+            Self::small_button(t, Key::WebDisconnect.as_str(), Message::DisconnectPressed),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -958,11 +955,7 @@ impl App {
         }
 
         if let Some(banner) = &self.status_banner {
-            feed_col = feed_col.push(
-                text(banner.text())
-                    .size(12)
-                    .color(color(t.palette.text2)),
-            );
+            feed_col = feed_col.push(text(banner.text()).size(12).color(color(t.palette.text2)));
         }
 
         let stream = scrollable(
@@ -978,8 +971,15 @@ impl App {
             .as_ref()
             .filter(|n| matches!(n, Note::WithDetail(Key::WebSendFailed, _)))
             .map(Note::text);
-        let composer = view::composer(t, &self.composer, &hint, self.sending, note.as_deref(), None)
-            .map(Message::UiAction);
+        let composer = view::composer(
+            t,
+            &self.composer,
+            &hint,
+            self.sending,
+            note.as_deref(),
+            None,
+        )
+        .map(Message::UiAction);
 
         container(column![header_bar, stream, composer].height(Fill))
             .width(Fill)
@@ -1455,7 +1455,10 @@ mod tests {
 
     #[test]
     fn locale_choice_prefers_url_then_stored_then_browser_then_zh() {
-        assert_eq!(choose_locale(Some("en"), Some("zh"), Some("zh-CN")), Locale::En);
+        assert_eq!(
+            choose_locale(Some("en"), Some("zh"), Some("zh-CN")),
+            Locale::En
+        );
         assert_eq!(choose_locale(None, Some("en"), Some("zh-CN")), Locale::En);
         assert_eq!(choose_locale(None, None, Some("en-US")), Locale::En);
         assert_eq!(choose_locale(None, None, Some("fr-FR")), Locale::Zh);

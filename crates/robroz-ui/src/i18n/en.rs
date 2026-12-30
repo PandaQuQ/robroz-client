@@ -1888,47 +1888,47 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateDone => "Done",
         // Needs UI review.
         Key::DelegationNotAccepted => "Doesn't accept delegations",
-        // 连接到你的 robroz 宿主
+        // Needs UI review.
         Key::WebConnectSubtitle => "Connect to your robroz host",
-        // https://…（留空表示同源）
+        // Needs UI review.
         Key::WebHostPlaceholder => "https://... (blank = same origin)",
-        // 令牌只保存在本标签页的会话存储里，关闭标签页即清除，不会写入日志。
+        // Needs UI review.
         Key::WebTokenStorageHint => "The token is kept only in this tab's session storage, cleared when the tab closes, and never logged.",
-        // 打开演示
+        // Needs UI review.
         Key::WebOpenDemo => "Open demo",
-        // 断开
+        // Needs UI review.
         Key::WebDisconnect => "Disconnect",
-        // 演示模式（离线）
+        // Needs UI review.
         Key::WebDemoMode => "Demo mode (offline)",
-        // 已连接（实时推送）
+        // Needs UI review.
         Key::WebConnectedLive => "Connected (live)",
-        // 已连接
+        // Needs UI review.
         Key::WebConnected => "Connected",
-        // 演示
+        // Needs UI review.
         Key::WebDemoBadge => "Demo",
-        // 实时
+        // Needs UI review.
         Key::WebLiveBadge => "Live",
-        // 在线
+        // Needs UI review.
         Key::WebOnlineBadge => "Online",
-        // 任务已发送。
+        // Needs UI review.
         Key::WebTaskSent => "Task sent.",
-        // 已批准。
+        // Needs UI review.
         Key::WebApproved => "Approved.",
-        // 已拒绝。
+        // Needs UI review.
         Key::WebDenied => "Denied.",
-        // 连接失败：{0}
+        // Needs UI review.
         Key::WebConnectFailed => "Connection failed: {0}",
-        // 加载消息失败：{0}
+        // Needs UI review.
         Key::WebLoadFailed => "Failed to load events: {0}",
-        // 发送失败：{0}
+        // Needs UI review.
         Key::WebSendFailed => "Send failed: {0}",
-        // 审批失败：{0}
+        // Needs UI review.
         Key::WebApprovalFailed => "Approval failed: {0}",
-        // 已派给 {0}。
+        // Needs UI review.
         Key::WebDemoTaskDetail => "Dispatched to {0}.",
-        // 已批准，继续执行。
+        // Needs UI review.
         Key::WebDemoApprovedDetail => "Approved, continuing.",
-        // 已被拒绝。
+        // Needs UI review.
         Key::WebDemoDeniedDetail => "Denied by owner.",
     }
 }
