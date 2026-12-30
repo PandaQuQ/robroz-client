@@ -58,7 +58,7 @@ jobs:
       - name: Test robroz-skin-web and robroz-web
         run: cargo test --locked -p robroz-skin-web -p robroz-web
       - name: Install trunk
-        uses: jetli/trunk-action@v0.5.0
+        uses: jetli/trunk-action@69821d4eec12c308c4b811e459e37556cf920057 # v0.5.0
       - name: Build web wasm bundle
         working-directory: web
         run: trunk build --release
