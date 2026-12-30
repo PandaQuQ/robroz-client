@@ -420,3 +420,63 @@ mod tests {
         assert!(opaque_count(&b) > opaque_count(&a));
     }
 }
+
+
+/// A 20px broken-image icon, rasterized (not a font glyph): a rounded frame,
+/// a small sun, a mountain line broken in the middle, and a diagonal crack.
+pub fn broken_image<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
+    static CACHE: OnceLock<Mutex<HashMap<[u8; 4], image::Handle>>> = OnceLock::new();
+    let px = (size.round() as u32).max(1) * 2;
+    let handle = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .entry(rgba_u8(color))
+        .or_insert_with(|| image::Handle::from_rgba(px, px, raster_broken_image(color, px)))
+        .clone();
+    iced::widget::image(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .content_fit(iced::ContentFit::Fill)
+        .into()
+}
+
+fn raster_broken_image(color: Color, px: u32) -> Vec<u8> {
+    let Some(mut pm) = tiny_skia::Pixmap::new(px, px) else {
+        return vec![0; (px * px * 4) as usize];
+    };
+    let s = px as f32;
+    let stroke = s * 0.08;
+    let mut frame = tiny_skia::PathBuilder::new();
+    push_rounded_rect(&mut frame, s * 0.1, s * 0.14, s * 0.8, s * 0.72, s * 0.1);
+    if let Some(path) = frame.finish() {
+        paint_stroke(&mut pm, path, color, stroke);
+    }
+    let mut sun = tiny_skia::PathBuilder::new();
+    sun.push_circle(s * 0.34, s * 0.36, s * 0.06);
+    if let Some(path) = sun.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(skia_color(color));
+        paint.anti_alias = true;
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+    let mut hills = tiny_skia::PathBuilder::new();
+    hills.move_to(s * 0.16, s * 0.74);
+    hills.line_to(s * 0.36, s * 0.52);
+    hills.line_to(s * 0.46, s * 0.62);
+    hills.move_to(s * 0.58, s * 0.66);
+    hills.line_to(s * 0.66, s * 0.56);
+    hills.line_to(s * 0.84, s * 0.74);
+    if let Some(path) = hills.finish() {
+        paint_stroke(&mut pm, path, color, stroke);
+    }
+    let mut crack = tiny_skia::PathBuilder::new();
+    crack.move_to(s * 0.62, s * 0.06);
+    crack.line_to(s * 0.52, s * 0.34);
+    crack.line_to(s * 0.6, s * 0.42);
+    crack.line_to(s * 0.46, s * 0.94);
+    if let Some(path) = crack.finish() {
+        paint_stroke(&mut pm, path, color, stroke);
+    }
+    pack_rgba(&pm)
+}

@@ -508,14 +508,29 @@ mod tests {
 pub struct GalleryImageError;
 
 #[cfg(feature = "gui")]
-pub type ImageStates = HashMap<String, Result<iced::widget::image::Handle, GalleryImageError>>;
+pub type ImageStates = HashMap<String, Result<GalleryImage, GalleryImageError>>;
+
+/// A decoded gallery image and its pixel size, so a single image can keep
+/// its aspect ratio.
+#[cfg(feature = "gui")]
+#[derive(Debug, Clone)]
+pub struct GalleryImage {
+    pub handle: iced::widget::image::Handle,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// Decode a fetched gallery image before displaying it, so corrupt data
 /// shows the same error tile as a failed request.
 #[cfg(feature = "gui")]
-pub fn gallery_image(bytes: Vec<u8>) -> Result<iced::widget::image::Handle, GalleryImageError> {
-    image::load_from_memory(&bytes).map_err(|_| GalleryImageError)?;
-    Ok(iced::widget::image::Handle::from_bytes(bytes))
+pub fn gallery_image(bytes: Vec<u8>) -> Result<GalleryImage, GalleryImageError> {
+    let decoded = image::load_from_memory(&bytes).map_err(|_| GalleryImageError)?;
+    let (width, height) = image::GenericImageView::dimensions(&decoded);
+    Ok(GalleryImage {
+        handle: iced::widget::image::Handle::from_bytes(bytes),
+        width,
+        height,
+    })
 }
 
 #[cfg(feature = "gui")]
@@ -535,6 +550,17 @@ mod view {
         t.narrow || t.phone || t.chrome.is_some()
     }
 
+    /// Widest gallery on wide screens.
+    const GALLERY_WIDE_MAX: f32 = 560.0;
+    /// Largest single image on wide screens.
+    const SINGLE_WIDE_MAX_W: f32 = 480.0;
+    const SINGLE_WIDE_MAX_H: f32 = 360.0;
+    const TILE_RADIUS: f32 = 8.0;
+
+    fn wide(t: &Skin) -> bool {
+        !t.narrow && !t.phone
+    }
+
     /// Draws a gallery or option board card.
     pub fn component_card<'a>(
         t: &Skin,
@@ -542,6 +568,51 @@ mod view {
         ui: Option<&'a BoardUi>,
         images: &'a ImageStates,
         width: f32,
+    ) -> Element<'a, Action> {
+        let t = *t;
+        if matches!(card.body, ComponentBody::Gallery { .. }) {
+            // Measure the real content width, so the grid fills the card and
+            // both insets match even when the caller's width estimate differs.
+            let outer = iced::widget::Responsive::new(move |size| {
+                gallery_card(&t, card, images, size.width)
+            })
+            .height(Length::Shrink);
+            let _ = width;
+            return outer.into();
+        }
+        card_body(&t, card, ui, images, width, None)
+    }
+
+    fn gallery_card<'a>(
+        t: &Skin,
+        card: &'a ComponentCard,
+        images: &'a ImageStates,
+        outer_w: f32,
+    ) -> Element<'a, Action> {
+        let pad = 2.0 * (t.controls.card_pad_h + t.stroke.card);
+        let content = (outer_w - pad).max(60.0);
+        if wide(t) {
+            let gallery_w = content.min(GALLERY_WIDE_MAX);
+            let card_w = gallery_w + pad;
+            row![
+                container(card_body(t, card, None, images, card_w, Some(gallery_w)))
+                    .width(Length::Fixed(card_w)),
+                Space::new().width(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .into()
+        } else {
+            card_body(t, card, None, images, outer_w, Some(content))
+        }
+    }
+
+    fn card_body<'a>(
+        t: &Skin,
+        card: &'a ComponentCard,
+        ui: Option<&'a BoardUi>,
+        images: &'a ImageStates,
+        width: f32,
+        gallery_w: Option<f32>,
     ) -> Element<'a, Action> {
         let t = *t;
         let mut col = column![].spacing(8).width(Length::Fill);
@@ -561,7 +632,10 @@ mod view {
                             .color(color(t.palette.text)),
                     );
                 }
-                col = col.push(gallery_grid(&t, items, images, width));
+                let inner = gallery_w.unwrap_or_else(|| {
+                    (width - 2.0 * (t.controls.card_pad_h + t.stroke.card)).max(120.0)
+                });
+                col = col.push(gallery_grid(&t, items, images, inner));
             }
             ComponentBody::OptionBoard {
                 question,
@@ -606,27 +680,58 @@ mod view {
         }
     }
 
+    /// inner is the card content width the grid may use.
     fn gallery_grid<'a>(
         t: &Skin,
         items: &'a [GalleryItem],
         images: &'a ImageStates,
-        width: f32,
+        inner: f32,
     ) -> Element<'a, Action> {
         let cols = columns_for(items.len());
         let gap = 6.0;
-        let inner = (width - 2.0 * (t.controls.card_pad_h + t.stroke.card)).max(120.0);
-        let tile_w = ((inner - gap * (cols as f32 - 1.0)) / cols as f32).max(60.0);
-        let max_h = match cols {
-            1 => 400.0,
-            2 => 250.0,
-            _ => 155.0,
+        if cols == 1 {
+            let Some(item) = items.first() else {
+                return column![].into();
+            };
+            let state = images.get(&item.image.id);
+            let (w, h) = if wide(t) {
+                let (iw, ih) = match state {
+                    Some(Ok(img)) if img.width > 0 && img.height > 0 => {
+                        (img.width as f32, img.height as f32)
+                    }
+                    _ => (4.0, 3.0),
+                };
+                let scale = (inner.min(SINGLE_WIDE_MAX_W) / iw)
+                    .min(SINGLE_WIDE_MAX_H / ih)
+                    .min(1.0);
+                ((iw * scale).max(60.0), (ih * scale).max(45.0))
+            } else {
+                let w = inner.max(60.0);
+                (w, (w * 0.75).min(400.0))
+            };
+            return column![tile(t, item, state, w, h, wide(t))].into();
+        }
+        let tile_w = ((inner - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
+        let max_h = if wide(t) {
+            f32::INFINITY
+        } else if cols == 2 {
+            250.0
+        } else {
+            155.0
         };
         let tile_h = (tile_w * 0.75).min(max_h);
         let mut grid = column![].spacing(gap);
         for chunk in items.chunks(cols) {
             let mut line = row![].spacing(gap);
             for item in chunk {
-                line = line.push(tile(t, item, images.get(&item.image.id), tile_w, tile_h));
+                line = line.push(tile(
+                    t,
+                    item,
+                    images.get(&item.image.id),
+                    tile_w,
+                    tile_h,
+                    false,
+                ));
             }
             grid = grid.push(line);
         }
@@ -636,9 +741,10 @@ mod view {
     fn tile<'a>(
         t: &Skin,
         item: &'a GalleryItem,
-        state: Option<&'a Result<image::Handle, GalleryImageError>>,
+        state: Option<&'a Result<GalleryImage, GalleryImageError>>,
         w: f32,
         h: f32,
+        single_wide: bool,
     ) -> Element<'a, Action> {
         let caption = item
             .caption
@@ -646,23 +752,28 @@ mod view {
             .filter(|c| !c.trim().is_empty())
             .unwrap_or(item.alt.as_str());
         let sunken = color(t.palette.sunken);
-        let border = color(t.palette.border);
+        let loaded = matches!(state, Some(Ok(_)));
         let body: Element<'a, Action> = match state {
-            Some(Ok(handle)) => image(handle.clone())
+            Some(Ok(img)) => image(img.handle.clone())
                 .width(Length::Fixed(w))
                 .height(Length::Fixed(h))
-                .content_fit(iced::ContentFit::Contain)
+                .content_fit(if single_wide {
+                    iced::ContentFit::Fill
+                } else if wide(t) {
+                    iced::ContentFit::Cover
+                } else {
+                    iced::ContentFit::Contain
+                })
+                .border_radius(TILE_RADIUS)
                 .into(),
             Some(Err(_)) => container(
                 column![
+                    crate::widgets::broken_image(color(t.palette.text2), 20.0),
                     text(i18n::t(Key::ImageLoadFailed))
                         .size(t.type_.foot)
                         .color(color(t.palette.text2)),
-                    text(item.alt.as_str())
-                        .size(t.type_.foot)
-                        .color(color(t.palette.text)),
                 ]
-                .spacing(4)
+                .spacing(6)
                 .align_x(Alignment::Center),
             )
             .center(Length::Fill)
@@ -687,11 +798,14 @@ mod view {
             .height(Length::Fixed(h))
             .clip(true)
             .style(move |_| container::Style {
-                background: Some(Background::Color(sunken)),
+                background: if loaded {
+                    None
+                } else {
+                    Some(Background::Color(sunken))
+                },
                 border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    radius: TILE_RADIUS.into(),
+                    ..Border::default()
                 },
                 ..container::Style::default()
             });
