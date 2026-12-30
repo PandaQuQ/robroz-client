@@ -17,7 +17,7 @@ use robroz_contract::{Event, Groups};
 use robroz_ui::cards::ApprovalExtras;
 use robroz_ui::i18n::Key as Text;
 
-use super::{EventSource, GroupEvent, GroupTab, SourceError};
+use super::{EventSource, GroupDelegation, GroupEvent, GroupTab, SourceError};
 use crate::conn::Conn;
 use crate::event_decode;
 use crate::model::change_time;
@@ -29,6 +29,8 @@ pub struct HttpSource {
     pinned: bool,
     /// Group id → newest change time seen (RFC 3339).
     cursors: HashMap<String, String>,
+    /// `contract-v0.4.13` `delegation` events collected on the last `poll`.
+    pending_delegations: Vec<GroupDelegation>,
 }
 
 impl HttpSource {
@@ -38,6 +40,7 @@ impl HttpSource {
             pinned: !pinned.is_empty(),
             groups: pinned,
             cursors: HashMap::new(),
+            pending_delegations: Vec::new(),
         }
     }
 
@@ -132,6 +135,7 @@ struct RawEvents {
 struct Decoded {
     events: Vec<Event>,
     extras: Vec<Option<ApprovalExtras>>,
+    delegations: Vec<robroz_contract::DelegationEvent>,
     skipped_at: Option<String>,
 }
 
@@ -149,7 +153,9 @@ fn decode_events(raw: Vec<serde_json::Value>) -> Decoded {
                 out.extras.push(extras);
             }
             Err(err) => {
-                if cfg!(debug_assertions) {
+                if let Some(del) = event_decode::parse_delegation_event(&value) {
+                    out.delegations.push(del);
+                } else if cfg!(debug_assertions) {
                     eprintln!(
                         "skip event type {:?}: {err}",
                         value.get("type").and_then(|t| t.as_str()).unwrap_or("?")
@@ -242,8 +248,18 @@ impl EventSource for HttpSource {
                     approval_extras: extras,
                 });
             }
+            for event in decoded.delegations {
+                self.pending_delegations.push(GroupDelegation {
+                    group_id: group.id.clone(),
+                    event,
+                });
+            }
         }
         Ok(out)
+    }
+
+    fn poll_delegations(&mut self) -> Vec<GroupDelegation> {
+        std::mem::take(&mut self.pending_delegations)
     }
 
     fn has_more(&self) -> bool {
@@ -583,5 +599,24 @@ mod tests {
             );
             assert!(source.poll().is_err());
         }
+    }
+    #[test]
+    fn v0413_decode_events_collects_delegation_without_dropping_other_events() {
+        let raw: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"type":"message","id":"m1","kind":"text","body":"hi","createdAt":"2026-12-30T01:00:00Z"},
+                {"type":"delegation","id":"delegation:t2","parentTaskId":"t1","fromBotId":"bot-ada","toBotId":"bot-bea","taskId":"t2","state":"queued","brief":"audit"},
+                {"type":"future_unknown_v99","id":"x1"}
+            ]"#,
+        )
+        .unwrap();
+        let decoded = decode_events(raw);
+        assert_eq!(decoded.events.len(), 1);
+        assert_eq!(decoded.delegations.len(), 1);
+        assert!(matches!(
+            &decoded.delegations[0],
+            robroz_contract::DelegationEvent::Delegation { id, task_id, .. }
+                if id == "delegation:t2" && task_id == "t2"
+        ));
     }
 }

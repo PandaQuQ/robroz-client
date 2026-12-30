@@ -580,6 +580,11 @@ pub enum Action {
         bot_id: String,
         isolation: robroz_contract::RuntimeIsolation,
     },
+    // contract-v0.4.13: owner-only cross-owner delegation toggle
+    BroDelegationToggle {
+        bot_id: String,
+        accept: bool,
+    },
     // Wave 6 (contract-v0.4.9): admin users & per-user tokens
     AdminSelectUser(String),
     AdminOpenCreateUser,
@@ -5421,7 +5426,7 @@ fn mcp_secret_row<'a>(
 /// A switch drawn with containers, not `canvas(Toggle)`. Iced's canvas
 /// cache can leave a stale geometry when the first row used to be the
 /// empty-state Rings, or when a row is removed.
-fn switch_control<'a>(
+pub(crate) fn switch_control<'a>(
     t: &Skin,
     on: bool,
     track_on: iced::Color,

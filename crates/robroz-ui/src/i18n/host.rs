@@ -141,6 +141,20 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::BRO_HAS_ACTIVE_TASKS, Key::HostBroHasActiveTasks),
     (ht::BRO_DESCRIPTION_TOO_LONG, Key::HostBroDescriptionTooLong),
     (ht::BRO_PAUSED, Key::HostBroPaused),
+    (ht::DELEGATION_NOT_ACCEPTED, Key::HostDelegationNotAccepted),
+    (ht::DELEGATION_CYCLE, Key::HostDelegationCycle),
+    (
+        ht::DELEGATION_LIMIT_REACHED,
+        Key::HostDelegationLimitReached,
+    ),
+    (
+        ht::DELEGATION_DEPTH_EXCEEDED,
+        Key::HostDelegationDepthExceeded,
+    ),
+    (
+        ht::DELEGATION_PROMPT_TOO_LONG,
+        Key::HostDelegationPromptTooLong,
+    ),
     (ht::BRO_ID_RESERVED, Key::HostBroIdReserved),
     (ht::WEBHOOK_BAD_SIGNATURE, Key::HostWebhookBadSignature),
     (

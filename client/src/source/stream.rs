@@ -46,6 +46,8 @@ pub enum StreamItem {
         event: Event,
         extras: Option<ApprovalExtras>,
     },
+    /// `contract-v0.4.13` `delegation` event (never counts as unread).
+    Delegation(robroz_contract::DelegationEvent),
     /// `event: resync` (contract-v0.3.1). Start collecting a snapshot;
     /// keep showing the current cards until [`Self::BatchEnd`] or the
     /// UI's empty-snapshot timeout.
@@ -279,6 +281,13 @@ pub fn dispatch_frame(frame: Frame, last_id: &mut Option<String>) -> Vec<StreamI
             out
         }
         Err(err) => {
+            if let Some(del) = event_decode::parse_delegation_event_str(&frame.data) {
+                let mut out = vec![StreamItem::Delegation(del)];
+                if has_id {
+                    out.push(StreamItem::BatchEnd);
+                }
+                return out;
+            }
             if cfg!(debug_assertions) {
                 eprintln!("skip stream event: {err}");
             }
@@ -585,6 +594,7 @@ mod tests {
                 StreamItem::Ping => "ping",
                 StreamItem::Resync => "resync",
                 StreamItem::BatchEnd => "batch",
+                StreamItem::Delegation(_) => "delegation",
             })
             .collect();
         assert_eq!(kinds, ["up", "event", "down", "up", "event"]);
@@ -1183,5 +1193,28 @@ mod tests {
             assert!(!items.contains(&StreamItem::Resync), "{items:?}");
             assert_eq!(card_ids(&items), [third.id], "{items:?}");
         }
+    }
+    #[test]
+    fn v0413_delegation_sse_frame_dispatches_as_delegation_item() {
+        let mut last_id = None;
+        let frame = Frame {
+            id: Some("99".into()),
+            event: None,
+            data: r#"{"type":"delegation","id":"delegation:t2","parentTaskId":"t1","fromBotId":"bot-ada","toBotId":"bot-bea","taskId":"t2","state":"running","brief":"check logs"}"#.into(),
+        };
+        let items = dispatch_frame(frame, &mut last_id);
+        assert_eq!(last_id.as_deref(), Some("99"));
+        assert_eq!(items.len(), 2);
+        assert!(matches!(
+            &items[0],
+            StreamItem::Delegation(robroz_contract::DelegationEvent::Delegation {
+                id,
+                parent_task_id,
+                task_id,
+                state: robroz_contract::TaskState::Running,
+                ..
+            }) if id == "delegation:t2" && parent_task_id == "t1" && task_id == "t2"
+        ));
+        assert_eq!(items[1], StreamItem::BatchEnd);
     }
 }

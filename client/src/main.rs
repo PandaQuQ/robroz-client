@@ -27,6 +27,7 @@ mod logfile;
 mod model;
 mod prefs;
 mod source;
+mod status_header;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -75,7 +76,7 @@ use source::{
     approvals_chats, approvals_source, codes_chats, codes_source, fake_active_schedule_runs,
     fake_bro_runtimes, fake_chats, fake_draft_cards, fake_group_settings, fake_rerunnable_tasks,
     fake_routine_proposals, fake_schedule_runs, fake_schedules, fake_triggers, EventSource,
-    FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource, SourceError,
+    FakeSource, GroupCard, GroupDelegation, GroupEvent, GroupTab, HttpSource, SourceError,
 };
 
 /// How often the conversation list refreshes unread counts.
@@ -274,6 +275,7 @@ type Shared = Arc<Mutex<Box<dyn EventSource>>>;
 struct Polled {
     events: Vec<GroupEvent>,
     cards: Vec<GroupCard>,
+    delegations: Vec<GroupDelegation>,
     has_more: bool,
 }
 
@@ -474,14 +476,19 @@ enum Message {
         id: String,
         result: Result<robroz_contract::DraftCard, ApiError>,
     },
-    /// Wave 5 P4-3: bro runtime isolation loaded or updated.
+    /// Wave 5 P4-3 / v0.4.13: bro runtime isolation & delegation settings loaded or updated.
     BroRuntimeLoaded {
         bot_id: String,
-        result: Result<robroz_contract::BroRuntime, ApiError>,
+        result: Result<robroz_contract::BroRuntimeSettings, ApiError>,
     },
     BroRuntimeSaved {
         bot_id: String,
         result: Result<robroz_contract::BroRuntime, ApiError>,
+    },
+    /// `contract-v0.4.13`: cross-owner delegation switch saved.
+    BroDelegationSaved {
+        bot_id: String,
+        result: Result<robroz_contract::BroDelegationSettings, ApiError>,
     },
     /// Wave 6 (`contract-v0.4.9`): admin users & tokens management.
     AdminUsersLoaded(Result<robroz_contract::Users, ApiError>),
@@ -726,6 +733,9 @@ enum Message {
     CopiedExpired,
     /// The reminder row's jump: the group is open, scroll to the card.
     JumpTo(String),
+    /// Scroll to a task status card and highlight it for 1.5 s.
+    JumpToTask(String),
+    TaskFlashOff(String),
     /// The card's 300 ms accent stroke is over.
     FlashOff(String),
     BroCreated(Result<Bro, ApiError>),
@@ -956,6 +966,10 @@ struct App {
     draft_forms: HashMap<String, robroz_ui::cards::v048::DraftCardFormState>,
     /// Wave 5 P4-3: per-bot runtime isolation state.
     bro_runtimes: HashMap<String, robroz_ui::cards::v048::BroRuntimeState>,
+    /// `contract-v0.4.13`: live bro-to-bro task delegations.
+    delegations: robroz_ui::cards::v0413::DelegationBook,
+    /// Task card whose stroke is highlighted after a delegation jump.
+    task_flash: Option<String>,
     /// Wave 4 P3-1: per-card form & stale state for routine proposals.
     routine_proposal_forms: HashMap<String, robroz_ui::cards::v047::RoutineProposalFormState>,
     /// Wave 4 P3-1: tasks with a rerun request in flight.
@@ -1077,11 +1091,22 @@ impl App {
         let (source, api, origin, conn): Parts = if fake {
             // `ROBROZ_FAKE_SCENE=approvals` or `status-codes`.
             let scene = std::env::var("ROBROZ_FAKE_SCENE").unwrap_or_default();
-            let (unread, bros) = match scene.as_str() {
+            let (unread, mut bros) = match scene.as_str() {
                 "approvals" => approvals_chats(),
                 "status-codes" => codes_chats(),
                 _ => fake_chats(),
             };
+            if std::env::var("ROBROZ_PAGE").as_deref() == Ok("delegation-rejected")
+                && !bros.iter().any(|b| b.id == "bot-cy")
+            {
+                bros.push(robroz_contract::Bro {
+                    avatar: None,
+                    id: "bot-cy".into(),
+                    name: "Cy".into(),
+                    dm_group_id: None,
+                    owner_user_id: Some("user-fake-other-owner".into()),
+                });
+            }
             let source: Box<dyn EventSource> = match scene.as_str() {
                 "approvals" => Box::new(approvals_source()),
                 "status-codes" => Box::new(codes_source()),
@@ -1207,6 +1232,8 @@ impl App {
             draft_cards: HashMap::new(),
             draft_forms: HashMap::new(),
             bro_runtimes: HashMap::new(),
+            delegations: robroz_ui::cards::v0413::DelegationBook::default(),
+            task_flash: None,
             routine_proposal_forms: HashMap::new(),
             rerunning_tasks: std::collections::HashSet::new(),
             rerun_errors: HashMap::new(),
@@ -1529,6 +1556,7 @@ impl App {
         self.admin_tokens.reset_for_session();
         self.my_tokens.reset_for_session();
         self.bro_contacts.reset_for_session();
+        self.delegations.clear();
         self.groups.clear();
         self.convs = Conversations::default();
         self.feeds.clear();
@@ -1766,6 +1794,7 @@ impl App {
             }
             Some("bro-detail")
             | Some("bro-detail-owner")
+            | Some("bro-detail-owner-delegation-on")
             | Some("bro-copy")
             | Some("bro-delete") => {
                 let variant = std::env::var("ROBROZ_PAGE").unwrap_or_default();
@@ -1777,7 +1806,7 @@ impl App {
                 if let Ok(det) = self.api.bro_detail(&bot_id) {
                     d.on_loaded(det);
                 }
-                if variant == "bro-detail-owner" {
+                if variant == "bro-detail-owner" || variant == "bro-detail-owner-delegation-on" {
                     d.screenshot_bottom = true;
                 } else if variant == "bro-copy" {
                     d.open_copy_confirm(true);
@@ -1789,6 +1818,7 @@ impl App {
                     bot_id,
                     robroz_ui::cards::v048::BroRuntimeState {
                         isolation: robroz_contract::RuntimeIsolation::GroupShared,
+                        accept_delegations_from_others: variant == "bro-detail-owner-delegation-on",
                         ..Default::default()
                     },
                 );
@@ -1811,6 +1841,29 @@ impl App {
             }
             Some("bro-sidebar") => {
                 self.setup_sidebar_screenshot();
+                Task::none()
+            }
+            Some("delegation") => {
+                self.selected = Some("g-site".into());
+                self.page = Page::Group;
+                self.narrow_open = true;
+                Task::none()
+            }
+            Some("delegation-rejected") => {
+                self.selected = Some("g-site".into());
+                self.page = Page::Group;
+                self.narrow_open = true;
+                self.delegations
+                    .upsert(robroz_ui::cards::v0413::DelegationItem {
+                        id: "delegation:rejected-cy".into(),
+                        parent_task_id: "t-hero".into(),
+                        from_bot_id: "bot-ada".into(),
+                        to_bot_id: "bot-cy".into(),
+                        task_id: "t-rejected-cy".into(),
+                        state: robroz_contract::TaskState::Queued,
+                        brief: "整理首页移动端适配问题清单".into(),
+                        rejected: true,
+                    });
                 Task::none()
             }
             Some("bro-canceled-task") => {
@@ -2008,6 +2061,9 @@ impl App {
         if event_decode::is_ignored_v04_event(event) {
             return;
         }
+        if let Event::Status { task_id, state, .. } = event {
+            self.delegations.sync_task_state(task_id, *state);
+        }
         // A confirm card answered anywhere (chat, page, another device, or a
         // forgotten pending memory) moves its entry on the 记忆 page too.
         if let Event::Confirm {
@@ -2116,6 +2172,7 @@ impl App {
             s.poll().map(|events| Polled {
                 events,
                 cards: s.poll_cards(),
+                delegations: s.poll_delegations(),
                 has_more: s.has_more(),
             })
         });
@@ -3835,6 +3892,33 @@ impl App {
                     move |result| Message::BroRuntimeSaved { bot_id, result },
                 )
             }
+            Action::BroDelegationToggle { bot_id, accept } => {
+                let is_owner = self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == bot_id)
+                    .is_some_and(|b| self.owns(b));
+                if !is_owner {
+                    return Task::none();
+                }
+                {
+                    let st = self.bro_runtimes.entry(bot_id.clone()).or_default();
+                    if st.delegation_saving {
+                        return Task::none();
+                    }
+                    st.delegation_saving = true;
+                    st.delegation_saved = false;
+                    st.delegation_error = None;
+                }
+                let bid = bot_id.clone();
+                let body = robroz_ui::cards::v048::BroRuntimeState::delegation_patch_body(accept);
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.patch_bro_delegation_settings(&bid, &body)
+                    }),
+                    move |result| Message::BroDelegationSaved { bot_id, result },
+                )
+            }
             Action::AdminSelectUser(user_id) => {
                 self.admin_tokens.select_user(user_id.clone());
                 let uid = user_id.clone();
@@ -5472,7 +5556,7 @@ impl App {
                 let st = self.bro_runtimes.entry(bot_id).or_default();
                 st.loading = false;
                 match result {
-                    Ok(rt) => st.apply_loaded(&rt),
+                    Ok(rt) => st.apply_loaded_settings(&rt),
                     Err(e) => st.error = Some(e.reason()),
                 }
             }
@@ -5487,6 +5571,17 @@ impl App {
                     Err(e) => {
                         st.saved = false;
                         st.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::BroDelegationSaved { bot_id, result } => {
+                let st = self.bro_runtimes.entry(bot_id).or_default();
+                st.delegation_saving = false;
+                match result {
+                    Ok(saved) => st.apply_delegation_saved(&saved),
+                    Err(e) => {
+                        st.delegation_saved = false;
+                        st.delegation_error = Some(e.reason());
                     }
                 }
             }
@@ -6414,6 +6509,21 @@ impl App {
                     ),
                 ]);
             }
+            Message::JumpToTask(task_id) => {
+                self.task_flash = Some(task_id.clone());
+                let off = task_id.clone();
+                return Task::batch([
+                    jump::to_card(iced::widget::Id::new(FEED_ID), view::card_anchor(&task_id)),
+                    Task::perform(tokio_sleep(Duration::from_millis(1500)), move |_| {
+                        Message::TaskFlashOff(off.clone())
+                    }),
+                ]);
+            }
+            Message::TaskFlashOff(task_id) => {
+                if self.task_flash.as_deref() == Some(task_id.as_str()) {
+                    self.task_flash = None;
+                }
+            }
             Message::FlashOff(card) => {
                 if let Some(ui) = self.ui.get_mut(&card) {
                     ui.flash = false;
@@ -6658,6 +6768,9 @@ impl App {
                     } else {
                         self.apply_event_with(group, &event, extras.as_ref());
                     }
+                }
+                StreamItem::Delegation(del) => {
+                    self.delegations.apply_event(&del);
                 }
                 StreamItem::BatchEnd => {
                     if self.resync.as_ref().is_some_and(|r| r.group_id == group) {
@@ -6937,6 +7050,9 @@ impl App {
                         }
                         for gc in polled.cards {
                             self.set_card(&gc.group_id, gc.card);
+                        }
+                        for gd in polled.delegations {
+                            self.delegations.apply_event(&gd.event);
                         }
                         self.has_more = polled.has_more;
                         self.error = None;
@@ -8188,6 +8304,8 @@ impl App {
                         self.narrow(),
                         &self.approval_density,
                         self.width < 640.0,
+                        &self.delegations,
+                        self.task_flash.as_deref(),
                     ));
                     prev_date = false;
                 }
@@ -8677,7 +8795,7 @@ fn sender_avatar(bros: &[Bro], sender: &model::Sender) -> BroAvatar {
 fn group_view<'a>(
     t: &Skin,
     group: robroz_ui::runs::Run<FeedItem<'a>, model::Sender>,
-    bros: &[Bro],
+    bros: &'a [Bro],
     ui: &HashMap<String, CardUi>,
     empty: &CardUi,
     caps: Caps,
@@ -8689,6 +8807,8 @@ fn group_view<'a>(
     narrow: bool,
     approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
     compact_viewport: bool,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    task_flash: Option<&'a str>,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
@@ -8709,6 +8829,9 @@ fn group_view<'a>(
                 narrow,
                 approval_density,
                 compact_viewport,
+                delegations,
+                bros,
+                task_flash,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -8748,6 +8871,9 @@ fn group_view<'a>(
                 narrow,
                 approval_density,
                 compact_viewport,
+                delegations,
+                bros,
+                task_flash,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -8824,6 +8950,9 @@ fn item_view<'a>(
     narrow: bool,
     approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
     compact_viewport: bool,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+    task_flash: Option<&'a str>,
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -8893,15 +9022,37 @@ fn item_view<'a>(
             .into(),
         ),
         Row::Status(c) => {
-            let inner = status_view(t, c, card_w);
-            // Status-line-only cards shrink to their content, up to the
-            // column width. Cards with a button or expanded steps stay
-            // full width. Wrap in a row so a stretch column cannot
-            // widen a Shrink child.
-            if status_is_line_only(c) {
-                row![container(inner).max_width(card_w)].into()
+            let has_del = delegations.has_any_for(&c.task_id);
+            let inner = status_view(t, c, card_w, delegations, bros);
+            let flashed = task_flash == Some(c.task_id.as_str());
+            let accent = color(t.chat.accent);
+            let radius = t.radii.card;
+            // Draw the highlight above the card, whose own background would
+            // otherwise cover a border drawn by the parent container.
+            let highlighted: Element<'a, Message> = if flashed {
+                let overlay = container(space::horizontal())
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style {
+                        border: Border {
+                            color: accent,
+                            width: 2.0,
+                            radius: radius.into(),
+                        },
+                        ..container::Style::default()
+                    });
+                iced::widget::stack![inner, overlay].into()
             } else {
-                card(inner)
+                inner
+            };
+            let framed = container(highlighted).id(view::card_anchor(&c.task_id));
+            // Status-line-only cards shrink to their content, up to the
+            // column width. Cards with a button, expanded steps, or
+            // delegations stay full width.
+            if status_is_line_only(c) && !has_del {
+                row![framed.max_width(card_w)].into()
+            } else {
+                card(framed.into())
             }
         }
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
@@ -9010,15 +9161,166 @@ fn reconnect_capsule_style(t: Skin) -> impl Fn(&iced::Theme) -> container::Style
     }
 }
 
+fn bro_display_name<'a>(bros: &'a [Bro], bot_id: &'a str) -> &'a str {
+    bros.iter()
+        .find(|b| b.id == bot_id)
+        .map(|b| b.name.as_str())
+        .unwrap_or(bot_id)
+}
+
+fn delegation_state_dot<'a>(t: &Skin, state: robroz_contract::TaskState) -> Element<'a, Message> {
+    use robroz_ui::cards::status::Dot;
+    match state {
+        robroz_contract::TaskState::Running => view::rgb_dot(t, t.chat.accent),
+        robroz_contract::TaskState::Done => view::status_dot(t, Dot::Done).map(Message::Ui),
+        robroz_contract::TaskState::Blocked => view::status_dot(t, Dot::Stuck).map(Message::Ui),
+        robroz_contract::TaskState::Queued => view::status_dot(t, Dot::Void).map(Message::Ui),
+    }
+}
+
+fn delegation_section<'a>(
+    t: &Skin,
+    task_id: &str,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Option<Element<'a, Message>> {
+    use iced::widget::text::Wrapping;
+    let parent = delegations.parent_of(task_id);
+    let children = delegations.children_of(task_id);
+    if parent.is_none() && children.is_empty() {
+        return None;
+    }
+    let t_copy = *t;
+    let mut col = column![].spacing(6).width(Fill);
+
+    if let Some(p) = parent {
+        let from_name = bro_display_name(bros, &p.from_bot_id);
+        let link = mouse_area(
+            text(Text::DelegationFrom.fill(&[&from_name]))
+                .size(t.type_.foot)
+                .color(color(robroz_ui::cards::v0413::parent_link_color(t)))
+                .wrapping(Wrapping::Word),
+        )
+        .on_press(Message::JumpToTask(p.parent_task_id.clone()));
+        col = col.push(link);
+        if !p.brief.is_empty() {
+            col = col.push(
+                text(p.brief.as_str())
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text2))
+                    .wrapping(Wrapping::Word),
+            );
+        }
+    }
+
+    if !children.is_empty() {
+        let mut list = column![text(robroz_ui::cards::v0413::delegation_count_label(
+            delegations.accepted_count(task_id)
+        ))
+        .size(t.type_.foot)
+        .font(view::bold())
+        .color(color(t.palette.text2))]
+        .spacing(5)
+        .width(Fill);
+
+        for child in delegations.display_children_of(task_id) {
+            let target_name = bro_display_name(bros, &child.to_bot_id);
+            let mut item_row = row![].spacing(8).align_y(Alignment::Center).width(Fill);
+            let state_label = if child.rejected {
+                String::from(Text::DelegationNotAccepted)
+            } else {
+                robroz_ui::cards::v0413::delegation_state_label(child.state)
+            };
+            let state_col = if child.rejected {
+                color(t.palette.text2)
+            } else {
+                match child.state {
+                    robroz_contract::TaskState::Done => color(t.status.done),
+                    robroz_contract::TaskState::Blocked => color(t.status.blocked),
+                    robroz_contract::TaskState::Running => {
+                        color(robroz_ui::cards::v0413::parent_link_color(t))
+                    }
+                    robroz_contract::TaskState::Queued => color(t.palette.text2),
+                }
+            };
+            let dot = if child.rejected {
+                view::status_dot(t, robroz_ui::cards::status::Dot::Void).map(Message::Ui)
+            } else {
+                delegation_state_dot(t, child.state)
+            };
+            item_row = item_row.push(dot).push(
+                text(target_name.to_string())
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(color(t.palette.text))
+                    .wrapping(Wrapping::None),
+            );
+            if !child.brief.is_empty() {
+                item_row = item_row.push(
+                    text(child.brief.as_str())
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text2))
+                        .wrapping(Wrapping::Word)
+                        .width(Fill),
+                );
+            } else {
+                item_row = item_row.push(space::horizontal());
+            }
+            item_row = item_row.push(
+                text(state_label)
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(state_col)
+                    .wrapping(Wrapping::None),
+            );
+            if !child.rejected {
+                item_row = item_row.push(
+                    text("›")
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text3))
+                        .wrapping(Wrapping::None),
+                );
+            }
+            let row_box = container(item_row)
+                .width(Fill)
+                .padding(Padding::from([6.0, 9.0]))
+                .style(move |_| container::Style {
+                    background: Some(color(t_copy.palette.sunken).into()),
+                    border: Border {
+                        color: color(t_copy.palette.border),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+            if child.rejected {
+                list = list.push(row_box);
+            } else {
+                list = list
+                    .push(mouse_area(row_box).on_press(Message::JumpToTask(child.task_id.clone())));
+            }
+        }
+        col = col.push(list);
+    }
+
+    Some(col.into())
+}
+
 /// Status card: a failed card keeps the status word and detail line. A
 /// live, blocked or finished run is one collapsed process line (timer
 /// when not blocked), expandable to this session's recorded steps.
-fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Message> {
+fn status_view<'a>(
+    t: &Skin,
+    card: &'a StatusCard,
+    width: f32,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Element<'a, Message> {
     use iced::widget::text::Wrapping;
     let failed =
         card.detail_line().is_some() || card.failure.is_some() || card.failure_code.is_some();
     if failed {
-        return failed_status_view(t, card, width);
+        return failed_status_view(t, card, width, delegations, bros);
     }
     let now = robroz_ui::process::now_unix();
     let line_text = card.process_line(now).unwrap_or_else(|| card.shown_line());
@@ -9033,7 +9335,8 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
                 .color(color(t.palette.text3)),
         );
     }
-    let shrink = status_is_line_only(card);
+    let has_del = delegations.has_any_for(&card.task_id);
+    let shrink = status_is_line_only(card) && !has_del;
     let mut line = if shrink {
         row![texts]
     } else {
@@ -9071,12 +9374,13 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
                 .on_press(Message::TakeOver(card.task_id.clone())),
         );
     }
+    let line = status_header::fit(line.into());
     let header: Element<'a, Message> = if card.expandable() {
         mouse_area(line)
             .on_press(Message::ToggleProcess(card.task_id.clone()))
             .into()
     } else {
-        line.into()
+        line
     };
     let mut body = column![header];
     if card.expanded {
@@ -9088,6 +9392,9 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
                     .wrapping(Wrapping::Word),
             );
         }
+    }
+    if let Some(del_el) = delegation_section(t, &card.task_id, delegations, bros) {
+        body = body.push(del_el);
     }
     let card_el = container(body.spacing(t.metrics.dot_gap))
         .padding(view::status_card_padding(t))
@@ -9101,7 +9408,13 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
 
 /// Failure cards keep the status word, optional router-step, and the
 /// raw detail line.
-fn failed_status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Message> {
+fn failed_status_view<'a>(
+    t: &Skin,
+    card: &'a StatusCard,
+    width: f32,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Element<'a, Message> {
     use iced::widget::text::Wrapping;
     let status_word = text(card.shown_line()).wrapping(Wrapping::None);
     let texts: Element<'a, Message> = if let Some(step) = visible_step_progress(t, card, width) {
@@ -9133,9 +9446,12 @@ fn failed_status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element
                 .on_press(Message::TakeOver(card.task_id.clone())),
         );
     }
-    let mut body = column![line];
+    let mut body = column![status_header::fit(line.into())];
     if let Some(detail) = card.detail_line() {
         body = body.push(fail_detail_line(t, &detail));
+    }
+    if let Some(del_el) = delegation_section(t, &card.task_id, delegations, bros) {
+        body = body.push(del_el);
     }
     container(body.spacing(t.metrics.dot_gap))
         .padding(view::status_card_padding(t))
@@ -9805,5 +10121,217 @@ mod sidebar_contacts_tests {
 
     fn robroz_ui_row_height() -> f32 {
         64.0
+    }
+}
+
+#[cfg(test)]
+mod delegation_layout_tests {
+    use super::*;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::{Pixels, Rectangle};
+    use robroz_contract::TaskState;
+    use std::future::Future;
+
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.push((text.to_string(), bounds));
+        }
+    }
+
+    fn child_card(state: TaskState) -> StatusCard {
+        let look = robroz_card::appearance(state, false);
+        StatusCard {
+            task_id: "t-copy".into(),
+            bot_name: "Bea".into(),
+            status_line: robroz_card::status_line(state, false).into(),
+            tone: look.tone,
+            palette: robroz_card::palette(look.tone),
+            action: look.action,
+            progress: None,
+            step_progress: None,
+            status_code: None,
+            failure_code: None,
+            failure_detail: None,
+            failure: None,
+            canceled_reason: None,
+            bot_id: "bot-bea".into(),
+            state,
+            container_up: false,
+            waiting_for: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            local_started: None,
+            started_at: None,
+            steps: Vec::new(),
+            expanded: false,
+        }
+    }
+
+    fn contains(outer: Rectangle, inner: Rectangle) -> bool {
+        const E: f32 = 0.5;
+        inner.x + E >= outer.x
+            && inner.y + E >= outer.y
+            && inner.x + inner.width <= outer.x + outer.width + E
+            && inner.y + inner.height <= outer.y + outer.height + E
+    }
+
+    #[test]
+    fn delegated_child_card_actions_fit_inside_header_in_every_skin() {
+        let _zh = i18n::scoped(Locale::Zh);
+        let future =
+            <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"));
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let renderer = loop {
+            if let std::task::Poll::Ready(r) = future.as_mut().poll(&mut cx) {
+                break r.expect("headless renderer");
+            }
+            std::thread::yield_now();
+        };
+
+        let mut book = robroz_ui::cards::v0413::DelegationBook::default();
+        book.upsert(robroz_ui::cards::v0413::DelegationItem {
+            id: "delegation:t-copy".into(),
+            parent_task_id: "t-hero".into(),
+            from_bot_id: "bot-ada".into(),
+            to_bot_id: "bot-bea".into(),
+            task_id: "t-copy".into(),
+            state: TaskState::Queued,
+            brief: "核对品牌手册并输出首页副标题文案".into(),
+            rejected: false,
+        });
+
+        for mode in [Mode::Light, Mode::Dark] {
+            for (name, base) in [
+                ("solid", Skin::for_mode(mode)),
+                ("macos", robroz_skin_macos::skin(mode)),
+                ("fluent", robroz_skin_fluent::skin(mode)),
+                ("adwaita", robroz_skin_adwaita::skin(mode)),
+            ] {
+                for width in [280.0_f32, 680.0] {
+                    let t = base.for_input(false, width);
+                    for state in [TaskState::Queued, TaskState::Running, TaskState::Blocked] {
+                        let card = child_card(state);
+                        {
+                            let mut el = status_view(&t, &card, width, &book, &[]);
+                            let mut tree = Tree::new(&el);
+                            let node = el.as_widget_mut().layout(
+                                &mut tree,
+                                &renderer,
+                                &layout::Limits::new(Size::ZERO, Size::new(width, 780.0)),
+                            );
+                            let mut texts = Texts::default();
+                            el.as_widget_mut().operate(
+                                &mut tree,
+                                Layout::new(&node),
+                                &renderer,
+                                &mut texts,
+                            );
+                            let ctx = format!("{name} {mode:?} width={width} {state:?}");
+                            let body = &node.children()[0];
+                            let header = &body.children()[0];
+                            let inner_row = &header.children()[0];
+                            let card_bounds = node.bounds();
+                            let body_bounds = body.bounds();
+
+                            let find = |label: &str| {
+                                texts
+                                    .0
+                                    .iter()
+                                    .find(|(text, _)| text == label)
+                                    .unwrap_or_else(|| {
+                                        panic!("{ctx}: missing {label}; {:?}", texts.0)
+                                    })
+                                    .1
+                            };
+                            let link = texts
+                                .0
+                                .iter()
+                                .find(|(text, _)| text.starts_with("由 "))
+                                .unwrap_or_else(|| panic!("{ctx}: missing parent link"))
+                                .1;
+                            let append = find("追加");
+                            let pad = view::status_card_padding(&t);
+                            let content = Rectangle {
+                                x: card_bounds.x + pad.left,
+                                y: card_bounds.y + pad.top,
+                                width: card_bounds.width - pad.left - pad.right,
+                                height: card_bounds.height - pad.top - pad.bottom,
+                            };
+                            assert!(
+                                contains(card_bounds, body_bounds),
+                                "{ctx}: body outside card"
+                            );
+
+                            let title = &inner_row.children()[0];
+                            let mut largest = title.bounds().height;
+                            let mut buttons = 0;
+                            for child in inner_row.children().iter().skip(1) {
+                                let b = child.bounds();
+                                if b.height <= 0.0 {
+                                    continue; // flexible spacer
+                                }
+                                buttons += 1;
+                                largest = largest.max(b.height);
+                                let abs = Rectangle {
+                                    x: body_bounds.x
+                                        + header.bounds().x
+                                        + inner_row.bounds().x
+                                        + b.x,
+                                    y: body_bounds.y
+                                        + header.bounds().y
+                                        + inner_row.bounds().y
+                                        + b.y,
+                                    ..b
+                                };
+                                assert!(
+                                    contains(card_bounds, abs) && contains(content, abs),
+                                    "{ctx}: button {abs:?} outside card content {content:?}"
+                                );
+                                assert!(
+                                    contains(
+                                        Rectangle {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            width: header.bounds().width,
+                                            height: header.bounds().height,
+                                        },
+                                        Rectangle {
+                                            x: inner_row.bounds().x + b.x,
+                                            y: inner_row.bounds().y + b.y,
+                                            ..b
+                                        }
+                                    ),
+                                    "{ctx}: button {b:?} outside header {:?}",
+                                    header.bounds()
+                                );
+                                assert!(
+                                    abs.y + abs.height <= link.y,
+                                    "{ctx}: button {abs:?} overlaps delegation link {link:?}"
+                                );
+                            }
+                            assert!(buttons >= 1, "{ctx}: no action buttons");
+                            assert!(
+                                header.bounds().height >= largest,
+                                "{ctx}: header height {} < {largest}",
+                                header.bounds().height
+                            );
+                            assert!(
+                                contains(content, append),
+                                "{ctx}: append label outside card"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

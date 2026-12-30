@@ -4,9 +4,9 @@
 //! - P4-3: Per-bot runtime isolation (`BroRuntimeState`).
 
 use robroz_contract::{
-    validate_relative_workdir, BroRuntime, DraftCard, DraftChannel, DraftStatus, GroupSettings,
-    PatchBroRuntime, PatchDraft, PatchGroupSettings, ReplyPolicy, RuntimeIsolation,
-    GROUP_INSTRUCTIONS_MAX_CHARS,
+    validate_relative_workdir, BroDelegationSettings, BroRuntime, BroRuntimeSettings, DraftCard,
+    DraftChannel, DraftStatus, GroupSettings, PatchBroDelegationSettings, PatchBroRuntime,
+    PatchDraft, PatchGroupSettings, ReplyPolicy, RuntimeIsolation, GROUP_INSTRUCTIONS_MAX_CHARS,
 };
 
 use crate::i18n::Key;
@@ -308,7 +308,8 @@ pub fn draft_status_key(status: DraftStatus) -> Key {
 // P4-3: Per-bot runtime isolation
 // ---------------------------------------------------------------------------
 
-/// Client state for a bro's runtime isolation setting on its profile page.
+/// Client state for a bro's runtime isolation and delegation settings on its
+/// profile page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BroRuntimeState {
     pub isolation: RuntimeIsolation,
@@ -316,6 +317,12 @@ pub struct BroRuntimeState {
     pub saving: bool,
     pub saved: bool,
     pub error: Option<String>,
+    /// `contract-v0.4.13`: whether bros of other owners may delegate to this
+    /// bro. Default false.
+    pub accept_delegations_from_others: bool,
+    pub delegation_saving: bool,
+    pub delegation_saved: bool,
+    pub delegation_error: Option<String>,
 }
 
 impl BroRuntimeState {
@@ -326,8 +333,28 @@ impl BroRuntimeState {
         self.error = None;
     }
 
+    pub fn apply_loaded_settings(&mut self, settings: &BroRuntimeSettings) {
+        self.apply_loaded(&settings.runtime);
+        self.accept_delegations_from_others = settings.accepts_delegations_from_others();
+        self.delegation_saving = false;
+        self.delegation_error = None;
+    }
+
+    pub fn apply_delegation_saved(&mut self, settings: &BroDelegationSettings) {
+        self.accept_delegations_from_others = settings.accept_delegations_from_others;
+        self.delegation_saving = false;
+        self.delegation_saved = true;
+        self.delegation_error = None;
+    }
+
     pub fn patch_body(target: RuntimeIsolation) -> PatchBroRuntime {
         PatchBroRuntime { isolation: target }
+    }
+
+    pub fn delegation_patch_body(accept: bool) -> PatchBroDelegationSettings {
+        PatchBroDelegationSettings {
+            accept_delegations_from_others: accept,
+        }
     }
 }
 
