@@ -54,6 +54,7 @@ pub enum SkinId {
     Macos,
     Fluent,
     Adwaita,
+    Web,
 }
 
 impl SkinId {
@@ -64,6 +65,7 @@ impl SkinId {
             "macos" | "mac" => Some(Self::Macos),
             "fluent" | "windows" => Some(Self::Fluent),
             "adwaita" | "gnome" => Some(Self::Adwaita),
+            "web" | "browser" => Some(Self::Web),
             _ => None,
         }
     }
@@ -75,6 +77,7 @@ impl SkinId {
             Self::Macos => "macos",
             Self::Fluent => "fluent",
             Self::Adwaita => "adwaita",
+            Self::Web => "web",
         }
     }
 
@@ -84,7 +87,14 @@ impl SkinId {
     /// unless `XDG_CURRENT_DESKTOP` names GNOME, in which case it is
     /// `Adwaita`.
     pub fn platform_default() -> Self {
-        Self::platform_default_for(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::Web
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::platform_default_for(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+        }
     }
 
     /// [`Self::platform_default`] with the desktop name supplied explicitly.
@@ -93,17 +103,21 @@ impl SkinId {
             d.split(':')
                 .any(|part| part.trim().eq_ignore_ascii_case("gnome"))
         });
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_arch = "wasm32", target_os = "macos", target_os = "windows"))]
         let _ = gnome;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::Web
+        }
+        #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
         {
             Self::Macos
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
         {
             Self::Fluent
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
         {
             if gnome {
                 Self::Adwaita
@@ -458,6 +472,20 @@ pub struct Chrome {
     /// Draw routines as a boxed list with this card radius.
     /// `None` keeps the original full-width routines rows.
     pub boxed_routines: Option<f32>,
+    /// Web review flags. All false keeps every desktop skin unchanged.
+    ///
+    /// Draw 「批准」-style ink buttons with the skin's primary colours.
+    pub ink_primary: bool,
+    /// Draw the narrow back button flat, without the floating button frame.
+    pub flat_back: bool,
+    /// Keep the card header row at its normal height on narrow screens
+    /// instead of growing it to the touch target.
+    pub compact_card_head: bool,
+    /// Composer: put the send button inside the input box, vertically
+    /// centred, 8px from the right edge.
+    pub composer_send_inside: bool,
+    /// Conversation row name size override.
+    pub row_name_size: Option<f32>,
 }
 
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component
@@ -992,7 +1020,9 @@ mod tests {
 
     #[test]
     fn platform_default_detects_gnome_only_off_macos_and_windows() {
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(SkinId::platform_default_for(Some("GNOME")), SkinId::Web);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
         {
             assert_eq!(SkinId::platform_default_for(None), SkinId::Solid);
             assert_eq!(SkinId::platform_default_for(Some("")), SkinId::Solid);
@@ -1068,7 +1098,13 @@ mod tests {
         assert_eq!(SkinId::platform_default(), SkinId::Fluent);
         #[cfg(target_os = "macos")]
         assert_eq!(SkinId::platform_default(), SkinId::Macos);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(SkinId::parse("web"), Some(SkinId::Web));
+        assert_eq!(SkinId::parse(" Browser "), Some(SkinId::Web));
+        assert_eq!(SkinId::Web.code(), "web");
+        assert_eq!(SkinId::resolve(Some("web"), Some("macos")), SkinId::Web);
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(SkinId::platform_default(), SkinId::Web);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
         assert_eq!(SkinId::platform_default(), SkinId::Solid);
     }
 }

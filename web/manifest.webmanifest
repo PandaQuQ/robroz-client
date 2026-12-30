@@ -1,0 +1,9 @@
+{
+  "name": "robroz",
+  "short_name": "robroz",
+  "description": "Multi-bot task host client",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ef",
+  "theme_color": "#b84d1b"
+}

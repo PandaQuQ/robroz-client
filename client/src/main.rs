@@ -1311,6 +1311,7 @@ impl App {
             robroz_ui::SkinId::Macos => robroz_skin_macos::skin(self.mode()),
             robroz_ui::SkinId::Fluent => robroz_skin_fluent::skin(self.mode()),
             robroz_ui::SkinId::Adwaita => robroz_skin_adwaita::skin(self.mode()),
+            robroz_ui::SkinId::Web => robroz_skin_web::skin(self.mode()),
         };
         base.for_input(self.touch, self.width)
             .with_phone(self.phone)
@@ -7940,6 +7941,7 @@ impl App {
                 hidden_groups,
                 paused_groups,
                 show_hidden: self.bro_contacts.show_hidden,
+                show_tools: true,
             },
         )
         .map(Message::Ui);
@@ -8471,6 +8473,7 @@ impl App {
                 paused: self
                     .dm_bro(id)
                     .is_some_and(|b| self.bro_contacts.is_paused(&b.id)),
+                hide_menu: false,
             },
         )
         .map(Message::Ui);
@@ -9911,6 +9914,7 @@ mod sidebar_contacts_tests {
                                 ]),
                                 paused_groups: HashSet::from(["dm-ada".to_string()]),
                                 show_hidden: state.show_hidden,
+                                show_tools: true,
                             },
                         );
                         let mut tree = Tree::new(&panel);
@@ -10042,6 +10046,7 @@ mod sidebar_contacts_tests {
                             hidden_groups: HashSet::new(),
                             paused_groups: HashSet::from(["paused".to_string()]),
                             show_hidden: false,
+                            show_tools: true,
                         },
                     );
                     let mut tree = Tree::new(&panel);

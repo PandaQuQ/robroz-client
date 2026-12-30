@@ -2606,17 +2606,23 @@ mod theme_tests {
         let _en = scoped(Locale::En);
         let (title, body) = unauthorized_copy(false);
         assert_eq!(title, text_in(Locale::En, Key::ClientTokenRejectedTitle));
-        assert_eq!(title, "Token rejected");
+        assert_eq!(
+            title,
+            "Token is invalid or has been revoked. Check it and try again."
+        );
         assert!(body.is_empty());
         assert!(!title.contains("ROBROZ_TOKEN"));
         let (title, body) = unauthorized_copy(true);
-        assert_eq!(title, "Token rejected");
+        assert_eq!(
+            title,
+            "Token is invalid or has been revoked. Check it and try again."
+        );
         assert_eq!(body, text_in(Locale::En, Key::ConnSetByToken));
         assert!(body.contains("ROBROZ_TOKEN"));
         drop(_en);
         let _zh = scoped(Locale::Zh);
         let (title, body) = unauthorized_copy(false);
-        assert_eq!(title, "令牌被拒绝");
+        assert_eq!(title, "令牌无效或已被吊销，请检查后重试");
         assert!(body.is_empty());
         assert!(!title.contains("ROBROZ_TOKEN"));
     }

@@ -5,9 +5,11 @@ members = [
     "crates/robroz-skin-adwaita",
     "crates/robroz-skin-fluent",
     "crates/robroz-skin-macos",
+    "crates/robroz-skin-web",
     "crates/robroz-tokens",
     "crates/robroz-ui",
     "mobile",
+    "web",
 ]
 # `mobile/` (Slint, Android/iOS spike) is built by its own workflow, not by a bare `cargo build`.
 default-members = [
@@ -16,6 +18,7 @@ default-members = [
     "crates/robroz-skin-adwaita",
     "crates/robroz-skin-fluent",
     "crates/robroz-skin-macos",
+    "crates/robroz-skin-web",
     "crates/robroz-tokens",
     "crates/robroz-ui",
 ]

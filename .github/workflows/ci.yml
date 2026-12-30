@@ -27,7 +27,7 @@ jobs:
       - name: Build client
         run: cargo build --locked -p robroz-client
       - name: Test client, card, UI kit and tokens
-        run: cargo test --locked -p robroz-client -p robroz-card -p robroz-skin-adwaita -p robroz-skin-fluent -p robroz-skin-macos -p robroz-ui -p robroz-tokens
+        run: cargo test --locked -p robroz-client -p robroz-card -p robroz-skin-adwaita -p robroz-skin-fluent -p robroz-skin-macos -p robroz-skin-web -p robroz-ui -p robroz-tokens
 
   mobile:
     # The mobile crate (Slint 1.19, MSRV 1.95) is outside `default-members`
@@ -46,6 +46,22 @@ jobs:
       - name: Test mobile
         run: cargo test --locked -p robroz-mobile
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check robroz-ui, robroz-skin-web and robroz-web on wasm32
+        run: cargo check --locked -p robroz-ui -p robroz-skin-web -p robroz-web --target wasm32-unknown-unknown
+      - name: Test robroz-skin-web and robroz-web
+        run: cargo test --locked -p robroz-skin-web -p robroz-web
+      - name: Install trunk
+        uses: jetli/trunk-action@v0.5.0
+      - name: Build web wasm bundle
+        working-directory: web
+        run: trunk build --release
   cargo-deny:
     runs-on: ubuntu-latest
     steps:

@@ -666,15 +666,23 @@ pub(crate) fn faded(c: Rgb, alpha: f32) -> Color {
 /// On Windows this is Microsoft YaHei UI. Elsewhere (Linux) it stays
 /// the generic sans-serif.
 pub const fn ui_family() -> font::Family {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser build embeds a Noto Sans CJK SC subset (see
+        // robroz-web). cosmic-text's fallback lists are empty on wasm, so a
+        // CJK font is never picked as a fallback: select it explicitly.
+        // The face also covers Latin.
+        font::Family::Name("Noto Sans CJK SC")
+    }
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
     {
         font::Family::Name("Hiragino Sans GB")
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
     {
         font::Family::Name("Microsoft YaHei UI")
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
     {
         font::Family::SansSerif
     }
@@ -690,19 +698,48 @@ pub const fn regular() -> Font {
 
 /// Bold UI font, same family as [`regular`]. On macOS, `Weight::Bold`
 /// should resolve to the W6 face in `Hiragino Sans GB.ttc`.
+/// On `wasm32`, iced's bundled Fira Sans only ships the regular face, so
+/// we keep `regular()` to avoid blank glyphs.
 pub fn bold() -> Font {
-    Font {
-        weight: font::Weight::Bold,
-        ..regular()
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font {
+            weight: font::Weight::Bold,
+            ..regular()
+        }
     }
 }
 
 /// Weight 600, same family as [`regular`]. Primary buttons use this so
 /// the face stays the UI font (Bold can pick a heavier, different face).
 pub fn semibold() -> Font {
-    Font {
-        weight: font::Weight::Semibold,
-        ..regular()
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font {
+            weight: font::Weight::Semibold,
+            ..regular()
+        }
+    }
+}
+
+/// Monospace font for paths and codes. Falls back to [`regular`] on `wasm32`
+/// where no system monospace font is discoverable.
+pub fn monospace_font() -> Font {
+    #[cfg(target_arch = "wasm32")]
+    {
+        regular()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Font::MONOSPACE
     }
 }
 
@@ -1059,11 +1096,13 @@ fn header<'a>(
         None => name(bot.to_string()).into(),
     };
     row![bot_name, space::horizontal(), status,]
-        .height(Length::Fixed(t.metrics.head_height.max(if t.narrow {
-            t.controls.touch_target
-        } else {
-            0.0
-        })))
+        .height(Length::Fixed(t.metrics.head_height.max(
+            if t.narrow && !t.chrome.is_some_and(|c| c.compact_card_head) {
+                t.controls.touch_target
+            } else {
+                0.0
+            },
+        )))
         .align_y(Alignment::Center)
         .into()
 }
@@ -1086,7 +1125,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
                 .size(t.type_.foot)
                 .color(color(t.palette.accent)),
             text(sp.script_name)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .size(t.type_.mono)
                 .color(color(t.palette.text)),
         ]
@@ -1096,7 +1135,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
             meta = meta.push(
                 container(
                     text(rt)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text2)),
                 )
@@ -1158,7 +1197,7 @@ fn approval_summary<'a>(t: &Skin, card: &'a ApprovalCard, inner: f32) -> Element
             .line_height(LineHeight::Absolute(Pixels(t.type_.body_line)))
             .color(color(t.palette.text)),
         text(parts.tool)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .size(t.type_.mono)
             .color(color(t.palette.text)),
     ]
@@ -1254,7 +1293,7 @@ fn path_chip<'a, M: 'a>(t: &Skin, s: &'a str, width: f32) -> Element<'a, M> {
     let r = t.radii.path_chip;
     container(
         text(s)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .size(t.type_.mono)
             .wrapping(Wrapping::None)
             .color(color(t.palette.text2)),
@@ -1284,7 +1323,7 @@ pub fn display_path(t: &Skin, path: &str, width: f32) -> String {
 
 fn mono<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
     text(s)
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(t.type_.mono)
         .color(color(t.palette.text2))
         .into()
@@ -1293,7 +1332,7 @@ fn mono<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
 /// Command or arg: monospace, wraps instead of truncating.
 fn mono_wrap<'a, M: 'a>(t: &Skin, s: &'a str) -> Element<'a, M> {
     text(s)
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(t.type_.mono)
         .wrapping(Wrapping::WordOrGlyph)
         .color(color(t.palette.text))
@@ -1420,6 +1459,7 @@ fn btn_sized<'a>(
     };
     let fg = match look {
         Look::Primary | Look::Danger => t.palette.on_accent,
+        Look::Ink if t.chrome.is_some_and(|c| c.ink_primary) => t.palette.on_accent,
         Look::Ink => t.chat.primary_text,
         _ => t.palette.text,
     };
@@ -1484,6 +1524,17 @@ fn btn_sized<'a>(
                 (Some(faded(fill, alpha)), Border::default())
             }
             // Chat cards: ink on light, inverted on dark.
+            Look::Ink if t.chrome.is_some_and(|c| c.ink_primary) => {
+                let fill = match t.primary_colors() {
+                    Some(p) => match state {
+                        0 => p.fill,
+                        1 => p.hover,
+                        _ => p.pressed,
+                    },
+                    None => t.palette.accent,
+                };
+                (Some(faded(fill, alpha)), Border::default())
+            }
             Look::Ink => (Some(faded(t.chat.primary_bg, alpha)), Border::default()),
             // Proposed red for 「删除规则」; UI姐 to confirm the exact colour.
             Look::Danger => {
@@ -3053,7 +3104,7 @@ fn scope_chip<'a, M: 'a>(t: &Skin, label: &'a str) -> Element<'a, M> {
     container(
         text(label)
             .size(t.type_.tag)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text2)),
     )
     .padding(Padding::from([2.0, t.metrics.tag_pad_h]))
@@ -3221,7 +3272,7 @@ pub fn composer_image_strip<'a>(t: &Skin, strip: &'a ComposerImages) -> Element<
                 container(
                     text("IMG")
                         .size(t.type_.foot)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .color(color(t.palette.text3)),
                 )
                 .width(Length::Fixed(56.0))
@@ -3273,7 +3324,7 @@ pub fn composer_image_strip<'a>(t: &Skin, strip: &'a ComposerImages) -> Element<
                 .width(Fill),
             text(strip.counter_label())
                 .size(t.type_.foot)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(color(t.palette.text3)),
         ]
         .spacing(8.0)
@@ -3454,7 +3505,7 @@ pub fn image_lightbox<'a>(
     let top_bar = row![
         text(lb.counter_label())
             .size(t.type_.body)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(Color::WHITE),
         Space::new().width(Fill),
         btn(
@@ -4732,7 +4783,7 @@ pub fn skills_panel<'a>(
                     scripts.len(),
                     robroz_contract::SKILL_SCRIPTS_PER_SKILL_MAX
                 ))
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .size(t.type_.foot)
                 .color(color(t.palette.text3)),
                 space::horizontal(),
@@ -4790,7 +4841,7 @@ pub fn skills_panel<'a>(
                 );
                 let rt_badge = container(
                     text(sc.runtime.to_string())
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text2)),
                 )
@@ -4810,12 +4861,12 @@ pub fn skills_panel<'a>(
                 });
                 let mut sc_row = row![
                     text(sc.name.as_str())
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.mono)
                         .color(color(t.palette.text)),
                     rt_badge,
                     text(skills::format_script_size(sc.size_bytes))
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .size(t.type_.foot)
                         .color(color(t.palette.text3)),
                     sha_btn,
@@ -6148,7 +6199,11 @@ fn conversation_row<'a>(
             }
             candidates.push(
                 text(candidate)
-                    .size(h::ROW_NAME)
+                    .size(
+                        t.chrome
+                            .and_then(|c| c.row_name_size)
+                            .unwrap_or(h::ROW_NAME),
+                    )
                     .font(bold())
                     .wrapping(Wrapping::None)
                     .color(color(t.palette.text))
@@ -6164,7 +6219,11 @@ fn conversation_row<'a>(
         )
     } else {
         let name_row = row![text(name)
-            .size(h::ROW_NAME)
+            .size(
+                t.chrome
+                    .and_then(|c| c.row_name_size)
+                    .unwrap_or(h::ROW_NAME)
+            )
             .font(bold())
             .wrapping(Wrapping::None)
             .color(color(t.palette.text)),]
@@ -6311,12 +6370,31 @@ pub struct HomeList<'a> {
     pub hidden_groups: std::collections::HashSet<String>,
     pub paused_groups: std::collections::HashSet<String>,
     pub show_hidden: bool,
+    /// Show the tasks and plus buttons above the list. Desktop: true.
+    /// The web shell sets false: it has no tasks page or create flow yet.
+    pub show_tools: bool,
 }
 
 fn translucent(rgb: crate::theme::Rgb, a: f32) -> Color {
     let mut c = color(rgb);
     c.a = a;
     c
+}
+
+/// Flat, frameless button: no fill or border at rest, a light hover fill.
+fn flat_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then(|| Background::Color(color(t.palette.control_hover))),
+            text_color: color(t.palette.text),
+            border: Border {
+                radius: t.radii.button.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
 }
 
 fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button::Style {
@@ -6784,7 +6862,7 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
         .align_y(Alignment::Center)
         .width(Fill);
     let mac = t.chrome.is_some();
-    let sidebar_top: Option<Element<'a, Action>> = if mac {
+    let sidebar_top: Option<Element<'a, Action>> = if mac && home.show_tools {
         Some(
             column![
                 container(tools)
@@ -6797,8 +6875,10 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             .width(Fill)
             .into(),
         )
-    } else {
+    } else if home.show_tools {
         rows = rows.push(container(tools).width(Fill).padding(8.0));
+        None
+    } else {
         None
     };
     if mac {
@@ -6995,14 +7075,12 @@ pub struct HeaderBros<'a> {
     pub can_edit: bool,
     /// `contract-v0.4.11`: show 「已暂停」 badge in header when paused.
     pub paused: bool,
+    /// Hide the round menu button. Desktop: false. The web shell sets true
+    /// because the group menu is not available there yet.
+    pub hide_menu: bool,
 }
 
-/// Top of the chat page: a floating bar with the stacked bro avatars
-/// (24px, 8px overlap, at most three then `+N`), the group or bro name
-/// and `私聊` for a DM; on the right a round `…` that opens the group
-/// menu. `back` adds 「‹」 and the unread count from other chats, for
-/// narrow screens. There is no divider under the bar.
-pub fn chat_header<'a>(
+fn chat_header_row<'a>(
     t: &Skin,
     name: &str,
     dm: bool,
@@ -7010,7 +7088,7 @@ pub fn chat_header<'a>(
     unread: u64,
     rename: Option<HeaderRename<'_>>,
     bros: HeaderBros<'_>,
-) -> Element<'a, Action> {
+) -> iced::widget::Row<'a, Action> {
     use robroz_tokens::base::avatar as tok;
     use robroz_tokens::home as h;
     let hbtn = h::FLOAT_BTN;
@@ -7046,7 +7124,16 @@ pub fn chat_header<'a>(
             )
             .height(Length::Fixed(hbtn))
             .padding(Padding::from([0.0, 12.0]))
-            .style(float_button_style(*t))
+            .style({
+                let t = *t;
+                move |theme, status| {
+                    if t.chrome.is_some_and(|c| c.flat_back) {
+                        flat_button_style(t)(theme, status)
+                    } else {
+                        float_button_style(t)(theme, status)
+                    }
+                }
+            })
             .on_press(Action::BackToList),
         );
     }
@@ -7167,13 +7254,33 @@ pub fn chat_header<'a>(
                     .style(crate::avatar_view::capsule_style(*t)),
             );
             bar = bar.push(space::horizontal());
-            bar = bar.push(crate::avatar_view::round_button(
-                t,
-                crate::icons::Glyph::More,
-                Action::GroupMenuOpen,
-            ));
+            if !bros.hide_menu {
+                bar = bar.push(crate::avatar_view::round_button(
+                    t,
+                    crate::icons::Glyph::More,
+                    Action::GroupMenuOpen,
+                ));
+            }
         }
     }
+    bar
+}
+
+/// Top of the chat page: a floating bar with the stacked bro avatars
+/// (24px, 8px overlap, at most three then `+N`), the group or bro name
+/// and `私聊` for a DM; on the right a round `…` that opens the group
+/// menu. `back` adds 「‹」 and the unread count from other chats, for
+/// narrow screens. There is no divider under the bar.
+pub fn chat_header<'a>(
+    t: &Skin,
+    name: &str,
+    dm: bool,
+    back: bool,
+    unread: u64,
+    rename: Option<HeaderRename<'_>>,
+    bros: HeaderBros<'_>,
+) -> Element<'a, Action> {
+    let bar = chat_header_row(t, name, dm, back, unread, rename, bros);
     let mut col = column![container(bar)
         .width(Fill)
         .height(Length::Fixed(chat_header_height(t)))
@@ -7212,6 +7319,42 @@ pub fn chat_header<'a>(
         .style(move |_| container::Style {
             background: Some(color(bg).into()),
             border: Border::default(),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Web chat header: the trailing control is in the same row as the title,
+/// and the divider spans the whole header.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_header_with_trailing<'a, M: 'a>(
+    t: &Skin,
+    name: &str,
+    dm: bool,
+    back: bool,
+    unread: u64,
+    bros: HeaderBros<'_>,
+    trailing: Element<'a, M>,
+    map: impl Fn(Action) -> M + 'a,
+    horizontal_padding: f32,
+) -> Element<'a, M> {
+    let bar = chat_header_row(t, name, dm, back, unread, None, bros).width(Fill);
+    let leading: Element<'a, M> = Element::from(bar).map(map);
+    let content = container(
+        row![leading, trailing]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+    )
+    .width(Fill)
+    .height(Length::Fixed(chat_header_height(t)))
+    .align_y(Alignment::Center)
+    .padding(Padding::from([0.0, horizontal_padding]));
+    let bg = t.palette.window;
+    container(column![content, divider(t, 0.0)].spacing(0).width(Fill))
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(color(bg).into()),
             ..container::Style::default()
         })
         .into()
@@ -7283,30 +7426,62 @@ pub fn composer<'a>(
     if can_send {
         send = send.on_press(Action::ComposerSend);
     }
-    let input_row = row![
-        container(input)
-            .width(Fill)
-            .height(Fill)
-            .align_y(Alignment::Center),
-        send
-    ]
-    .spacing(0)
-    .align_y(Alignment::End)
-    .height(Length::Fixed(c.composer_height - c.composer_send_inset))
-    .padding(Padding {
-        top: 0.0,
-        right: c.composer_send_inset,
-        bottom: c.composer_send_inset,
-        left: 0.0,
-    });
+    let send_inside = t.chrome.is_some_and(|c| c.composer_send_inside);
+    let input_row: Element<'a, Action> = if send_inside {
+        // Include the card border so the gap is measured from its inner edge.
+        let right = 8.0 + t.stroke.card;
+        let vertical = 8.0 + t.stroke.card;
+        let height = c
+            .composer_height
+            .max(c.composer_send.max(if t.narrow { 44.0 } else { 0.0 }) + 2.0 * vertical);
+        row![
+            container(input)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+            send
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(height))
+        .padding(Padding {
+            top: vertical,
+            right,
+            bottom: vertical,
+            left: 0.0,
+        })
+        .into()
+    } else {
+        row![
+            container(input)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+            send
+        ]
+        .spacing(0)
+        .align_y(Alignment::End)
+        .height(Length::Fixed(c.composer_height - c.composer_send_inset))
+        .padding(Padding {
+            top: 0.0,
+            right: c.composer_send_inset,
+            bottom: c.composer_send_inset,
+            left: 0.0,
+        })
+        .into()
+    };
+
     // The 56px thumbnail row is reserved above this input row. It is
     // not drawn while there are no attachments.
     let mut card_body = column![];
     card_body = push_composer_thumbs(card_body, *t, &[]);
     card_body = card_body.push(input_row);
-    let card = container(card_body)
+    let mut card = container(card_body)
         .width(Fill)
         .style(composer_card_style(*t));
+    if send_inside {
+        card = card.clip(true);
+    }
     let mut col = column![].spacing(4);
     if let Some(n) = note {
         col = col.push(footnote(t, n.to_string()));
@@ -8879,7 +9054,7 @@ where
             sub_row = sub_row.push(
                 text(wm)
                     .size(12.0)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(color(t.palette.text2))
                     .wrapping(Wrapping::None),
             );
@@ -8889,7 +9064,7 @@ where
                         container(
                             text(format!("+{}", p.unread_count))
                                 .size(11.0)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.on_accent))
                                 .wrapping(Wrapping::None),
                         )
@@ -9374,7 +9549,7 @@ pub fn secret_request_card<'a>(
         container(
             text(format!("{target_kind_label} / {target_key}"))
                 .size(11)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(muted)
         )
         .padding([2, 6])
@@ -9521,17 +9696,22 @@ pub fn mcp_proposal_card<'a>(
 
     let header = row![
         text(&card.name).size(14).color(ink),
-        container(text(badge_text).size(11).font(Font::MONOSPACE).color(muted))
-            .padding([2, 6])
-            .style(move |_: &iced::Theme| container::Style {
-                background: Some(Background::Color(surf)),
-                border: Border {
-                    color: bd,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            }),
+        container(
+            text(badge_text)
+                .size(11)
+                .font(monospace_font())
+                .color(muted)
+        )
+        .padding([2, 6])
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(surf)),
+            border: Border {
+                color: bd,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -9557,7 +9737,7 @@ pub fn mcp_proposal_card<'a>(
             container(
                 text(endpoint_preview)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(ink),
             )
             .padding([6, 8])
@@ -9589,7 +9769,7 @@ pub fn mcp_proposal_card<'a>(
         };
         body = body.push(
             column![
-                text(label).size(11).font(Font::MONOSPACE).color(muted),
+                text(label).size(11).font(monospace_font()).color(muted),
                 text_input("••••••••", val)
                     .secure(true)
                     .on_input(move |v| {
@@ -9709,7 +9889,7 @@ pub fn voice_composer_controls<'a>(
             container(
                 row![
                     text("●").size(12).color(err_col),
-                    text(label).size(12).font(Font::MONOSPACE).color(ink),
+                    text(label).size(12).font(monospace_font()).color(ink),
                     button(
                         text(crate::i18n::t(Key::ViewRenameCancel))
                             .size(12)
@@ -9815,7 +9995,7 @@ pub fn approval_card_compact<'a>(
 
     if density == ApprovalCardDensity::Expanded {
         if let Some(path) = card.path.as_deref() {
-            col = col.push(text(path).size(12).font(Font::MONOSPACE).color(muted));
+            col = col.push(text(path).size(12).font(monospace_font()).color(muted));
         }
         if let Some(reason) = card.reason.as_deref() {
             col = col.push(text(reason).size(12).color(muted));
@@ -9991,7 +10171,7 @@ pub fn webhook_secret_once_card<'a>(
     let secret_box = container(
         text(card.secret.as_str())
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text))
             .wrapping(Wrapping::WordOrGlyph),
     )
@@ -10051,7 +10231,7 @@ pub fn webhook_secret_once_card<'a>(
             .color(color(t.palette.text)),
         text(card.webhook_path.as_str())
             .size(12)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text2)),
         secret_row,
         webhook_signing_hint(t),
@@ -10222,7 +10402,7 @@ pub fn routines_wave4_panel<'a>(
                         row![
                             text(r.cron.as_str())
                                 .size(11.5)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.text3)),
                             text("·").size(11.5).color(color(t.palette.text3)),
                             text(bro_name.to_string())
@@ -10309,7 +10489,7 @@ pub fn routines_wave4_panel<'a>(
                             value: v,
                         })
                         .size(12.5)
-                        .font(Font::MONOSPACE)
+                        .font(monospace_font())
                         .padding([6, 8]);
                     let prompt_in =
                         text_input(crate::i18n::t(Key::RoutinePromptLabel), &form.prompt)
@@ -10421,7 +10601,7 @@ pub fn routines_wave4_panel<'a>(
                                     piece = piece.push(
                                         text(digits.to_string())
                                             .size(12)
-                                            .font(Font::MONOSPACE)
+                                            .font(monospace_font())
                                             .color(color(t.palette.text2))
                                             .wrapping(Wrapping::None),
                                     );
@@ -10577,12 +10757,12 @@ pub fn routines_wave4_panel<'a>(
                 let qs_in = text_input(crate::i18n::t(Key::TriggersQuietStart), &f.quiet_start)
                     .on_input(Action::TriggerDraftQuietStart)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .padding([6, 8]);
                 let qe_in = text_input(crate::i18n::t(Key::TriggersQuietEnd), &f.quiet_end)
                     .on_input(Action::TriggerDraftQuietEnd)
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .padding([6, 8]);
                 let qtz_in = text_input(crate::i18n::t(Key::TriggersQuietTz), &f.quiet_timezone)
                     .on_input(Action::TriggerDraftQuietTz)
@@ -10694,7 +10874,7 @@ pub fn routines_wave4_panel<'a>(
                         left = left.push(
                             text(masked)
                                 .size(11.5)
-                                .font(Font::MONOSPACE)
+                                .font(monospace_font())
                                 .color(color(t.palette.text2)),
                         );
                     }
@@ -10908,7 +11088,7 @@ pub fn routine_proposal_card<'a>(
                     value: v,
                 })
                 .size(12.5)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .padding([6, 8]),
         );
         col = col.push(
@@ -10930,7 +11110,7 @@ pub fn routine_proposal_card<'a>(
             row![
                 text(card.draft.cron.as_str())
                     .size(12)
-                    .font(Font::MONOSPACE)
+                    .font(monospace_font())
                     .color(secondary_text),
                 text("·").size(12).color(muted),
                 text(assignee_name).size(12).color(secondary_text),
@@ -11228,7 +11408,7 @@ pub fn group_settings_card<'a>(
         inst_header = inst_header.push(
             text(Key::GroupSettingsInstructionsCounter.fill(&[&count]))
                 .size(11.5)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(counter_col),
         );
     }
@@ -11279,7 +11459,7 @@ pub fn group_settings_card<'a>(
             Key::GroupSettingsWorkdirPlaceholder.as_str(),
             &state.workdir_draft,
         )
-        .font(Font::MONOSPACE)
+        .font(monospace_font())
         .size(13)
         .padding(Padding::from([8.0, 10.0]))
         .style(wave5_input_style(t_copy));
@@ -11301,7 +11481,7 @@ pub fn group_settings_card<'a>(
         wd_col = wd_col.push(
             text(val)
                 .size(13)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(val_col)
                 .width(Fill),
         );
@@ -11601,7 +11781,7 @@ pub fn draft_card<'a>(
     let rev_badge = container(
         text(rev_text)
             .size(11)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(muted)
             .wrapping(Wrapping::None),
     )
@@ -12362,7 +12542,7 @@ fn token_row_with_current<'a, M: Clone + 'a>(
     let masked_badge = container(
         text(masked)
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(mono_col)
             .wrapping(Wrapping::None),
     )
@@ -12711,7 +12891,7 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
                 .color(color(t.palette.text)),
             text(masked)
                 .size(13)
-                .font(Font::MONOSPACE)
+                .font(monospace_font())
                 .color(color(t.palette.text2)),
         ]
         .spacing(8)
@@ -12833,7 +13013,7 @@ pub fn plaintext_token_modal<'a, M: Clone + 'a>(
     let token_field = container(
         text(dlg.plaintext())
             .size(12.5)
-            .font(Font::MONOSPACE)
+            .font(monospace_font())
             .color(color(t.palette.text))
             .wrapping(Wrapping::WordOrGlyph),
     )
@@ -13373,6 +13553,11 @@ mod boxed_routine_layout_tests {
             hide_selected_bar: true,
             flat_chat_title: true,
             boxed_routines: Some(12.0),
+            ink_primary: false,
+            flat_back: false,
+            compact_card_head: false,
+            composer_send_inside: false,
+            row_name_size: None,
         };
 
         let mut t = Skin::light();

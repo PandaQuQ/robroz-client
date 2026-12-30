@@ -11,7 +11,7 @@ attribution, and an Appearance row with System / Light / Dark). The connect
 labels, the unencrypted-HTTP hint, and a rejected token use the same
 `robroz-ui` keys as the desktop client (`ConnHostLabel`, `ConnTokenLabel`,
 `ConnConnect`, `ConnUnencryptedHint`, `ClientTokenRejectedTitle`). A 401
-shows the title "Token rejected" / 「令牌被拒绝」 and only adds the
+shows the title "Token is invalid or has been revoked. Check it and try again." / 「令牌无效或已被吊销，请检查后重试」 and only adds the
 `ConnSetByToken` hint when the token really came from `ROBROZ_TOKEN`.
 
 Build (see `.github/workflows/mobile.yml` for the exact CI steps):

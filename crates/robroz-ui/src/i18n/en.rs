@@ -805,8 +805,9 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::ClientHostNotFound => "Host not found",
         // 宿主拒绝了令牌，请检查 ROBROZ_TOKEN。  [approved, connection form]
         Key::ClientTokenRejected => "The host rejected the token. Check ROBROZ_TOKEN.",
-        // 令牌被拒绝  [approved, connection form]
-        Key::ClientTokenRejectedTitle => "Token rejected",
+        // 令牌无效或已被吊销，请检查后重试
+        // Needs UI review.
+        Key::ClientTokenRejectedTitle => "Token is invalid or has been revoked. Check it and try again.",
         // 连不上宿主。  [approved, disconnected state]
         Key::ClientCantReachHost => "Can't reach host.",
         // 地址  [approved, connection form]
@@ -1888,5 +1889,49 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateDone => "Done",
         // Needs UI review.
         Key::DelegationNotAccepted => "Doesn't accept delegations",
+        // Needs UI review.
+        Key::WebConnectSubtitle => "Connect to your robroz host",
+        // Needs UI review.
+        Key::WebHostPlaceholder => "https://... (blank = same origin)",
+        // Needs UI review.
+        Key::WebTokenStorageHint => "The token is kept only in this tab's session storage, cleared when the tab closes, and never logged.",
+        // Needs UI review.
+        Key::WebOpenDemo => "Open demo",
+        // Needs UI review.
+        Key::WebDisconnect => "Disconnect",
+        // Needs UI review.
+        Key::WebDemoMode => "Demo mode (offline)",
+        // Needs UI review.
+        Key::WebConnectedLive => "Connected (live)",
+        // Needs UI review.
+        Key::WebConnected => "Connected",
+        // Needs UI review.
+        Key::WebDemoBadge => "Demo",
+        // Needs UI review.
+        Key::WebLiveBadge => "Live",
+        // Needs UI review.
+        Key::WebOnlineBadge => "Online",
+        // Needs UI review.
+        Key::WebTaskSent => "Task sent.",
+        // Needs UI review.
+        Key::WebApproved => "Approved.",
+        // Needs UI review.
+        Key::WebDenied => "Denied.",
+        // Needs UI review.
+        Key::WebConnectFailed => "Connection failed: {0}",
+        // Needs UI review.
+        Key::WebLoadFailed => "Failed to load events: {0}",
+        // Needs UI review.
+        Key::WebSendFailed => "Send failed: {0}",
+        // Needs UI review.
+        Key::WebApprovalFailed => "Approval failed: {0}",
+        // Needs UI review.
+        Key::WebDemoTaskDetail => "Dispatched to {0}.",
+        // Needs UI review.
+        Key::WebDemoApprovedDetail => "Approved, continuing.",
+        // Needs UI review.
+        Key::WebDemoDeniedDetail => "Denied by owner.",
+        // Needs UI review.
+        Key::WebListTitle => "Chats",
     }
 }
