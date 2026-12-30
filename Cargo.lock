@@ -5827,6 +5827,7 @@ version = "0.5.0"
 dependencies = [
  "chrono",
  "iced",
+ "image",
  "robroz-card",
  "robroz-contract 0.5.0",
  "robroz-tokens",

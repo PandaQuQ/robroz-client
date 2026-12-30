@@ -230,9 +230,11 @@ impl BoardUi {
     /// A failed answer. 409 means the board was already answered, so it stays
     /// locked until the re-pushed card arrives.
     pub fn finish_err(&mut self, status: u16, code: Option<&str>) {
-        let sent = self.submitting.take();
+        self.submitting = None;
         if status == 409 && self.accepted.is_none() {
-            self.accepted = sent;
+            // The host does not say which option won. Lock the board without
+            // claiming that this rejected answer was selected.
+            self.accepted = Some(Vec::new());
         }
         self.error = Some(answer_error_text(status, code));
     }
@@ -452,6 +454,12 @@ mod tests {
         conflict.begin(vec!["a".into()]);
         conflict.finish_err(409, Some("option_board_already_answered"));
         assert!(board_locked(&card, Some(&conflict)));
+        assert!(shown_chosen_labels(&card, Some(&conflict)).is_empty());
+        assert!(option_looks(&card, Some(&conflict))
+            .iter()
+            .all(|(_, look)| *look == OptionLook::Locked));
+        let host = read_card(&board(Some(vec!["b"]), false, None)).unwrap();
+        assert_eq!(shown_chosen_labels(&host, Some(&conflict)), vec!["方案乙"]);
     }
 
     #[test]
@@ -496,6 +504,14 @@ mod tests {
 /// Loaded gallery images by image id: `Ok(handle)` or `Err(())` on failure.
 #[cfg(feature = "gui")]
 pub type ImageStates = HashMap<String, Result<iced::widget::image::Handle, ()>>;
+
+/// Decode a fetched gallery image before displaying it, so corrupt data
+/// shows the same error tile as a failed request.
+#[cfg(feature = "gui")]
+pub fn gallery_image(bytes: Vec<u8>) -> Result<iced::widget::image::Handle, ()> {
+    image::load_from_memory(&bytes).map_err(|_| ())?;
+    Ok(iced::widget::image::Handle::from_bytes(bytes))
+}
 
 #[cfg(feature = "gui")]
 pub use view::component_card;
@@ -595,11 +611,12 @@ mod view {
         let gap = 6.0;
         let inner = (width - 2.0 * (t.controls.card_pad_h + t.stroke.card)).max(120.0);
         let tile_w = ((inner - gap * (cols as f32 - 1.0)) / cols as f32).max(60.0);
-        let tile_h = if cols == 1 {
-            (tile_w * 0.62).min(320.0)
-        } else {
-            tile_w
+        let max_h = match cols {
+            1 => 400.0,
+            2 => 250.0,
+            _ => 155.0,
         };
+        let tile_h = (tile_w * 0.75).min(max_h);
         let mut grid = column![].spacing(gap);
         for chunk in items.chunks(cols) {
             let mut line = row![].spacing(gap);
@@ -629,7 +646,7 @@ mod view {
             Some(Ok(handle)) => image(handle.clone())
                 .width(Length::Fixed(w))
                 .height(Length::Fixed(h))
-                .content_fit(iced::ContentFit::Cover)
+                .content_fit(iced::ContentFit::Contain)
                 .into(),
             Some(Err(())) => container(
                 column![
@@ -722,18 +739,29 @@ mod view {
                 label_col =
                     label_col.push(text(desc).size(t.type_.foot).color(color(t.palette.text2)));
             }
-            let mark = match look {
-                OptionLook::Chosen => "✓",
-                OptionLook::Picked => "☑",
-                OptionLook::Open if multi => "☐",
-                _ => "",
-            };
-            let content = row![
-                text(mark).size(t.type_.body).color(color(t.palette.text)),
-                label_col.width(Length::Fill),
-            ]
-            .spacing(if mark.is_empty() { 0 } else { 6 })
-            .align_y(Alignment::Center);
+            let mut content = row![].spacing(6).align_y(Alignment::Center);
+            if multi {
+                content = content.push(crate::widgets::checkbox(
+                    crate::widgets::CheckBox {
+                        checked: matches!(look, OptionLook::Chosen | OptionLook::Picked),
+                        fill: color(t.palette.text),
+                        mark: color(t.palette.surface),
+                        border: color(t.palette.text2),
+                        border_width: 1.0,
+                        radius: 3.0,
+                        mark_stroke: 1.8,
+                    },
+                    16.0,
+                ));
+            } else if look == OptionLook::Chosen {
+                content = content.push(crate::widgets::check_mark(
+                    color(t.palette.text),
+                    2.0,
+                    16.0,
+                    16.0,
+                ));
+            }
+            let content = content.push(label_col.width(Length::Fill));
             let accent = color(t.palette.accent);
             let border_c = color(t.palette.border2);
             let surface = color(t.palette.surface);

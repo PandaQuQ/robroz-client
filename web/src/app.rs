@@ -608,9 +608,9 @@ impl App {
             }
             Message::ComponentImageFetched(image_id, result) => {
                 match result {
-                    Ok(bytes) if !bytes.is_empty() => {
+                    Ok(bytes) => {
                         self.component_images
-                            .insert(image_id, Ok(iced::widget::image::Handle::from_bytes(bytes)));
+                            .insert(image_id, robroz_ui::cards::v0414::gallery_image(bytes));
                     }
                     _ => {
                         self.component_images.insert(image_id, Err(()));
