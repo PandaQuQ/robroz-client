@@ -1852,5 +1852,39 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::TaskCanceledBroDeleted => "Cancelled (bot deleted)",
         // Needs UI review.
         Key::RoutineRunSkipBotPaused => "Skipped (bot paused)",
+        // Needs UI review.
+        Key::HostDelegationNotAccepted => "Target bot does not accept delegations from other owners",
+        // Needs UI review.
+        Key::HostDelegationCycle => "Delegation would form a cycle",
+        // Needs UI review.
+        Key::HostDelegationLimitReached => "Open delegation limit reached for this task",
+        // Needs UI review.
+        Key::HostDelegationDepthExceeded => "Delegation depth limit reached",
+        // Needs UI review.
+        Key::HostDelegationPromptTooLong => "Delegation prompt cannot exceed 8,000 characters",
+        // Needs UI review.
+        Key::BroDelegationTitle => "Cross-owner delegations",
+        // Needs UI review.
+        Key::BroDelegationToggleLabel => "Accept delegations from other owners' bots",
+        // Needs UI review.
+        Key::BroDelegationOn => "On",
+        // Needs UI review.
+        Key::BroDelegationOff => "Off",
+        // Needs UI review.
+        Key::BroDelegationNote => "When on, other owners' bots in the same group can delegate subtasks to this bot using its permissions; approval cards still go to you",
+        // Needs UI review.
+        Key::DelegationFrom => "Delegated by {0}",
+        // Needs UI review.
+        Key::DelegationCount => "Delegated {0} subtasks",
+        // Needs UI review.
+        Key::DelegationCountOne => "Delegated 1 subtask",
+        // Needs UI review.
+        Key::DelegationStateQueued => "Queued",
+        // Needs UI review.
+        Key::DelegationStateRunning => "Running",
+        // Needs UI review.
+        Key::DelegationStateBlocked => "Blocked",
+        // Needs UI review.
+        Key::DelegationStateDone => "Done",
     }
 }

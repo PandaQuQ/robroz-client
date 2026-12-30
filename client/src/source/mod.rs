@@ -66,6 +66,13 @@ pub struct GroupCard {
     pub card: Card,
 }
 
+/// A `contract-v0.4.13` `delegation` event tagged with its group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupDelegation {
+    pub group_id: String,
+    pub event: robroz_contract::DelegationEvent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceError(pub String);
 
@@ -99,6 +106,10 @@ pub trait EventSource: Send {
     fn has_more(&self) -> bool;
     /// Cards released with the last `poll` that have no contract event yet.
     fn poll_cards(&mut self) -> Vec<GroupCard> {
+        Vec::new()
+    }
+    /// `contract-v0.4.13` `delegation` events received on the last `poll`.
+    fn poll_delegations(&mut self) -> Vec<GroupDelegation> {
         Vec::new()
     }
     /// How often the app should call `poll`.

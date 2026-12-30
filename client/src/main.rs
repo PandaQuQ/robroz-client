@@ -75,7 +75,7 @@ use source::{
     approvals_chats, approvals_source, codes_chats, codes_source, fake_active_schedule_runs,
     fake_bro_runtimes, fake_chats, fake_draft_cards, fake_group_settings, fake_rerunnable_tasks,
     fake_routine_proposals, fake_schedule_runs, fake_schedules, fake_triggers, EventSource,
-    FakeSource, GroupCard, GroupEvent, GroupTab, HttpSource, SourceError,
+    FakeSource, GroupCard, GroupDelegation, GroupEvent, GroupTab, HttpSource, SourceError,
 };
 
 /// How often the conversation list refreshes unread counts.
@@ -274,6 +274,7 @@ type Shared = Arc<Mutex<Box<dyn EventSource>>>;
 struct Polled {
     events: Vec<GroupEvent>,
     cards: Vec<GroupCard>,
+    delegations: Vec<GroupDelegation>,
     has_more: bool,
 }
 
@@ -474,14 +475,19 @@ enum Message {
         id: String,
         result: Result<robroz_contract::DraftCard, ApiError>,
     },
-    /// Wave 5 P4-3: bro runtime isolation loaded or updated.
+    /// Wave 5 P4-3 / v0.4.13: bro runtime isolation & delegation settings loaded or updated.
     BroRuntimeLoaded {
         bot_id: String,
-        result: Result<robroz_contract::BroRuntime, ApiError>,
+        result: Result<robroz_contract::BroRuntimeSettings, ApiError>,
     },
     BroRuntimeSaved {
         bot_id: String,
         result: Result<robroz_contract::BroRuntime, ApiError>,
+    },
+    /// `contract-v0.4.13`: cross-owner delegation switch saved.
+    BroDelegationSaved {
+        bot_id: String,
+        result: Result<robroz_contract::BroDelegationSettings, ApiError>,
     },
     /// Wave 6 (`contract-v0.4.9`): admin users & tokens management.
     AdminUsersLoaded(Result<robroz_contract::Users, ApiError>),
@@ -956,6 +962,8 @@ struct App {
     draft_forms: HashMap<String, robroz_ui::cards::v048::DraftCardFormState>,
     /// Wave 5 P4-3: per-bot runtime isolation state.
     bro_runtimes: HashMap<String, robroz_ui::cards::v048::BroRuntimeState>,
+    /// `contract-v0.4.13`: live bro-to-bro task delegations.
+    delegations: robroz_ui::cards::v0413::DelegationBook,
     /// Wave 4 P3-1: per-card form & stale state for routine proposals.
     routine_proposal_forms: HashMap<String, robroz_ui::cards::v047::RoutineProposalFormState>,
     /// Wave 4 P3-1: tasks with a rerun request in flight.
@@ -1207,6 +1215,7 @@ impl App {
             draft_cards: HashMap::new(),
             draft_forms: HashMap::new(),
             bro_runtimes: HashMap::new(),
+            delegations: robroz_ui::cards::v0413::DelegationBook::default(),
             routine_proposal_forms: HashMap::new(),
             rerunning_tasks: std::collections::HashSet::new(),
             rerun_errors: HashMap::new(),
@@ -1529,6 +1538,7 @@ impl App {
         self.admin_tokens.reset_for_session();
         self.my_tokens.reset_for_session();
         self.bro_contacts.reset_for_session();
+        self.delegations.clear();
         self.groups.clear();
         self.convs = Conversations::default();
         self.feeds.clear();
@@ -1813,6 +1823,12 @@ impl App {
                 self.setup_sidebar_screenshot();
                 Task::none()
             }
+            Some("delegation") => {
+                self.selected = Some("g-site".into());
+                self.page = Page::Group;
+                self.narrow_open = true;
+                Task::none()
+            }
             Some("bro-canceled-task") => {
                 self.page = Page::Tasks;
                 self.narrow_open = true;
@@ -2008,6 +2024,9 @@ impl App {
         if event_decode::is_ignored_v04_event(event) {
             return;
         }
+        if let Event::Status { task_id, state, .. } = event {
+            self.delegations.sync_task_state(task_id, *state);
+        }
         // A confirm card answered anywhere (chat, page, another device, or a
         // forgotten pending memory) moves its entry on the 记忆 page too.
         if let Event::Confirm {
@@ -2116,6 +2135,7 @@ impl App {
             s.poll().map(|events| Polled {
                 events,
                 cards: s.poll_cards(),
+                delegations: s.poll_delegations(),
                 has_more: s.has_more(),
             })
         });
@@ -3835,6 +3855,33 @@ impl App {
                     move |result| Message::BroRuntimeSaved { bot_id, result },
                 )
             }
+            Action::BroDelegationToggle { bot_id, accept } => {
+                let is_owner = self
+                    .bros
+                    .iter()
+                    .find(|b| b.id == bot_id)
+                    .is_some_and(|b| self.owns(b));
+                if !is_owner {
+                    return Task::none();
+                }
+                {
+                    let st = self.bro_runtimes.entry(bot_id.clone()).or_default();
+                    if st.delegation_saving {
+                        return Task::none();
+                    }
+                    st.delegation_saving = true;
+                    st.delegation_saved = false;
+                    st.delegation_error = None;
+                }
+                let bid = bot_id.clone();
+                let body = robroz_ui::cards::v048::BroRuntimeState::delegation_patch_body(accept);
+                Task::perform(
+                    call(&self.api, move |api| {
+                        api.patch_bro_delegation_settings(&bid, &body)
+                    }),
+                    move |result| Message::BroDelegationSaved { bot_id, result },
+                )
+            }
             Action::AdminSelectUser(user_id) => {
                 self.admin_tokens.select_user(user_id.clone());
                 let uid = user_id.clone();
@@ -5472,7 +5519,7 @@ impl App {
                 let st = self.bro_runtimes.entry(bot_id).or_default();
                 st.loading = false;
                 match result {
-                    Ok(rt) => st.apply_loaded(&rt),
+                    Ok(rt) => st.apply_loaded_settings(&rt),
                     Err(e) => st.error = Some(e.reason()),
                 }
             }
@@ -5487,6 +5534,17 @@ impl App {
                     Err(e) => {
                         st.saved = false;
                         st.error = Some(e.reason());
+                    }
+                }
+            }
+            Message::BroDelegationSaved { bot_id, result } => {
+                let st = self.bro_runtimes.entry(bot_id).or_default();
+                st.delegation_saving = false;
+                match result {
+                    Ok(saved) => st.apply_delegation_saved(&saved),
+                    Err(e) => {
+                        st.delegation_saved = false;
+                        st.delegation_error = Some(e.reason());
                     }
                 }
             }
@@ -6659,6 +6717,9 @@ impl App {
                         self.apply_event_with(group, &event, extras.as_ref());
                     }
                 }
+                StreamItem::Delegation(del) => {
+                    self.delegations.apply_event(&del);
+                }
                 StreamItem::BatchEnd => {
                     if self.resync.as_ref().is_some_and(|r| r.group_id == group) {
                         self.finish_resync();
@@ -6937,6 +6998,9 @@ impl App {
                         }
                         for gc in polled.cards {
                             self.set_card(&gc.group_id, gc.card);
+                        }
+                        for gd in polled.delegations {
+                            self.delegations.apply_event(&gd.event);
                         }
                         self.has_more = polled.has_more;
                         self.error = None;
@@ -8188,6 +8252,7 @@ impl App {
                         self.narrow(),
                         &self.approval_density,
                         self.width < 640.0,
+                        &self.delegations,
                     ));
                     prev_date = false;
                 }
@@ -8677,7 +8742,7 @@ fn sender_avatar(bros: &[Bro], sender: &model::Sender) -> BroAvatar {
 fn group_view<'a>(
     t: &Skin,
     group: robroz_ui::runs::Run<FeedItem<'a>, model::Sender>,
-    bros: &[Bro],
+    bros: &'a [Bro],
     ui: &HashMap<String, CardUi>,
     empty: &CardUi,
     caps: Caps,
@@ -8689,6 +8754,7 @@ fn group_view<'a>(
     narrow: bool,
     approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
     compact_viewport: bool,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
@@ -8709,6 +8775,8 @@ fn group_view<'a>(
                 narrow,
                 approval_density,
                 compact_viewport,
+                delegations,
+                bros,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -8748,6 +8816,8 @@ fn group_view<'a>(
                 narrow,
                 approval_density,
                 compact_viewport,
+                delegations,
+                bros,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -8824,6 +8894,8 @@ fn item_view<'a>(
     narrow: bool,
     approval_density: &'a robroz_ui::cards::v046::ApprovalDensityState,
     compact_viewport: bool,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -8893,12 +8965,12 @@ fn item_view<'a>(
             .into(),
         ),
         Row::Status(c) => {
-            let inner = status_view(t, c, card_w);
+            let has_del = delegations.has_any_for(&c.task_id);
+            let inner = status_view(t, c, card_w, delegations, bros);
             // Status-line-only cards shrink to their content, up to the
-            // column width. Cards with a button or expanded steps stay
-            // full width. Wrap in a row so a stretch column cannot
-            // widen a Shrink child.
-            if status_is_line_only(c) {
+            // column width. Cards with a button, expanded steps, or
+            // delegations stay full width.
+            if status_is_line_only(c) && !has_del {
                 row![container(inner).max_width(card_w)].into()
             } else {
                 card(inner)
@@ -9010,15 +9082,132 @@ fn reconnect_capsule_style(t: Skin) -> impl Fn(&iced::Theme) -> container::Style
     }
 }
 
+fn bro_display_name<'a>(bros: &'a [Bro], bot_id: &'a str) -> &'a str {
+    bros.iter()
+        .find(|b| b.id == bot_id)
+        .map(|b| b.name.as_str())
+        .unwrap_or(bot_id)
+}
+
+fn delegation_state_dot<'a>(t: &Skin, state: robroz_contract::TaskState) -> Element<'a, Message> {
+    use robroz_ui::cards::status::Dot;
+    match state {
+        robroz_contract::TaskState::Running => view::rgb_dot(t, t.chat.accent),
+        robroz_contract::TaskState::Done => view::status_dot(t, Dot::Done).map(Message::Ui),
+        robroz_contract::TaskState::Blocked => view::status_dot(t, Dot::Stuck).map(Message::Ui),
+        robroz_contract::TaskState::Queued => view::status_dot(t, Dot::Void).map(Message::Ui),
+    }
+}
+
+fn delegation_section<'a>(
+    t: &Skin,
+    task_id: &str,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Option<Element<'a, Message>> {
+    use iced::widget::text::Wrapping;
+    let parent = delegations.parent_of(task_id);
+    let children = delegations.children_of(task_id);
+    if parent.is_none() && children.is_empty() {
+        return None;
+    }
+    let t_copy = *t;
+    let mut col = column![].spacing(6).width(Fill);
+
+    if let Some(p) = parent {
+        let from_name = bro_display_name(bros, &p.from_bot_id);
+        col = col.push(
+            text(Text::DelegationFrom.fill(&[&from_name]))
+                .size(t.type_.foot)
+                .color(color(t.palette.text2))
+                .wrapping(Wrapping::Word),
+        );
+    }
+
+    if !children.is_empty() {
+        let mut list = column![text(robroz_ui::cards::v0413::delegation_count_label(
+            children.len()
+        ))
+        .size(t.type_.foot)
+        .font(view::bold())
+        .color(color(t.palette.text2))]
+        .spacing(5)
+        .width(Fill);
+
+        for child in children {
+            let target_name = bro_display_name(bros, &child.to_bot_id);
+            let state_label = robroz_ui::cards::v0413::delegation_state_key(child.state);
+            let state_col = match child.state {
+                robroz_contract::TaskState::Done => color(t.status.done),
+                robroz_contract::TaskState::Blocked => color(t.status.blocked),
+                robroz_contract::TaskState::Running => color(t.palette.accent_strong),
+                robroz_contract::TaskState::Queued => color(t.palette.text2),
+            };
+            let mut item_row = row![
+                delegation_state_dot(t, child.state),
+                text(target_name.to_string())
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(color(t.palette.text))
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill);
+            if !child.brief.is_empty() {
+                item_row = item_row.push(
+                    text(child.brief.as_str())
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text2))
+                        .wrapping(Wrapping::Word)
+                        .width(Fill),
+                );
+            } else {
+                item_row = item_row.push(space::horizontal());
+            }
+            item_row = item_row.push(
+                text(state_label)
+                    .size(t.type_.foot)
+                    .font(view::bold())
+                    .color(state_col)
+                    .wrapping(Wrapping::None),
+            );
+            list = list.push(
+                container(item_row)
+                    .width(Fill)
+                    .padding(Padding::from([6.0, 9.0]))
+                    .style(move |_| container::Style {
+                        background: Some(color(t_copy.palette.sunken).into()),
+                        border: Border {
+                            color: color(t_copy.palette.border),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        col = col.push(list);
+    }
+
+    Some(col.into())
+}
+
 /// Status card: a failed card keeps the status word and detail line. A
 /// live, blocked or finished run is one collapsed process line (timer
 /// when not blocked), expandable to this session's recorded steps.
-fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Message> {
+fn status_view<'a>(
+    t: &Skin,
+    card: &'a StatusCard,
+    width: f32,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Element<'a, Message> {
     use iced::widget::text::Wrapping;
     let failed =
         card.detail_line().is_some() || card.failure.is_some() || card.failure_code.is_some();
     if failed {
-        return failed_status_view(t, card, width);
+        return failed_status_view(t, card, width, delegations, bros);
     }
     let now = robroz_ui::process::now_unix();
     let line_text = card.process_line(now).unwrap_or_else(|| card.shown_line());
@@ -9033,7 +9222,8 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
                 .color(color(t.palette.text3)),
         );
     }
-    let shrink = status_is_line_only(card);
+    let has_del = delegations.has_any_for(&card.task_id);
+    let shrink = status_is_line_only(card) && !has_del;
     let mut line = if shrink {
         row![texts]
     } else {
@@ -9089,6 +9279,9 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
             );
         }
     }
+    if let Some(del_el) = delegation_section(t, &card.task_id, delegations, bros) {
+        body = body.push(del_el);
+    }
     let card_el = container(body.spacing(t.metrics.dot_gap))
         .padding(view::status_card_padding(t))
         .style(view::card_style(*t));
@@ -9101,7 +9294,13 @@ fn status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Me
 
 /// Failure cards keep the status word, optional router-step, and the
 /// raw detail line.
-fn failed_status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element<'a, Message> {
+fn failed_status_view<'a>(
+    t: &Skin,
+    card: &'a StatusCard,
+    width: f32,
+    delegations: &'a robroz_ui::cards::v0413::DelegationBook,
+    bros: &'a [Bro],
+) -> Element<'a, Message> {
     use iced::widget::text::Wrapping;
     let status_word = text(card.shown_line()).wrapping(Wrapping::None);
     let texts: Element<'a, Message> = if let Some(step) = visible_step_progress(t, card, width) {
@@ -9136,6 +9335,9 @@ fn failed_status_view<'a>(t: &Skin, card: &'a StatusCard, width: f32) -> Element
     let mut body = column![line];
     if let Some(detail) = card.detail_line() {
         body = body.push(fail_detail_line(t, &detail));
+    }
+    if let Some(del_el) = delegation_section(t, &card.task_id, delegations, bros) {
+        body = body.push(del_el);
     }
     container(body.spacing(t.metrics.dot_gap))
         .padding(view::status_card_padding(t))

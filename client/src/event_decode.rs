@@ -24,6 +24,21 @@ pub fn parse_event_str(body: &str) -> Result<(Event, Option<ApprovalExtras>), se
     parse_event(serde_json::from_str(body)?)
 }
 
+/// Decode a `contract-v0.4.13` `delegation` event from a raw JSON value.
+/// Returns `None` for any other event type or malformed payload.
+pub fn parse_delegation_event(value: &Value) -> Option<robroz_contract::DelegationEvent> {
+    if value.get("type").and_then(|v| v.as_str()) != Some(robroz_contract::DELEGATION_EVENT_TYPE) {
+        return None;
+    }
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// Decode a `contract-v0.4.13` `delegation` event from a JSON string.
+pub fn parse_delegation_event_str(body: &str) -> Option<robroz_contract::DelegationEvent> {
+    let val: Value = serde_json::from_str(body).ok()?;
+    parse_delegation_event(&val)
+}
+
 /// Contract v0.4 `queue` and `handoff` events have no card yet (the UI design
 /// is not signed off). They decode, and the feed, the list preview and the
 /// list order skip them, so nothing is drawn or moved.
@@ -278,5 +293,19 @@ mod v04_tests {
         assert!(matches!(decoded[2], Event::Handoff { .. }));
         let ignored: Vec<bool> = decoded.iter().map(is_ignored_v04_event).collect();
         assert_eq!(ignored, [false, false, true, false]);
+    }
+    #[test]
+    fn v0413_parse_delegation_event_decodes_and_ignores_other_types() {
+        let raw = r#"{"type":"delegation","id":"delegation:t2","parentTaskId":"t1","fromBotId":"b1","toBotId":"b2","taskId":"t2","state":"done","brief":"done"}"#;
+        let del = parse_delegation_event_str(raw).expect("delegation");
+        assert!(matches!(
+            del,
+            robroz_contract::DelegationEvent::Delegation {
+                id,
+                state: robroz_contract::TaskState::Done,
+                ..
+            } if id == "delegation:t2"
+        ));
+        assert!(parse_delegation_event_str(r#"{"type":"message","id":"m1"}"#).is_none());
     }
 }

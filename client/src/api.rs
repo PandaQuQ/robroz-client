@@ -325,6 +325,15 @@ pub mod paths {
     pub fn bro_runtime(bot_id: &str) -> String {
         format!("/api/bros/{bot_id}/runtime")
     }
+    /// `contract-v0.4.13`: owner-only cross-owner delegation switch.
+    pub fn bro_delegation_settings(bot_id: &str) -> String {
+        format!("/api/bros/{bot_id}/delegation-settings")
+    }
+    /// `contract-v0.4.13`: list / create delegations for a parent task.
+    #[allow(dead_code)]
+    pub fn task_delegations(task_id: &str) -> String {
+        format!("/api/tasks/{task_id}/delegations")
+    }
     /// Wave 6 (contract-v0.4.11): bro contact management.
     pub const BROS_PREFS: &str = robroz_contract::BRO_PREFS_LIST_PATH;
     pub const BROS_PAUSE_ALL: &str = "/api/bros/pause-all";
@@ -573,6 +582,16 @@ pub enum ApiError {
     BroPaused,
     /// 400 bro_id_reserved (contract-v0.4.11).
     BroIdReserved,
+    /// 403 delegation_not_accepted (contract-v0.4.13).
+    DelegationNotAccepted,
+    /// 409 delegation_cycle (contract-v0.4.13).
+    DelegationCycle,
+    /// 409 delegation_limit_reached (contract-v0.4.13).
+    DelegationLimitReached,
+    /// 409 delegation_depth_exceeded (contract-v0.4.13).
+    DelegationDepthExceeded,
+    /// 400 delegation_prompt_too_long (contract-v0.4.13).
+    DelegationPromptTooLong,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -622,6 +641,11 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "bro_description_too_long" => ApiError::BroDescriptionTooLong,
         "bro_paused" => ApiError::BroPaused,
         "bro_id_reserved" => ApiError::BroIdReserved,
+        "delegation_not_accepted" => ApiError::DelegationNotAccepted,
+        "delegation_cycle" => ApiError::DelegationCycle,
+        "delegation_limit_reached" => ApiError::DelegationLimitReached,
+        "delegation_depth_exceeded" => ApiError::DelegationDepthExceeded,
+        "delegation_prompt_too_long" => ApiError::DelegationPromptTooLong,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -702,6 +726,11 @@ fn copy_for_code(code: &str) -> String {
         "user_not_found" => Text::HostUserNotFound,
         "token_not_found" => Text::HostTokenNotFound,
         "user_name_taken" => Text::HostUserNameTaken,
+        "delegation_not_accepted" => Text::HostDelegationNotAccepted,
+        "delegation_cycle" => Text::HostDelegationCycle,
+        "delegation_limit_reached" => Text::HostDelegationLimitReached,
+        "delegation_depth_exceeded" => Text::HostDelegationDepthExceeded,
+        "delegation_prompt_too_long" => Text::HostDelegationPromptTooLong,
         "bad_request" => Text::HostBadRequest,
         _ => Text::ClientRequestFailed,
     };
@@ -746,7 +775,12 @@ impl ApiError {
             | ApiError::BroHasActiveTasks
             | ApiError::BroDescriptionTooLong
             | ApiError::BroPaused
-            | ApiError::BroIdReserved => ConnError::classify(&self.reason()),
+            | ApiError::BroIdReserved
+            | ApiError::DelegationNotAccepted
+            | ApiError::DelegationCycle
+            | ApiError::DelegationLimitReached
+            | ApiError::DelegationDepthExceeded
+            | ApiError::DelegationPromptTooLong => ConnError::classify(&self.reason()),
         }
     }
 
@@ -792,6 +826,11 @@ impl ApiError {
             ApiError::BroDescriptionTooLong => Text::HostBroDescriptionTooLong.into(),
             ApiError::BroPaused => Text::HostBroPaused.into(),
             ApiError::BroIdReserved => Text::HostBroIdReserved.into(),
+            ApiError::DelegationNotAccepted => Text::HostDelegationNotAccepted.into(),
+            ApiError::DelegationCycle => Text::HostDelegationCycle.into(),
+            ApiError::DelegationLimitReached => Text::HostDelegationLimitReached.into(),
+            ApiError::DelegationDepthExceeded => Text::HostDelegationDepthExceeded.into(),
+            ApiError::DelegationPromptTooLong => Text::HostDelegationPromptTooLong.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -837,6 +876,15 @@ impl ApiError {
             ApiError::BroDescriptionTooLong => Note::Copy(Text::HostBroDescriptionTooLong.into()),
             ApiError::BroPaused => Note::Copy(Text::HostBroPaused.into()),
             ApiError::BroIdReserved => Note::Copy(Text::HostBroIdReserved.into()),
+            ApiError::DelegationNotAccepted => Note::Copy(Text::HostDelegationNotAccepted.into()),
+            ApiError::DelegationCycle => Note::Copy(Text::HostDelegationCycle.into()),
+            ApiError::DelegationLimitReached => Note::Copy(Text::HostDelegationLimitReached.into()),
+            ApiError::DelegationDepthExceeded => {
+                Note::Copy(Text::HostDelegationDepthExceeded.into())
+            }
+            ApiError::DelegationPromptTooLong => {
+                Note::Copy(Text::HostDelegationPromptTooLong.into())
+            }
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -1058,14 +1106,36 @@ pub trait CardApi: Send + Sync {
         id: &str,
         body: &robroz_contract::DiscardDraftBody,
     ) -> Result<robroz_contract::DraftCard, ApiError>;
-    /// Wave 5 P4-3: read a bro's runtime isolation setting.
-    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError>;
+    /// Wave 5 P4-3 / v0.4.13: read a bro's runtime isolation and delegation switch.
+    fn get_bro_runtime(
+        &self,
+        bot_id: &str,
+    ) -> Result<robroz_contract::BroRuntimeSettings, ApiError>;
     /// Wave 5 P4-3: update a bro's runtime isolation setting (owner only).
     fn patch_bro_runtime(
         &self,
         bot_id: &str,
         body: &robroz_contract::PatchBroRuntime,
     ) -> Result<robroz_contract::BroRuntime, ApiError>;
+    /// `contract-v0.4.13`: toggle `acceptDelegationsFromOthers` (owner only).
+    fn patch_bro_delegation_settings(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroDelegationSettings,
+    ) -> Result<robroz_contract::BroDelegationSettings, ApiError>;
+    /// `contract-v0.4.13`: list delegations whose parent is `task_id`.
+    #[allow(dead_code)]
+    fn list_task_delegations(
+        &self,
+        task_id: &str,
+    ) -> Result<robroz_contract::Delegations, ApiError>;
+    /// `contract-v0.4.13`: create a delegation from parent `task_id` (owner only).
+    #[allow(dead_code)]
+    fn create_task_delegation(
+        &self,
+        task_id: &str,
+        body: &robroz_contract::CreateDelegation,
+    ) -> Result<robroz_contract::Delegation, ApiError>;
     /// Wave 6 (`contract-v0.4.9`): list all users (admin only).
     fn list_users(&self) -> Result<robroz_contract::Users, ApiError>;
     /// Wave 6 (`contract-v0.4.9`): create a user (admin only; 409 `user_name_taken`).
@@ -1472,6 +1542,46 @@ fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, ApiError> {
     serde_json::from_str(body).map_err(|e| ApiError::Decode(Text::ClientDecodeFailed.fill(&[&e])))
 }
 
+/// Decode a `ThreadEvents` page one event at a time so an unknown or malformed
+/// event kind is skipped instead of failing the entire thread page
+/// (`contract-v0.4.13`).
+pub(crate) fn decode_thread_events(body: &str) -> Result<robroz_contract::ThreadEvents, ApiError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawThreadEvents {
+        group_id: String,
+        root_message: robroz_contract::Message,
+        #[serde(default)]
+        events: Vec<serde_json::Value>,
+        #[serde(default)]
+        reply_count: u32,
+        #[serde(default)]
+        next_cursor: Option<String>,
+    }
+    let raw: RawThreadEvents = decode(body)?;
+    let mut events = Vec::with_capacity(raw.events.len());
+    for value in raw.events {
+        match crate::event_decode::parse_event(value.clone()) {
+            Ok((event, _)) => events.push(event),
+            Err(err) => {
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "skip thread event type {:?}: {err}",
+                        value.get("type").and_then(|t| t.as_str()).unwrap_or("?")
+                    );
+                }
+            }
+        }
+    }
+    Ok(robroz_contract::ThreadEvents {
+        group_id: raw.group_id,
+        root_message: raw.root_message,
+        events,
+        reply_count: raw.reply_count,
+        next_cursor: raw.next_cursor,
+    })
+}
+
 fn mcp_secret_json(s: &SecretPut) -> serde_json::Value {
     let mut v = serde_json::json!({
         "name": s.name,
@@ -1696,7 +1806,7 @@ impl CardApi for HttpApi {
         limit: Option<usize>,
         cursor: Option<&str>,
     ) -> Result<robroz_contract::ThreadEvents, ApiError> {
-        decode(&self.get(&paths::group_thread(
+        decode_thread_events(&self.get(&paths::group_thread(
             group_id,
             root_message_id,
             limit,
@@ -2171,7 +2281,10 @@ impl CardApi for HttpApi {
         decode(&self.post(&paths::draft_discard(id), Some(raw))?)
     }
 
-    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError> {
+    fn get_bro_runtime(
+        &self,
+        bot_id: &str,
+    ) -> Result<robroz_contract::BroRuntimeSettings, ApiError> {
         decode(&self.get(&paths::bro_runtime(bot_id))?)
     }
 
@@ -2182,6 +2295,31 @@ impl CardApi for HttpApi {
     ) -> Result<robroz_contract::BroRuntime, ApiError> {
         let raw = serde_json::to_string(body).expect("serialize PatchBroRuntime");
         decode(&self.patch(&paths::bro_runtime(bot_id), raw)?)
+    }
+
+    fn patch_bro_delegation_settings(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroDelegationSettings,
+    ) -> Result<robroz_contract::BroDelegationSettings, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize PatchBroDelegationSettings");
+        decode(&self.patch(&paths::bro_delegation_settings(bot_id), raw)?)
+    }
+
+    fn list_task_delegations(
+        &self,
+        task_id: &str,
+    ) -> Result<robroz_contract::Delegations, ApiError> {
+        decode(&self.get(&paths::task_delegations(task_id))?)
+    }
+
+    fn create_task_delegation(
+        &self,
+        task_id: &str,
+        body: &robroz_contract::CreateDelegation,
+    ) -> Result<robroz_contract::Delegation, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateDelegation");
+        decode(&self.post(&paths::task_delegations(task_id), Some(raw))?)
     }
 
     fn list_users(&self) -> Result<robroz_contract::Users, ApiError> {
@@ -2346,6 +2484,9 @@ pub struct FakeApi {
     non_creator_groups: Mutex<std::collections::HashSet<String>>,
     drafts: Mutex<Vec<robroz_contract::DraftCard>>,
     bro_runtimes: Mutex<std::collections::HashMap<String, robroz_contract::RuntimeIsolation>>,
+    bro_delegation_settings: Mutex<std::collections::HashMap<String, bool>>,
+    #[allow(dead_code)]
+    delegations: Mutex<Vec<robroz_contract::Delegation>>,
     bro_descriptions: Mutex<std::collections::HashMap<String, String>>,
     bro_paused: Mutex<std::collections::HashSet<String>>,
     bro_prefs: Mutex<std::collections::HashMap<String, robroz_contract::BroPrefs>>,
@@ -2383,6 +2524,8 @@ impl FakeApi {
             non_creator_groups: Mutex::new(std::collections::HashSet::new()),
             drafts: Mutex::new(Vec::new()),
             bro_runtimes: Mutex::new(std::collections::HashMap::new()),
+            bro_delegation_settings: Mutex::new(std::collections::HashMap::new()),
+            delegations: Mutex::new(Vec::new()),
             bro_descriptions: Mutex::new(std::collections::HashMap::from([(
                 "bot-ada".to_string(),
                 "负责日报整理与研发进度跟进的通用助手。".to_string(),
@@ -4478,7 +4621,10 @@ impl CardApi for FakeApi {
         Ok(card.clone())
     }
 
-    fn get_bro_runtime(&self, bot_id: &str) -> Result<robroz_contract::BroRuntime, ApiError> {
+    fn get_bro_runtime(
+        &self,
+        bot_id: &str,
+    ) -> Result<robroz_contract::BroRuntimeSettings, ApiError> {
         let bros = self.bros.lock().expect("fake bros lock");
         if !bros.iter().any(|b| b.id == bot_id) {
             return Err(ApiError::NotFound(copy_for_code("bro_not_found")));
@@ -4486,9 +4632,19 @@ impl CardApi for FakeApi {
         drop(bros);
         let map = self.bro_runtimes.lock().expect("fake bro_runtimes lock");
         let isolation = map.get(bot_id).copied().unwrap_or_default();
-        Ok(robroz_contract::BroRuntime {
-            bot_id: bot_id.to_string(),
-            isolation,
+        let accept = self
+            .bro_delegation_settings
+            .lock()
+            .expect("fake bro_delegation_settings lock")
+            .get(bot_id)
+            .copied()
+            .unwrap_or(false);
+        Ok(robroz_contract::BroRuntimeSettings {
+            runtime: robroz_contract::BroRuntime {
+                bot_id: bot_id.to_string(),
+                isolation,
+            },
+            accept_delegations_from_others: Some(accept),
         })
     }
 
@@ -4514,6 +4670,72 @@ impl CardApi for FakeApi {
             bot_id: bot_id.to_string(),
             isolation: body.isolation,
         })
+    }
+
+    fn patch_bro_delegation_settings(
+        &self,
+        bot_id: &str,
+        body: &robroz_contract::PatchBroDelegationSettings,
+    ) -> Result<robroz_contract::BroDelegationSettings, ApiError> {
+        let bros = self.bros.lock().expect("fake bros lock");
+        let bro = bros
+            .iter()
+            .find(|b| b.id == bot_id)
+            .ok_or_else(|| ApiError::NotFound(copy_for_code("bro_not_found")))?;
+        if bro.owner_user_id.as_deref() != Some(FAKE_ME_ID) {
+            return Err(ApiError::NotBroOwner { owner: None });
+        }
+        drop(bros);
+        self.bro_delegation_settings
+            .lock()
+            .expect("fake bro_delegation_settings lock")
+            .insert(bot_id.to_string(), body.accept_delegations_from_others);
+        Ok(robroz_contract::BroDelegationSettings {
+            bot_id: bot_id.to_string(),
+            accept_delegations_from_others: body.accept_delegations_from_others,
+        })
+    }
+
+    fn list_task_delegations(
+        &self,
+        task_id: &str,
+    ) -> Result<robroz_contract::Delegations, ApiError> {
+        let list = self
+            .delegations
+            .lock()
+            .expect("fake delegations lock")
+            .iter()
+            .filter(|d| d.parent_task_id == task_id)
+            .cloned()
+            .collect();
+        Ok(robroz_contract::Delegations { delegations: list })
+    }
+
+    fn create_task_delegation(
+        &self,
+        task_id: &str,
+        body: &robroz_contract::CreateDelegation,
+    ) -> Result<robroz_contract::Delegation, ApiError> {
+        if body.prompt.chars().count() > robroz_contract::DELEGATION_PROMPT_MAX {
+            return Err(ApiError::DelegationPromptTooLong);
+        }
+        let mut list = self.delegations.lock().expect("fake delegations lock");
+        let child_id = format!("t-del-{}", list.len() + 1);
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let d = robroz_contract::Delegation {
+            id: format!("delegation:{child_id}"),
+            parent_task_id: task_id.to_string(),
+            from_bot_id: "bot-ada".to_string(),
+            to_bot_id: body.to_bot_id.clone(),
+            task_id: child_id,
+            state: robroz_contract::TaskState::Queued,
+            brief: robroz_contract::delegation_brief(&body.prompt),
+            depth: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        list.push(d.clone());
+        Ok(d)
     }
 
     fn list_users(&self) -> Result<robroz_contract::Users, ApiError> {
@@ -6920,7 +7142,7 @@ mod wave4_tests {
         ];
         let api = FakeApi::new(vec![]).with_chats(vec![], bros);
         assert_eq!(
-            api.get_bro_runtime("bot-ada").unwrap().isolation,
+            api.get_bro_runtime("bot-ada").unwrap().runtime.isolation,
             RuntimeIsolation::GroupShared
         );
         let updated = api
@@ -7204,7 +7426,7 @@ mod wave4_tests {
 
         // --- P4-3: Bro runtime isolation ---
         let rt0 = owner_api.get_bro_runtime(&bot_id).expect("GET bro runtime");
-        assert_eq!(rt0.isolation, RuntimeIsolation::GroupShared);
+        assert_eq!(rt0.runtime.isolation, RuntimeIsolation::GroupShared);
 
         let rt1 = owner_api
             .patch_bro_runtime(
@@ -7645,5 +7867,165 @@ mod wave4_tests {
 
         // 6. Delete original bro cleanly.
         api.delete_bro(&bro.id).expect("delete bro");
+    }
+    #[test]
+    fn v0413_coded_errors_map_without_raw_host_text() {
+        let _zh = robroz_ui::i18n::scoped(robroz_ui::i18n::Locale::Zh);
+        let cases = [
+            (
+                r#"{"code":"delegation_not_accepted","error":"raw backend msg","requestId":"req-secret-1"}"#,
+                ApiError::DelegationNotAccepted,
+            ),
+            (
+                r#"{"code":"delegation_cycle","error":"raw backend msg","requestId":"req-secret-2"}"#,
+                ApiError::DelegationCycle,
+            ),
+            (
+                r#"{"code":"delegation_limit_reached","error":"raw backend msg","requestId":"req-secret-3"}"#,
+                ApiError::DelegationLimitReached,
+            ),
+            (
+                r#"{"code":"delegation_depth_exceeded","error":"raw backend msg","requestId":"req-secret-4"}"#,
+                ApiError::DelegationDepthExceeded,
+            ),
+            (
+                r#"{"code":"delegation_prompt_too_long","error":"raw backend msg","requestId":"req-secret-5"}"#,
+                ApiError::DelegationPromptTooLong,
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(coded_error(raw), Some(expected.clone()), "raw={raw}");
+            let reason = expected.reason();
+            assert!(!reason.is_empty());
+            assert!(!reason.contains("raw backend msg"));
+            assert!(!reason.contains("req-secret"));
+        }
+
+        // 403 approval_forbidden for delegated child task approval card (A's owner vs B's owner).
+        let forb = coded_error(
+            r#"{"error":"raw secret","code":"approval_forbidden","reason":"not_owner","ownerName":"B的主人","message":"raw msg","requestId":"req-999"}"#,
+        );
+        assert_eq!(
+            forb,
+            Some(ApiError::NotApprovalOwner {
+                owner: Some("B的主人".into())
+            })
+        );
+        let reason = forb.unwrap().reason();
+        assert!(!reason.contains("raw secret"));
+        assert!(!reason.contains("req-999"));
+    }
+
+    #[test]
+    fn v0413_thread_events_decode_per_event_skips_unknown_kinds() {
+        let body = r#"{
+            "groupId": "g-1",
+            "rootMessage": {
+                "id": "m-root",
+                "kind": "text",
+                "body": "Root",
+                "createdAt": "2026-12-30T01:00:00Z"
+            },
+            "events": [
+                {"type":"message","id":"m-1","kind":"text","body":"before","createdAt":"2026-12-30T01:00:01Z"},
+                {"type":"future_event_v99","id":"f-1","payload":123},
+                {"type":"delegation","id":"delegation:t2","parentTaskId":"t1","fromBotId":"b1","toBotId":"b2","taskId":"t2","state":"running","brief":"check"},
+                {"type":"message","id":"bad-missing-fields"},
+                {"type":"message","id":"m-2","kind":"text","body":"after","createdAt":"2026-12-30T01:00:02Z"}
+            ],
+            "replyCount": 2,
+            "nextCursor": "cur-2"
+        }"#;
+        let page = decode_thread_events(body).expect("per-event decode succeeds");
+        assert_eq!(page.group_id, "g-1");
+        assert_eq!(page.root_message.id, "m-root");
+        assert_eq!(page.reply_count, 2);
+        assert_eq!(page.next_cursor.as_deref(), Some("cur-2"));
+        assert_eq!(page.events.len(), 2, "unknown and malformed events skipped");
+        let ids: Vec<&str> = page
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                robroz_contract::Event::Message { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["m-1", "m-2"]);
+
+        // Invalid top-level envelope still errors.
+        assert!(matches!(
+            decode_thread_events("{not json"),
+            Err(ApiError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn v0413_fake_api_delegation_settings_owner_only() {
+        let bros = vec![
+            Bro {
+                id: "bot-ada".into(),
+                name: "Ada".into(),
+                dm_group_id: Some("dm-ada".into()),
+                avatar: None,
+                owner_user_id: Some(FAKE_ME_ID.into()),
+            },
+            Bro {
+                id: "bot-bea".into(),
+                name: "Bea".into(),
+                dm_group_id: Some("dm-bea".into()),
+                avatar: None,
+                owner_user_id: Some("u-other".into()),
+            },
+        ];
+        let api = FakeApi::new(vec![]).with_chats(vec![], bros);
+        assert!(!api
+            .get_bro_runtime("bot-ada")
+            .unwrap()
+            .accepts_delegations_from_others());
+        let saved = api
+            .patch_bro_delegation_settings(
+                "bot-ada",
+                &robroz_contract::PatchBroDelegationSettings {
+                    accept_delegations_from_others: true,
+                },
+            )
+            .unwrap();
+        assert!(saved.accept_delegations_from_others);
+        assert!(api
+            .get_bro_runtime("bot-ada")
+            .unwrap()
+            .accepts_delegations_from_others());
+
+        // Non-owner PATCH -> 403 not_bro_owner.
+        let err = api.patch_bro_delegation_settings(
+            "bot-bea",
+            &robroz_contract::PatchBroDelegationSettings {
+                accept_delegations_from_others: true,
+            },
+        );
+        assert!(matches!(err, Err(ApiError::NotBroOwner { .. })));
+
+        // Create & list task delegations + prompt length check.
+        let created = api
+            .create_task_delegation(
+                "t-parent",
+                &robroz_contract::CreateDelegation {
+                    to_bot_id: "bot-bea".into(),
+                    prompt: "Check logs".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(created.parent_task_id, "t-parent");
+        assert_eq!(created.to_bot_id, "bot-bea");
+        let listed = api.list_task_delegations("t-parent").unwrap();
+        assert_eq!(listed.delegations.len(), 1);
+        let too_long = api.create_task_delegation(
+            "t-parent",
+            &robroz_contract::CreateDelegation {
+                to_bot_id: "bot-bea".into(),
+                prompt: "x".repeat(robroz_contract::DELEGATION_PROMPT_MAX + 1),
+            },
+        );
+        assert_eq!(too_long, Err(ApiError::DelegationPromptTooLong));
     }
 }

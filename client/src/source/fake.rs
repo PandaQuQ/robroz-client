@@ -9,7 +9,7 @@ use robroz_ui::cards::{
     ActionKind, ApprovalCard, ApprovalState, Card, DraftCard, DraftChannel, DraftState,
 };
 
-use super::{EventSource, GroupCard, GroupEvent, GroupTab, SourceError};
+use super::{EventSource, GroupCard, GroupDelegation, GroupEvent, GroupTab, SourceError};
 
 /// Scripted events, released one step per `poll`. No network.
 pub struct FakeSource {
@@ -17,6 +17,8 @@ pub struct FakeSource {
     steps: Vec<Vec<GroupEvent>>,
     /// Approval/draft cards released with step `.0`.
     cards: Vec<(usize, GroupCard)>,
+    /// `contract-v0.4.13` delegation events released with step `.0`.
+    delegations: Vec<(usize, GroupDelegation)>,
     next: usize,
 }
 
@@ -320,10 +322,58 @@ impl FakeSource {
                 },
             ),
         ];
+        let delegations = vec![
+            (
+                2,
+                GroupDelegation {
+                    group_id: SITE.into(),
+                    event: robroz_contract::DelegationEvent::Delegation {
+                        id: "delegation:t-copy".into(),
+                        parent_task_id: "t-hero".into(),
+                        from_bot_id: "bot-ada".into(),
+                        to_bot_id: "bot-bea".into(),
+                        task_id: "t-copy".into(),
+                        state: TaskState::Queued,
+                        brief: "核对品牌手册并输出首页副标题文案".into(),
+                    },
+                },
+            ),
+            (
+                4,
+                GroupDelegation {
+                    group_id: SITE.into(),
+                    event: robroz_contract::DelegationEvent::Delegation {
+                        id: "delegation:t-copy".into(),
+                        parent_task_id: "t-hero".into(),
+                        from_bot_id: "bot-ada".into(),
+                        to_bot_id: "bot-bea".into(),
+                        task_id: "t-copy".into(),
+                        state: TaskState::Blocked,
+                        brief: "核对品牌手册并输出首页副标题文案".into(),
+                    },
+                },
+            ),
+            (
+                5,
+                GroupDelegation {
+                    group_id: SITE.into(),
+                    event: robroz_contract::DelegationEvent::Delegation {
+                        id: "delegation:t-hero-assets".into(),
+                        parent_task_id: "t-hero".into(),
+                        from_bot_id: "bot-ada".into(),
+                        to_bot_id: "bot-cy".into(),
+                        task_id: "t-hero-assets".into(),
+                        state: TaskState::Done,
+                        brief: "导出移动端 2x / 3x 透明 PNG 图标".into(),
+                    },
+                },
+            ),
+        ];
         Self {
             groups,
             steps,
             cards,
+            delegations,
             next: 0,
         }
     }
@@ -340,6 +390,7 @@ impl FakeSource {
             groups,
             steps,
             cards,
+            delegations: Vec::new(),
             next: 0,
         }
     }
@@ -382,6 +433,20 @@ impl EventSource for FakeSource {
             .collect();
         // Release each card once.
         self.cards.retain(|(step, _)| *step != released);
+        out
+    }
+
+    fn poll_delegations(&mut self) -> Vec<GroupDelegation> {
+        let Some(released) = self.next.checked_sub(1) else {
+            return Vec::new();
+        };
+        let out = self
+            .delegations
+            .iter()
+            .filter(|(step, _)| *step == released)
+            .map(|(_, d)| d.clone())
+            .collect();
+        self.delegations.retain(|(step, _)| *step != released);
         out
     }
 

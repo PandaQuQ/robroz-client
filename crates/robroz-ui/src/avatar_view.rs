@@ -527,6 +527,143 @@ fn back_head<'a>(t: &Skin, title: String, on: Action) -> Element<'a, Action> {
 
 /// Wave 5 P4-3: Per-bot runtime isolation card.
 /// - Owner: interactive 2-option radio group (`group_shared` / `per_bot`).
+
+/// Owner-only toggle for `acceptDelegationsFromOthers` (`contract-v0.4.13`).
+fn bro_delegation_card<'a>(
+    t: &Skin,
+    bot_id: &'a str,
+    runtime: &'a crate::cards::v048::BroRuntimeState,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let warn_col = match t.mode {
+        Mode::Light => color(t.palette.accent_pressed),
+        Mode::Dark => color(t.status.blocked),
+    };
+    let on = runtime.accept_delegations_from_others;
+
+    let mut header = row![text(Key::BroDelegationTitle)
+        .size(14)
+        .font(bold())
+        .color(color(t.palette.text))]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    if runtime.delegation_saving {
+        header = header.push(space::horizontal()).push(
+            text(Key::BroRuntimeSaving)
+                .size(12)
+                .color(color(t.palette.text3)),
+        );
+    } else if runtime.delegation_saved {
+        header = header.push(space::horizontal()).push(
+            text(Key::BroRuntimeSaved)
+                .size(12)
+                .color(color(t.status.done)),
+        );
+    }
+
+    let badge_text = if on {
+        Key::BroDelegationOn
+    } else {
+        Key::BroDelegationOff
+    };
+    let badge_fg = if on {
+        color(t.palette.accent_strong)
+    } else {
+        color(t.palette.text2)
+    };
+    let border_col = if on {
+        t_copy.palette.accent_strong
+    } else {
+        t_copy.palette.border
+    };
+    let fill_col = if on {
+        t_copy.palette.control_checked
+    } else {
+        t_copy.palette.window
+    };
+
+    let row_body = row![
+        container(crate::view::radio_dot(t_copy, on)).padding(Padding {
+            top: 2.0,
+            ..Padding::ZERO
+        }),
+        text(Key::BroDelegationToggleLabel)
+            .size(13)
+            .font(if on { bold() } else { iced::Font::DEFAULT })
+            .color(color(t.palette.text))
+            .width(Fill),
+        text(badge_text)
+            .size(12)
+            .font(bold())
+            .color(badge_fg)
+            .wrapping(iced::widget::text::Wrapping::None),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut toggle_btn = button(
+        container(row_body)
+            .width(Fill)
+            .padding(Padding::from([9.0, 11.0])),
+    )
+    .padding(0)
+    .width(Fill)
+    .style(move |_, st| {
+        let bg = match st {
+            button::Status::Hovered if !on => t_copy.palette.control_hover,
+            _ => fill_col,
+        };
+        button::Style {
+            background: Some(color(bg).into()),
+            text_color: color(t_copy.palette.text),
+            border: Border {
+                color: color(border_col),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            shadow: IcedShadow::default(),
+            snap: false,
+        }
+    });
+    if !runtime.delegation_saving {
+        toggle_btn = toggle_btn.on_press(Action::BroDelegationToggle {
+            bot_id: bot_id.to_string(),
+            accept: !on,
+        });
+    }
+
+    let mut col = column![
+        header,
+        toggle_btn,
+        text(Key::BroDelegationNote)
+            .size(11.5)
+            .color(color(t.palette.text3)),
+    ]
+    .spacing(10)
+    .width(Fill);
+
+    if let Some(err) = runtime.delegation_error.as_deref() {
+        col = col.push(text(err.to_string()).size(12).font(bold()).color(warn_col));
+    }
+
+    container(col)
+        .width(Fill)
+        .padding(Padding::from([14.0, 16.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: color(t_copy.palette.border2),
+                width: 1.0,
+                radius: t_copy.radii.card.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// - Non-owner: read-only display ONLY — never renders a switch control.
 fn bro_runtime_card<'a>(
     t: &Skin,
@@ -1055,6 +1192,23 @@ pub fn bro_profile_page<'a>(
                 bottom: if is_owner { 0.0 } else { h::PROFILE_SIDE },
             }),
         );
+        if is_owner {
+            col = col.push(
+                container(
+                    container(bro_delegation_card(t, bot_id, rt))
+                        .width(Fill)
+                        .max_width(h::PROFILE_CARD_MAX),
+                )
+                .width(Fill)
+                .center_x(Fill)
+                .padding(Padding {
+                    top: 12.0,
+                    left: h::PROFILE_SIDE,
+                    right: h::PROFILE_SIDE,
+                    bottom: 0.0,
+                }),
+            );
+        }
     }
 
     // Owner-only management controls (hidden completely for non-owners).
