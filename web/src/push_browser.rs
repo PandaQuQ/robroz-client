@@ -76,7 +76,11 @@ pub fn browser_env() -> BrowserEnv {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_env() -> BrowserEnv {
-    let _ = (is_ios("", "", 0), push_support(false, false, false), parse_permission(""));
+    let _ = (
+        is_ios("", "", 0),
+        push_support(false, false, false),
+        parse_permission(""),
+    );
     BrowserEnv {
         support: PushSupport::Unsupported,
         permission: Permission::Default,
@@ -146,11 +150,14 @@ mod browser {
     use wasm_bindgen_futures::JsFuture;
 
     fn promise(v: JsValue) -> Result<js_sys::Promise, PushFailure> {
-        v.dyn_into::<js_sys::Promise>().map_err(|_| PushFailure::Browser)
+        v.dyn_into::<js_sys::Promise>()
+            .map_err(|_| PushFailure::Browser)
     }
 
     async fn await_js(v: JsValue) -> Result<JsValue, PushFailure> {
-        JsFuture::from(promise(v)?).await.map_err(|_| PushFailure::Browser)
+        JsFuture::from(promise(v)?)
+            .await
+            .map_err(|_| PushFailure::Browser)
     }
 
     fn call(obj: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, PushFailure> {
@@ -187,7 +194,7 @@ mod browser {
         let win = web_sys::window().ok_or(PushFailure::Browser)?;
         let nav: JsValue = win.navigator().into();
         let sw = get(&nav, "serviceWorker");
-        let reg = await_js(call(&sw, "ready", &[])?).await?;
+        let reg = await_js(super::get(&sw, "ready")).await?;
         Ok(reg)
     }
 
@@ -267,7 +274,10 @@ mod browser {
         let info: PushSubscriptionInfo =
             serde_json::from_str(&text).map_err(|_| PushFailure::Rejected)?;
         let endpoint = get(&sub, "endpoint").as_string().unwrap_or_default();
-        Ok(Enabled { id: info.id, endpoint })
+        Ok(Enabled {
+            id: info.id,
+            endpoint,
+        })
     }
 
     /// Turn push off on this device: unsubscribe in the browser and delete the
@@ -342,7 +352,10 @@ pub async fn register_current(api: &WebApi) -> Result<Option<Enabled>, PushFailu
         .map_err(|e| failure_of(&e))?;
     let info: PushSubscriptionInfo =
         serde_json::from_str(&text).map_err(|_| PushFailure::Rejected)?;
-    Ok(Some(Enabled { id: info.id, endpoint }))
+    Ok(Some(Enabled {
+        id: info.id,
+        endpoint,
+    }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

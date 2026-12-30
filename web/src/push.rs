@@ -193,7 +193,10 @@ pub fn parse_deep_link(search: &str) -> Option<DeepLink> {
             _ => {}
         }
     }
-    group.map(|group_id| DeepLink { group_id, event_id: event })
+    group.map(|group_id| DeepLink {
+        group_id,
+        event_id: event,
+    })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -270,8 +273,16 @@ mod tests {
     fn every_kind_has_text() {
         for (code, zh, en) in [
             ("approval_needed", "需要你审批", "Needs your approval"),
-            ("delegation_approval", "委派任务需要你审批", "Delegated task needs your approval"),
-            ("option_board", "选项板等待你选择", "Option board waiting for your choice"),
+            (
+                "delegation_approval",
+                "委派任务需要你审批",
+                "Delegated task needs your approval",
+            ),
+            (
+                "option_board",
+                "选项板等待你选择",
+                "Option board waiting for your choice",
+            ),
             ("delivery", "有新的回复", "New reply"),
         ] {
             let k = parse_kind(code).unwrap();
@@ -300,7 +311,6 @@ mod tests {
         assert!(parse_deep_link("?group=bad%20id").is_none());
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Push settings: environment decision, subscription API and error mapping.
@@ -442,14 +452,36 @@ mod settings_tests {
 
     #[test]
     fn ios_hint_decision() {
-        assert!(is_ios("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", "iPhone", 5));
-        assert!(is_ios("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 5));
-        assert!(!is_ios("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 0));
-        assert!(!is_ios("Mozilla/5.0 (Linux; Android 14)", "Linux armv8l", 5));
+        assert!(is_ios(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+            "iPhone",
+            5
+        ));
+        assert!(is_ios(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)",
+            "MacIntel",
+            5
+        ));
+        assert!(!is_ios(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)",
+            "MacIntel",
+            0
+        ));
+        assert!(!is_ios(
+            "Mozilla/5.0 (Linux; Android 14)",
+            "Linux armv8l",
+            5
+        ));
 
         // iOS Safari tab: hint, even if PushManager is missing there.
-        assert_eq!(push_support(true, false, false), PushSupport::IosNeedsInstall);
-        assert_eq!(push_support(true, false, true), PushSupport::IosNeedsInstall);
+        assert_eq!(
+            push_support(true, false, false),
+            PushSupport::IosNeedsInstall
+        );
+        assert_eq!(
+            push_support(true, false, true),
+            PushSupport::IosNeedsInstall
+        );
         // Installed to the home screen.
         assert_eq!(push_support(true, true, true), PushSupport::Supported);
         assert_eq!(push_support(true, true, false), PushSupport::Unsupported);
@@ -460,15 +492,40 @@ mod settings_tests {
 
     #[test]
     fn subscription_error_mapping() {
-        assert_eq!(map_subscription_error(Some(401), Some("token_rejected")), PushFailure::SignedOut);
-        assert_eq!(map_subscription_error(Some(403), Some("push_user_record_missing")), PushFailure::NoUserRecord);
-        assert_eq!(map_subscription_error(Some(409), Some("push_subscription_conflict")), PushFailure::OwnedByOtherUser);
-        assert_eq!(map_subscription_error(Some(409), Some("push_subscription_limit_reached")), PushFailure::LimitReached);
-        assert_eq!(map_subscription_error(Some(404), Some("push_subscription_not_found")), PushFailure::NotFound);
-        assert_eq!(map_subscription_error(Some(400), Some("push_keys_invalid")), PushFailure::Rejected);
-        assert_eq!(map_subscription_error(Some(500), None), PushFailure::Rejected);
+        assert_eq!(
+            map_subscription_error(Some(401), Some("token_rejected")),
+            PushFailure::SignedOut
+        );
+        assert_eq!(
+            map_subscription_error(Some(403), Some("push_user_record_missing")),
+            PushFailure::NoUserRecord
+        );
+        assert_eq!(
+            map_subscription_error(Some(409), Some("push_subscription_conflict")),
+            PushFailure::OwnedByOtherUser
+        );
+        assert_eq!(
+            map_subscription_error(Some(409), Some("push_subscription_limit_reached")),
+            PushFailure::LimitReached
+        );
+        assert_eq!(
+            map_subscription_error(Some(404), Some("push_subscription_not_found")),
+            PushFailure::NotFound
+        );
+        assert_eq!(
+            map_subscription_error(Some(400), Some("push_keys_invalid")),
+            PushFailure::Rejected
+        );
+        assert_eq!(
+            map_subscription_error(Some(500), None),
+            PushFailure::Rejected
+        );
         assert_eq!(map_subscription_error(None, None), PushFailure::Network);
-        for f in [PushFailure::SignedOut, PushFailure::Rejected, PushFailure::Network] {
+        for f in [
+            PushFailure::SignedOut,
+            PushFailure::Rejected,
+            PushFailure::Network,
+        ] {
             assert!(!f.text(true).contains('_'));
             assert!(!f.text(false).contains("requestId"));
         }

@@ -380,6 +380,12 @@ impl WebApi {
         decode_events_lenient(&body)
     }
 
+    pub async fn get_events_with_threads(&self, group_id: &str) -> Result<Vec<Event>, ApiError> {
+        let path = format!("/api/groups/{group_id}/events?includeThreadReplies=true");
+        let body = self.request_text("GET", &path, None).await?;
+        decode_events_lenient(&body)
+    }
+
     pub async fn say(&self, group_id: &str, text: &str) -> Result<Said, ApiError> {
         let path = format!("/api/groups/{group_id}/say");
         let payload = serde_json::json!({ "body": text }).to_string();
@@ -516,7 +522,8 @@ impl WebApi {
         text: &str,
     ) -> Result<Said, ApiError> {
         let path = format!("/api/groups/{group_id}/say");
-        let payload = serde_json::json!({ "body": text, "threadRootId": root_message_id }).to_string();
+        let payload =
+            serde_json::json!({ "body": text, "threadRootId": root_message_id }).to_string();
         let body = self.request_text("POST", &path, Some(&payload)).await?;
         serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))
     }

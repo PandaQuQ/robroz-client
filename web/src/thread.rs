@@ -42,7 +42,7 @@ pub fn route_event(event: &Event) -> ThreadRoute {
 }
 
 /// Route a deep-linked event id using the group's loaded events.
-/// A root message opens its own thread; a reply opens its root's thread.
+/// A root message with replies opens its own thread; a reply opens its root's thread.
 /// Unknown ids stay on the timeline.
 pub fn route_deep_link_event(events: &[Event], event_id_wanted: &str) -> ThreadRoute {
     for event in events {
@@ -50,7 +50,8 @@ pub fn route_deep_link_event(events: &[Event], event_id_wanted: &str) -> ThreadR
             return match route_event(event) {
                 ThreadRoute::Thread(root) => ThreadRoute::Thread(root),
                 ThreadRoute::Timeline => {
-                    if matches!(event, Event::Message { .. }) {
+                    if matches!(event, Event::Message { thread_reply_count: Some(n), .. } if *n > 0)
+                    {
                         ThreadRoute::Thread(event_id_wanted.to_owned())
                     } else {
                         ThreadRoute::Timeline
@@ -74,7 +75,13 @@ pub fn reply_count(event: &Event) -> Option<(String, u32, Option<String>)> {
         } => Some((
             id.clone(),
             thread_reply_count.unwrap_or(0),
-            thread_last_reply_at.clone(),
+            thread_last_reply_at.as_deref().map(|t| {
+                t.split('T')
+                    .nth(1)
+                    .and_then(|v| v.get(0..5))
+                    .unwrap_or(t)
+                    .to_owned()
+            }),
         )),
         _ => None,
     }
@@ -100,15 +107,31 @@ mod tests {
     #[test]
     fn replies_route_to_their_thread() {
         assert_eq!(route_event(&msg("m1", None)), ThreadRoute::Timeline);
-        assert_eq!(route_event(&msg("m2", Some("m1"))), ThreadRoute::Thread("m1".into()));
+        assert_eq!(
+            route_event(&msg("m2", Some("m1"))),
+            ThreadRoute::Thread("m1".into())
+        );
     }
 
     #[test]
     fn deep_link_event_routing() {
-        let events = vec![msg("m1", None), msg("m2", Some("m1"))];
-        assert_eq!(route_deep_link_event(&events, "m1"), ThreadRoute::Thread("m1".into()));
-        assert_eq!(route_deep_link_event(&events, "m2"), ThreadRoute::Thread("m1".into()));
-        assert_eq!(route_deep_link_event(&events, "missing"), ThreadRoute::Timeline);
+        let root = ev(
+            json!({"type":"message","id":"m1","kind":"text","body":"hi","createdAt":"2026-12-30T05:00:00Z","threadReplyCount":1}),
+        );
+        let events = vec![root, msg("m2", Some("m1")), msg("m3", None)];
+        assert_eq!(
+            route_deep_link_event(&events, "m1"),
+            ThreadRoute::Thread("m1".into())
+        );
+        assert_eq!(route_deep_link_event(&events, "m3"), ThreadRoute::Timeline);
+        assert_eq!(
+            route_deep_link_event(&events, "m2"),
+            ThreadRoute::Thread("m1".into())
+        );
+        assert_eq!(
+            route_deep_link_event(&events, "missing"),
+            ThreadRoute::Timeline
+        );
     }
 
     #[test]

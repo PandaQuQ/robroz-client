@@ -2,10 +2,10 @@
 
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Background, Border, Element, Fill, Length, Padding};
+use robroz_contract::v0415::PushSubscriptionInfo;
 use robroz_ui::i18n::Locale;
 use robroz_ui::view::color;
 use robroz_ui::Skin;
-use robroz_contract::v0415::PushSubscriptionInfo;
 
 use crate::app::{App, Message};
 use crate::push::{Permission, PushFailure, PushSupport};
@@ -25,7 +25,11 @@ pub struct PushSettings {
 }
 
 pub fn settings_label(locale: Locale) -> &'static str {
-    if locale == Locale::Zh { "设置" } else { "Settings" }
+    if locale == Locale::Zh {
+        "设置"
+    } else {
+        "Settings"
+    }
 }
 
 fn zh(locale: Locale) -> bool {
@@ -61,22 +65,30 @@ impl App {
 
         if self.demo_mode {
             body = body.push(
-                text(if zh { "演示模式不会登记通知" } else { "Demo mode does not register notifications" })
-                    .size(13)
-                    .color(color(t.palette.text2)),
+                text(if zh {
+                    "演示模式不会登记通知"
+                } else {
+                    "Demo mode does not register notifications"
+                })
+                .size(13)
+                .color(color(t.palette.text2)),
             );
         }
 
-        let page = container(scrollable(container(body).padding(Padding::from([20, 16])).center_x(Fill)))
-            .width(Fill)
-            .height(Fill)
-            .style({
-                let bg = color(t.palette.window);
-                move |_| container::Style {
-                    background: Some(Background::Color(bg)),
-                    ..Default::default()
-                }
-            });
+        let page = container(scrollable(
+            container(body)
+                .padding(Padding::from([20, 16]))
+                .center_x(Fill),
+        ))
+        .width(Fill)
+        .height(Fill)
+        .style({
+            let bg = color(t.palette.window);
+            move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                ..Default::default()
+            }
+        });
         page.into()
     }
 
@@ -112,11 +124,19 @@ impl App {
             }
             PushSupport::Supported => {
                 let label = column![
-                    text(if zh { "在此设备上开启通知" } else { "Notifications on this device" })
-                        .size(15)
-                        .color(color(t.palette.text)),
+                    text(if zh {
+                        "在此设备上开启通知"
+                    } else {
+                        "Notifications on this device"
+                    })
+                    .size(15)
+                    .color(color(t.palette.text)),
                     text(if p.subscribed {
-                        if zh { "已开启" } else { "On" }
+                        if zh {
+                            "已开启"
+                        } else {
+                            "On"
+                        }
                     } else if zh {
                         "已关闭"
                     } else {
@@ -149,28 +169,42 @@ impl App {
 
         if let Some(err) = p.error {
             card = card.push(
-                container(text(err.text(zh)).size(13).color(color(robroz_ui::theme::DANGER)))
-                    .padding(Padding::from([0, 16]))
-                    .padding(Padding { bottom: 12.0, ..Padding::ZERO })
+                container(text(err.text(zh)).size(13).color(danger(t)))
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 16.0,
+                        bottom: 12.0,
+                        left: 16.0,
+                    })
                     .width(Fill),
             );
         }
 
-        let mut col = column![title, card_box(t, card.into())].spacing(8).width(Fill);
+        let mut col = column![title, card_box(t, card.into())]
+            .spacing(8)
+            .width(Fill);
 
         if support != PushSupport::IosNeedsInstall {
             col = col.push(space::vertical().height(Length::Fixed(8.0)));
             col = col.push(
-                text(if zh { "已登记的设备" } else { "Registered devices" })
-                    .size(13)
-                    .color(color(t.palette.text2)),
+                text(if zh {
+                    "已登记的设备"
+                } else {
+                    "Registered devices"
+                })
+                .size(13)
+                .color(color(t.palette.text2)),
             );
             let mut list = column![].width(Fill);
             if p.devices.is_empty() {
                 list = list.push(note_row(
                     t,
                     if p.loading {
-                        if zh { "正在加载…" } else { "Loading…" }
+                        if zh {
+                            "正在加载…"
+                        } else {
+                            "Loading…"
+                        }
                     } else if zh {
                         "还没有登记的设备"
                     } else {
@@ -183,20 +217,30 @@ impl App {
                     list = list.push(divider(t));
                 }
                 let current = p.current_id.as_deref() == Some(d.id.as_str());
-                let mut name = row![text(d.endpoint_host.clone()).size(15).color(color(t.palette.text))]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
+                let mut name = row![text(d.endpoint_host.clone())
+                    .size(15)
+                    .color(color(t.palette.text))]
+                .spacing(8)
+                .align_y(Alignment::Center);
                 if current {
                     name = name.push(
-                        container(text(if zh { "此设备" } else { "This device" }).size(11).color(color(t.palette.accent)))
-                            .padding(Padding::from([2, 6]))
-                            .style({
-                                let b = color(t.palette.accent);
-                                move |_| container::Style {
-                                    border: Border { color: b, width: 1.0, radius: 6.0.into() },
-                                    ..Default::default()
-                                }
-                            }),
+                        container(
+                            text(if zh { "此设备" } else { "This device" })
+                                .size(11)
+                                .color(color(t.palette.accent)),
+                        )
+                        .padding(Padding::from([2, 6]))
+                        .style({
+                            let b = color(t.palette.accent);
+                            move |_| container::Style {
+                                border: Border {
+                                    color: b,
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        }),
                     );
                 }
                 let info = column![
@@ -215,7 +259,7 @@ impl App {
                 let remove = button(
                     text(if zh { "移除" } else { "Remove" })
                         .size(13)
-                        .color(color(robroz_ui::theme::DANGER)),
+                        .color(danger(t)),
                 )
                 .padding(Padding::from([6, 10]))
                 .style(crate::app::flat_btn_public(t))
@@ -247,7 +291,11 @@ fn card_box<'a>(t: &Skin, inner: Element<'a, Message>) -> Element<'a, Message> {
         .width(Fill)
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
-            border: Border { color: border, width: 1.0, radius: radius.into() },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius.into(),
+            },
             ..Default::default()
         })
         .into()
@@ -277,7 +325,7 @@ fn switch<'a>(t: &Skin, on: bool, enabled: bool) -> Element<'a, Message> {
     let track_color = if on {
         color(t.palette.accent)
     } else {
-        color(t.palette.border)
+        color(t.palette.text3)
     };
     let track = container(knob)
         .width(Length::Fixed(w))
@@ -295,4 +343,13 @@ fn switch<'a>(t: &Skin, on: bool, enabled: bool) -> Element<'a, Message> {
         .style(|_, _| button::Style::default())
         .on_press_maybe(enabled.then_some(Message::PushToggle))
         .into()
+}
+
+/// Error and remove text with at least 4.5:1 contrast on the surface.
+fn danger(t: &Skin) -> iced::Color {
+    if t.palette.surface[0] < 128 {
+        iced::Color::from_rgb8(0xff, 0x9b, 0x8f)
+    } else {
+        iced::Color::from_rgb8(0xa8, 0x32, 0x27)
+    }
 }

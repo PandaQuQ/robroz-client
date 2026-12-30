@@ -126,6 +126,7 @@ pub enum Message {
         Result<crate::protocol::WebThreadPage, ApiError>,
     ),
     ThreadReplied(String, String, Result<(), ApiError>),
+    DeepLinkEvents(String, String, Result<Vec<Event>, ApiError>),
     Ime(ImeBridgeEvent),
 }
 
@@ -416,6 +417,18 @@ impl App {
                 }
                 _ => None,
             })
+            .chain(
+                self.thread
+                    .iter()
+                    .flat_map(|d| d.components.iter())
+                    .filter_map(|c| {
+                        if matches!(c.body, ComponentBody::OptionBoard { .. }) {
+                            Some((c.id.clone(), c.bot_id.clone()))
+                        } else {
+                            None
+                        }
+                    }),
+            )
             .collect();
         for (id, bot_id) in cards {
             let owner = self
@@ -486,11 +499,8 @@ impl App {
         Subscription::batch([resize, sse, ime_sub, sw_messages()])
     }
 
-
     fn store_push_device_id(&mut self, id: &str) {
-        let _ = self
-            .local_store
-            .set(crate::push_browser::KEY_PUSH_ID, id);
+        let _ = self.local_store.set(crate::push_browser::KEY_PUSH_ID, id);
         self.push.current_id = Some(id.to_owned());
     }
 
@@ -541,7 +551,6 @@ impl App {
         )
     }
 
-
     fn open_thread(&mut self, root: String) -> Task<Message> {
         let Some(group_id) = self.active_group.clone() else {
             return Task::none();
@@ -550,8 +559,7 @@ impl App {
             return Task::none();
         }
         self.thread = Some(robroz_ui::cards::threads::ThreadDrawer::open(
-            group_id,
-            root,
+            group_id, root,
         ));
         self.reload_thread()
     }
@@ -581,7 +589,9 @@ impl App {
 
     fn thread_action(&mut self, action: &Action) -> Option<Task<Message>> {
         match action {
-            Action::ThreadOpen { root_message_id } => Some(self.open_thread(root_message_id.clone())),
+            Action::ThreadOpen { root_message_id } => {
+                Some(self.open_thread(root_message_id.clone()))
+            }
             Action::ThreadClose => {
                 self.thread = None;
                 Some(Task::none())
@@ -626,7 +636,6 @@ impl App {
         }
     }
 
-
     fn with_thread_entry<'a>(
         &'a self,
         t: &Skin,
@@ -645,12 +654,21 @@ impl App {
         let entry = view::thread_entry(t, id, count, last, false).map(Message::UiAction);
         column![bubble, entry]
             .spacing(4)
-            .align_x(if own { Alignment::End } else { Alignment::Start })
+            .align_x(if own {
+                Alignment::End
+            } else {
+                Alignment::Start
+            })
             .width(Fill)
             .into()
     }
 
-    fn view_thread_panel<'a>(&'a self, t: &Skin, narrow: bool, width: f32) -> Option<Element<'a, Message>> {
+    fn view_thread_panel<'a>(
+        &'a self,
+        t: &Skin,
+        narrow: bool,
+        width: f32,
+    ) -> Option<Element<'a, Message>> {
         let drawer = self.thread.as_ref()?;
         if self.active_group.as_deref() != Some(drawer.group_id.as_str()) {
             return None;
@@ -931,9 +949,10 @@ impl App {
                             .or_default()
                             .finish_err(status, code.as_deref());
                         if status == 409 {
-                            let in_thread = self.thread.as_ref().is_some_and(|d| {
-                                d.components.iter().any(|c| c.id == card)
-                            });
+                            let in_thread = self
+                                .thread
+                                .as_ref()
+                                .is_some_and(|d| d.components.iter().any(|c| c.id == card));
                             if in_thread {
                                 return self.reload_thread();
                             }
@@ -979,6 +998,23 @@ impl App {
                             crate::thread::route_deep_link_event(&events, &event)
                         {
                             return Task::batch([images, self.open_thread(root)]);
+                        }
+                        // Thread replies are omitted from the main timeline by default.
+                        if !events
+                            .iter()
+                            .any(|e| crate::thread::event_id(e) == Some(event.as_str()))
+                        {
+                            let api = self.api();
+                            let g = gid.clone();
+                            return Task::batch([
+                                images,
+                                Task::perform(
+                                    async move { api.get_events_with_threads(&g).await },
+                                    move |res| {
+                                        Message::DeepLinkEvents(gid.clone(), event.clone(), res)
+                                    },
+                                ),
+                            ]);
                         }
                     }
                 }
@@ -1149,7 +1185,8 @@ impl App {
                             let api = self.api();
                             return Task::perform(
                                 async move {
-                                    let _ = crate::push_browser::delete_subscription(&api, &old).await;
+                                    let _ =
+                                        crate::push_browser::delete_subscription(&api, &old).await;
                                 },
                                 |_| Message::PushNoop,
                             );
@@ -1179,7 +1216,20 @@ impl App {
                         "Couldn't load the thread. Try again.".to_owned()
                     }),
                 }
+                self.sync_board_owners();
                 self.load_component_images()
+            }
+            Message::DeepLinkEvents(gid, event, result) => {
+                if self.active_group.as_deref() == Some(gid.as_str()) {
+                    if let Ok(events) = result {
+                        if let crate::thread::ThreadRoute::Thread(root) =
+                            crate::thread::route_deep_link_event(&events, &event)
+                        {
+                            return self.open_thread(root);
+                        }
+                    }
+                }
+                Task::none()
             }
             Message::ThreadReplied(gid, root, result) => {
                 let Some(drawer) = self.thread.as_mut() else {
@@ -1224,6 +1274,20 @@ impl App {
                 Task::none()
             }
             Message::StreamEvent(StreamUpdate::Event(ev)) => {
+                if let crate::thread::ThreadRoute::Thread(root) = crate::thread::route_event(&ev) {
+                    if matches!(*ev, Event::Message { .. }) {
+                        if let Some(entry) = self.thread_roots.get_mut(&root) {
+                            entry.0 = entry.0.saturating_add(1);
+                        }
+                    }
+                    if self.thread.as_ref().is_some_and(|d| {
+                        d.root_message_id == root
+                            && self.active_group.as_deref() == Some(d.group_id.as_str())
+                    }) {
+                        return self.reload_thread();
+                    }
+                    return Task::none();
+                }
                 if let (Some(gid), Some(item)) =
                     (self.active_group.clone(), event_to_feed_item(&ev))
                 {
@@ -1322,6 +1386,11 @@ impl App {
                 if let FeedItem::Component(c) = item {
                     wanted.extend(c.images());
                 }
+            }
+        }
+        if let Some(drawer) = &self.thread {
+            for c in &drawer.components {
+                wanted.extend(c.images());
             }
         }
         for (image_id, url) in wanted {
@@ -1957,7 +2026,10 @@ impl App {
     ) -> Element<'a, Message> {
         match item {
             FeedItem::UserMessage {
-                id, text: body, time, ..
+                id,
+                text: body,
+                time,
+                ..
             } => {
                 let bubble = container(
                     column![
@@ -2248,51 +2320,55 @@ fn sw_messages() -> Subscription<Message> {
 
 #[cfg(target_arch = "wasm32")]
 fn sw_message_stream() -> impl futures::Stream<Item = Message> {
-    iced::stream::channel(8, async |mut output: futures::channel::mpsc::Sender<Message>| {
-        use futures::{SinkExt, StreamExt};
-        use wasm_bindgen::JsCast;
-        let Some(container) = web_sys::window()
-            .map(|w| w.navigator())
-            .and_then(|n| js_sys::Reflect::get(&n, &"serviceWorker".into()).ok())
-            .filter(|v| !v.is_undefined() && !v.is_null())
-        else {
-            return;
-        };
-        let Ok(target) = container.dyn_into::<web_sys::EventTarget>() else {
-            return;
-        };
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Message>();
-        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
-            move |ev: web_sys::MessageEvent| {
-                let data = ev.data();
-                let get = |k: &str| {
-                    js_sys::Reflect::get(&data, &k.into())
-                        .ok()
-                        .and_then(|v| v.as_string())
-                };
-                if get("type").as_deref() == Some("robroz-push-resubscribed") {
-                    let _ = tx.unbounded_send(Message::PushResync);
-                    return;
-                }
-                if get("type").as_deref() != Some("robroz-open") {
-                    return;
-                }
-                let Some(group_id) = get("groupId").filter(|g| crate::push::valid_push_id(g)) else {
-                    return;
-                };
-                let event_id = get("eventId").filter(|e| crate::push::valid_push_id(e));
-                let _ = tx.unbounded_send(Message::DeepLink(crate::push::DeepLink {
-                    group_id,
-                    event_id,
-                }));
-            },
-        );
-        let _ = target.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref());
-        cb.forget();
-        while let Some(msg) = rx.next().await {
-            let _ = output.send(msg).await;
-        }
-    })
+    iced::stream::channel(
+        8,
+        async |mut output: futures::channel::mpsc::Sender<Message>| {
+            use futures::{SinkExt, StreamExt};
+            use wasm_bindgen::JsCast;
+            let Some(container) = web_sys::window()
+                .map(|w| w.navigator())
+                .and_then(|n| js_sys::Reflect::get(&n, &"serviceWorker".into()).ok())
+                .filter(|v| !v.is_undefined() && !v.is_null())
+            else {
+                return;
+            };
+            let Ok(target) = container.dyn_into::<web_sys::EventTarget>() else {
+                return;
+            };
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<Message>();
+            let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+                move |ev: web_sys::MessageEvent| {
+                    let data = ev.data();
+                    let get = |k: &str| {
+                        js_sys::Reflect::get(&data, &k.into())
+                            .ok()
+                            .and_then(|v| v.as_string())
+                    };
+                    if get("type").as_deref() == Some("robroz-push-resubscribed") {
+                        let _ = tx.unbounded_send(Message::PushResync);
+                        return;
+                    }
+                    if get("type").as_deref() != Some("robroz-open") {
+                        return;
+                    }
+                    let Some(group_id) = get("groupId").filter(|g| crate::push::valid_push_id(g))
+                    else {
+                        return;
+                    };
+                    let event_id = get("eventId").filter(|e| crate::push::valid_push_id(e));
+                    let _ = tx.unbounded_send(Message::DeepLink(crate::push::DeepLink {
+                        group_id,
+                        event_id,
+                    }));
+                },
+            );
+            let _ = target.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref());
+            cb.forget();
+            while let Some(msg) = rx.next().await {
+                let _ = output.send(msg).await;
+            }
+        },
+    )
 }
 
 fn url_query_params() -> HashMap<String, String> {
