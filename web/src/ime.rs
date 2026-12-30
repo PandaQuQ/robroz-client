@@ -30,6 +30,8 @@ pub enum ImeBridgeEvent {
     Blurred(FieldKind),
     ViewportChanged {
         keyboard_inset: f32,
+        keyboard_open: bool,
+        safe_bottom: f32,
     },
 }
 
@@ -55,9 +57,15 @@ impl fmt::Debug for ImeBridgeEvent {
             }
             Self::Submit(field) => f.debug_tuple("Submit").field(field).finish(),
             Self::Blurred(field) => f.debug_tuple("Blurred").field(field).finish(),
-            Self::ViewportChanged { keyboard_inset } => f
+            Self::ViewportChanged {
+                keyboard_inset,
+                keyboard_open,
+                safe_bottom,
+            } => f
                 .debug_struct("ViewportChanged")
                 .field("keyboard_inset", keyboard_inset)
+                .field("keyboard_open", keyboard_open)
+                .field("safe_bottom", safe_bottom)
                 .finish(),
         }
     }
@@ -73,6 +81,20 @@ pub fn subscription() -> Subscription<ImeBridgeEvent> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         Subscription::none()
+    }
+}
+
+/// Recompute keyboard overlap from the current viewport.
+/// Returns (inset, keyboard_open, safe_area_bottom).
+pub fn viewport_keyboard(layout_height: f32) -> (f32, bool, f32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_impl::viewport_keyboard(layout_height)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = layout_height;
+        (0.0, false, 0.0)
     }
 }
 
@@ -272,6 +294,7 @@ mod wasm_impl {
         static PENDING_BOUNDS: RefCell<HashMap<FieldKind, Rect>> = RefCell::new(HashMap::new());
         static PENDING_VALUES: RefCell<HashMap<FieldKind, String>> = RefCell::new(HashMap::new());
         static PENDING_CARET: RefCell<String> = RefCell::new(String::from("#b84d1b"));
+        static BASELINE_HEIGHT: RefCell<f32> = const { RefCell::new(0.0) };
     }
 
     pub fn bridge_stream() -> impl Stream<Item = ImeBridgeEvent> {
@@ -336,6 +359,9 @@ mod wasm_impl {
         attach_element_listeners(input.as_ref());
         attach_element_listeners(textarea.as_ref());
         attach_pointer_listener(&document);
+        if let Some(h) = window.inner_height().ok().and_then(|v| v.as_f64()) {
+            BASELINE_HEIGHT.with(|cell| *cell.borrow_mut() = h as f32);
+        }
         attach_viewport_listeners(&window);
 
         let bounds = PENDING_BOUNDS.with(|c| c.borrow().clone());
@@ -510,6 +536,40 @@ mod wasm_impl {
         on_pointer.forget();
     }
 
+    fn safe_area_inset_bottom() -> f32 {
+        let Some(window) = web_sys::window() else {
+            return 0.0;
+        };
+        let Some(document) = window.document() else {
+            return 0.0;
+        };
+        let Some(probe) = document.get_element_by_id("robroz-safe-probe") else {
+            return 0.0;
+        };
+        window
+            .get_computed_style(&probe)
+            .ok()
+            .flatten()
+            .and_then(|style| style.get_property_value("padding-bottom").ok())
+            .and_then(|v| v.trim_end_matches("px").parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    fn keyboard_is_open(inner_height: f32, inset: f32, focused: bool) -> bool {
+        if !inner_height.is_finite() || inner_height <= 0.0 {
+            return inset > 0.0;
+        }
+        let shrunk = BASELINE_HEIGHT.with(|cell| {
+            let mut baseline = cell.borrow_mut();
+            if *baseline <= 0.0 || inner_height > *baseline {
+                *baseline = inner_height;
+            }
+            *baseline - inner_height >= 48.0
+        });
+        inset > 0.0 || (focused && shrunk)
+    }
+
     fn attach_viewport_listeners(window: &web_sys::Window) {
         let notify = || {
             let Some(win) = web_sys::window() else {
@@ -525,10 +585,19 @@ mod wasm_impl {
                 .map(|vv| (vv.height() as f32, vv.offset_top() as f32))
                 .unwrap_or((win_h, 0.0));
             let inset = ImeState::keyboard_inset(win_h, vv_h, vv_top);
+            let safe_bottom = safe_area_inset_bottom();
+            let focused = BRIDGE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .is_some_and(|b| b.state.active().is_some())
+            });
+            let open = keyboard_is_open(win_h, inset, focused);
             BRIDGE.with(|cell| {
                 if let Some(b) = cell.borrow_mut().as_mut() {
                     b.emit(ImeBridgeEvent::ViewportChanged {
                         keyboard_inset: inset,
+                        keyboard_open: open,
+                        safe_bottom,
                     });
                 }
             });
@@ -548,6 +617,31 @@ mod wasm_impl {
         });
         let _ = window.add_event_listener_with_callback("resize", win_cb.as_ref().unchecked_ref());
         win_cb.forget();
+    }
+
+    pub fn viewport_keyboard(layout_height: f32) -> (f32, bool, f32) {
+        let Some(win) = web_sys::window() else {
+            return (0.0, false, 0.0);
+        };
+        let win_h = win
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(layout_height);
+        let (vv_h, vv_top) = win
+            .visual_viewport()
+            .map(|vv| (vv.height() as f32, vv.offset_top() as f32))
+            .unwrap_or((win_h, 0.0));
+        let inset = ImeState::keyboard_inset(win_h, vv_h, vv_top);
+        let safe_bottom = safe_area_inset_bottom();
+        let focused = BRIDGE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|b| b.state.active().is_some())
+        });
+        let open = keyboard_is_open(win_h, inset, focused);
+        (inset, open, safe_bottom)
     }
 
     pub fn sync_field_value(field: FieldKind, value: &str) {

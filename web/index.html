@@ -22,6 +22,19 @@
     canvas {
       display: block;
     }
+    :root {
+      --robroz-safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    #robroz-safe-probe {
+      position: fixed;
+      left: 0;
+      bottom: 0;
+      width: 0;
+      height: 0;
+      padding-bottom: var(--robroz-safe-bottom);
+      pointer-events: none;
+      visibility: hidden;
+    }
     .robroz-ime-overlay {
       position: fixed;
       z-index: 1000;
@@ -50,5 +63,5 @@
     }
   </style>
 </head>
-<body></body>
+<body><div id="robroz-safe-probe"></div></body>
 </html>

@@ -107,6 +107,13 @@ pub struct App {
     width: f32,
     /// Bottom inset (CSS px) when mobile visualViewport shrinks for the soft keyboard.
     keyboard_inset: f32,
+    /// Extra gap under the composer while the soft keyboard is open.
+    keyboard_gap: f32,
+    /// Bridged field that currently owns the DOM overlay.
+    ime_focus: Option<FieldKind>,
+    /// True while the DOM overlay is composing (preedit not committed).
+    ime_composing: bool,
+    ime_preedit: String,
     host_input: String,
     token_input: String,
     connecting: bool,
@@ -137,6 +144,17 @@ pub fn choose_locale(url: Option<&str>, stored: Option<&str>, browser: Option<&s
         .or_else(|| stored.and_then(Locale::parse))
         .or_else(|| browser.and_then(Locale::parse))
         .unwrap_or(Locale::Zh)
+}
+
+fn connect_field_style(focused: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let mut style = text_input::default(theme, status);
+        if focused {
+            style.border.color = Color::from_rgb8(0xb8, 0x4d, 0x1b);
+            style.border.width = 1.0;
+        }
+        style
+    }
 }
 
 impl App {
@@ -178,6 +196,10 @@ impl App {
             locale,
             width,
             keyboard_inset: 0.0,
+            keyboard_gap: 0.0,
+            ime_focus: None,
+            ime_composing: false,
+            ime_preedit: String::new(),
             host_input: saved_host,
             token_input: saved_token,
             connecting: false,
@@ -320,6 +342,15 @@ impl App {
         )
     }
 
+    fn sync_ime_visual(&self) {
+        view::set_web_ime_visual(view::WebImeVisual {
+            composer_focused: self.ime_focus == Some(FieldKind::Composer),
+            search_focused: self.ime_focus == Some(FieldKind::Search),
+            composing: self.ime_composing,
+            preedit: self.ime_preedit.clone(),
+        });
+    }
+
     fn sync_ime_all(&self) {
         ime::sync_field_value(FieldKind::Host, &self.host_input);
         ime::sync_field_value(FieldKind::Token, &self.token_input);
@@ -410,7 +441,7 @@ impl App {
                 detail,
                 elapsed: String::from("1s"),
             });
-            self.status_banner = Some(Note::Key(Key::WebTaskSent));
+            self.status_banner = None;
             self.sync_conversations();
             return Task::none();
         }
@@ -554,7 +585,7 @@ impl App {
             Message::SendTask => self.send_task(),
             Message::SayFinished(gid, Ok(())) => {
                 self.sending = false;
-                self.status_banner = Some(Note::Key(Key::WebTaskSent));
+                self.status_banner = None;
                 let api = self.api();
                 let gid_req = gid.clone();
                 Task::perform(async move { api.get_events(&gid_req).await }, move |res| {
@@ -595,8 +626,11 @@ impl App {
                 }
                 Task::none()
             }
-            Message::WindowResized(w, _h) => {
+            Message::WindowResized(w, h) => {
                 self.width = w;
+                let (inset, open, safe) = ime::viewport_keyboard(h);
+                self.keyboard_inset = inset;
+                self.keyboard_gap = if open { inset + 8.0 + safe } else { 0.0 };
                 Task::none()
             }
             Message::Ime(ev) => self.handle_ime(ev),
@@ -606,37 +640,66 @@ impl App {
     fn handle_ime(&mut self, ev: ImeBridgeEvent) -> Task<Message> {
         match ev {
             ImeBridgeEvent::Focused(field) => {
+                self.ime_focus = Some(field);
+                self.sync_ime_visual();
                 iced::widget::operation::focus(iced::widget::Id::from(field.widget_id()))
             }
-            ImeBridgeEvent::TextChanged { field, text, .. } => match field {
-                FieldKind::Host => {
-                    self.host_input = text;
-                    self.conn_error = None;
-                    Task::none()
+            ImeBridgeEvent::TextChanged {
+                field,
+                text,
+                preedit,
+                composing,
+            } => {
+                if field == FieldKind::Composer {
+                    self.ime_composing = composing;
+                    self.ime_preedit = preedit;
                 }
-                FieldKind::Token => {
-                    self.token_input = text;
-                    self.conn_error = None;
-                    Task::none()
+                self.sync_ime_visual();
+                match field {
+                    FieldKind::Host => {
+                        self.host_input = text;
+                        self.conn_error = None;
+                        Task::none()
+                    }
+                    FieldKind::Token => {
+                        self.token_input = text;
+                        self.conn_error = None;
+                        Task::none()
+                    }
+                    FieldKind::Search => {
+                        self.query = text;
+                        self.sync_conversations();
+                        Task::none()
+                    }
+                    FieldKind::Composer => {
+                        self.composer = text;
+                        Task::none()
+                    }
                 }
-                FieldKind::Search => {
-                    self.query = text;
-                    self.sync_conversations();
-                    Task::none()
-                }
-                FieldKind::Composer => {
-                    self.composer = text;
-                    Task::none()
-                }
-            },
+            }
             ImeBridgeEvent::Submit(field) => match field {
                 FieldKind::Composer => self.send_task(),
                 FieldKind::Token => self.update(Message::ConnectPressed),
                 FieldKind::Host | FieldKind::Search => Task::none(),
             },
-            ImeBridgeEvent::Blurred(_field) => Task::none(),
-            ImeBridgeEvent::ViewportChanged { keyboard_inset } => {
+            ImeBridgeEvent::Blurred(_field) => {
+                self.ime_focus = None;
+                self.ime_composing = false;
+                self.ime_preedit.clear();
+                self.sync_ime_visual();
+                Task::none()
+            }
+            ImeBridgeEvent::ViewportChanged {
+                keyboard_inset,
+                keyboard_open,
+                safe_bottom,
+            } => {
                 self.keyboard_inset = keyboard_inset;
+                self.keyboard_gap = if keyboard_open {
+                    keyboard_inset + 8.0 + safe_bottom
+                } else {
+                    0.0
+                };
                 Task::none()
             }
         }
@@ -792,7 +855,8 @@ impl App {
                 .id(FieldKind::Host.widget_id())
                 .on_input(Message::HostChanged)
                 .padding(10)
-                .size(14),
+                .size(14)
+                .style(connect_field_style(self.ime_focus == Some(FieldKind::Host))),
         ]
         .spacing(6);
 
@@ -807,7 +871,10 @@ impl App {
                 .on_input(Message::TokenChanged)
                 .on_submit(Message::ConnectPressed)
                 .padding(10)
-                .size(14),
+                .size(14)
+                .style(connect_field_style(
+                    self.ime_focus == Some(FieldKind::Token)
+                )),
             text(Key::WebTokenStorageHint.as_str())
                 .size(12)
                 .color(color(t.palette.text2)),
@@ -997,8 +1064,8 @@ impl App {
             container(status_line).padding(Padding::from([6, 14])),
         ]
         .height(Fill);
-        if self.keyboard_inset > 0.0 {
-            body = body.push(space::vertical().height(Length::Fixed(self.keyboard_inset)));
+        if self.keyboard_gap > 0.0 {
+            body = body.push(space::vertical().height(Length::Fixed(self.keyboard_gap)));
         }
         let base = container(body)
             .width(width)
@@ -1155,7 +1222,11 @@ impl App {
         }
 
         if let Some(banner) = &self.status_banner {
-            feed_col = feed_col.push(text(banner.text()).size(12).color(color(t.palette.text2)));
+            // Send failures are already shown as the composer note.
+            if !matches!(banner, Note::WithDetail(Key::WebSendFailed, _)) {
+                feed_col =
+                    feed_col.push(text(banner.text()).size(12).color(color(t.palette.text2)));
+            }
         }
 
         let stream = scrollable(
@@ -1180,7 +1251,7 @@ impl App {
             &composer_skin,
             &self.composer,
             &hint,
-            self.sending,
+            self.sending || self.ime_composing,
             note.as_deref(),
             None,
         )
@@ -1190,8 +1261,8 @@ impl App {
         }
 
         let mut col = column![header_bar, stream, composer].height(Fill);
-        if self.keyboard_inset > 0.0 {
-            col = col.push(space::vertical().height(Length::Fixed(self.keyboard_inset)));
+        if self.keyboard_gap > 0.0 {
+            col = col.push(space::vertical().height(Length::Fixed(self.keyboard_gap)));
         }
         let pane: Element<'_, Message> = container(col)
             .width(Fill)

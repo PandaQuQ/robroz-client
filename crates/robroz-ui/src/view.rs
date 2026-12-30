@@ -6511,14 +6511,21 @@ fn search_capsule<'a>(t: &Skin, query: &'a str, scale: f32) -> Element<'a, Actio
         .height(Length::Fixed(height))
         .padding(Padding::from([0.0, 8.0]))
         .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(translucent(t.palette.surface, 0.92))),
-            border: Border {
-                color: color(t.palette.border2),
-                width: 1.0,
-                radius: radius.into(),
-            },
-            ..container::Style::default()
+        .style(move |_| {
+            let focused = web_ime_visual().search_focused;
+            container::Style {
+                background: Some(Background::Color(translucent(t.palette.surface, 0.92))),
+                border: Border {
+                    color: if focused {
+                        WEB_FOCUS_BORDER
+                    } else {
+                        color(t.palette.border2)
+                    },
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..container::Style::default()
+            }
         })
         .into();
     }
@@ -7085,6 +7092,47 @@ pub const SEARCH_INPUT: &str = "robroz-search-input";
 /// Widget id of the chat composer text input.
 pub const COMPOSER_INPUT: &str = "robroz-composer-input";
 
+/// Web-only IME visuals for the shared composer and search capsule.
+/// Desktop never sets this, so native skins stay unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebImeVisual {
+    pub composer_focused: bool,
+    pub search_focused: bool,
+    pub composing: bool,
+    pub preedit: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WEB_IME_VISUAL: std::cell::RefCell<WebImeVisual> =
+        std::cell::RefCell::new(WebImeVisual::default());
+}
+
+/// Update web IME visuals. No-op on native targets.
+pub fn set_web_ime_visual(visual: WebImeVisual) {
+    #[cfg(target_arch = "wasm32")]
+    WEB_IME_VISUAL.with(|cell| *cell.borrow_mut() = visual);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = visual;
+}
+
+fn web_ime_visual() -> WebImeVisual {
+    #[cfg(target_arch = "wasm32")]
+    {
+        WEB_IME_VISUAL.with(|cell| cell.borrow().clone())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        WebImeVisual::default()
+    }
+}
+
+const WEB_FOCUS_BORDER: Color = Color::from_rgb(
+    0xb8 as f32 / 255.0,
+    0x4d as f32 / 255.0,
+    0x1b as f32 / 255.0,
+);
+
 /// Reserved height of the chat title bar, not counting a rename error line.
 /// The feed is padded by this so the first card sits below the bar, and
 /// the bar itself is an opaque `window` fill so scrolled messages cannot
@@ -7420,7 +7468,8 @@ pub fn composer<'a>(
     append_bot_name: Option<&str>,
 ) -> Element<'a, Action> {
     let c = &t.chat;
-    let can_send = !sending && !draft.trim().is_empty();
+    let ime = web_ime_visual();
+    let can_send = !sending && !ime.composing && !draft.trim().is_empty();
     let mut input = text_input(hint, draft)
         .id(COMPOSER_INPUT)
         .size(t.type_.body)
@@ -7458,6 +7507,20 @@ pub fn composer<'a>(
     if can_send {
         send = send.on_press(Action::ComposerSend);
     }
+    let input: Element<'a, Action> = if ime.composer_focused || ime.composing {
+        Element::new(ImeMarks {
+            child: input.into(),
+            draft: draft.to_string(),
+            preedit: ime.preedit.clone(),
+            composing: ime.composing,
+            focused: ime.composer_focused,
+            text_size: t.type_.body,
+            pad_left: c.composer_pad_left,
+            color: t.palette.text,
+        })
+    } else {
+        input.into()
+    };
     let send_inside = t.chrome.is_some_and(|c| c.composer_send_inside);
     let input_row: Element<'a, Action> = if send_inside {
         // Include the card border so the gap is measured from its inner edge.
@@ -7617,6 +7680,169 @@ fn push_composer_thumbs<'a>(
     )
 }
 
+/// Draws the IME caret and preedit underline over a composer input.
+struct ImeMarks<'a> {
+    child: Element<'a, Action>,
+    draft: String,
+    preedit: String,
+    composing: bool,
+    focused: bool,
+    text_size: f32,
+    pad_left: f32,
+    color: crate::theme::Rgb,
+}
+
+impl iced::advanced::widget::Widget<Action, iced::Theme, iced::Renderer> for ImeMarks<'_> {
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.child)]
+    }
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+    fn size(&self) -> iced::Size<Length> {
+        self.child.as_widget().size()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Action>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let bounds = layout.bounds();
+        let ink = color(self.color);
+        let text_x = bounds.x + self.pad_left;
+        if self.composing && !self.preedit.is_empty() {
+            let start = self.draft.rfind(&self.preedit).unwrap_or(self.draft.len());
+            let prefix = &self.draft[..start];
+            let x0 = text_x + measure_text_width(prefix, self.text_size);
+            let x1 = x0 + measure_text_width(&self.preedit, self.text_size);
+            let y = bounds.y + bounds.height * 0.5 + self.text_size * 0.55;
+            iced::advanced::Renderer::fill_quad(
+                renderer,
+                iced::advanced::renderer::Quad {
+                    bounds: iced::Rectangle {
+                        x: x0,
+                        y,
+                        width: (x1 - x0).max(1.0),
+                        height: 1.0,
+                    },
+                    ..iced::advanced::renderer::Quad::default()
+                },
+                ink,
+            );
+        }
+        if self.focused {
+            let x = text_x + measure_text_width(&self.draft, self.text_size) + 1.0;
+            let h = self.text_size + 2.0;
+            let y = bounds.y + (bounds.height - h) * 0.5;
+            iced::advanced::Renderer::fill_quad(
+                renderer,
+                iced::advanced::renderer::Quad {
+                    bounds: iced::Rectangle {
+                        x,
+                        y,
+                        width: 1.0,
+                        height: h,
+                    },
+                    ..iced::advanced::renderer::Quad::default()
+                },
+                ink,
+            );
+        }
+    }
+}
+
+fn measure_text_width(content: &str, size: f32) -> f32 {
+    use iced::advanced::text::{self, Paragraph as _};
+    if content.is_empty() {
+        return 0.0;
+    }
+    let paragraph = <iced::Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+        content,
+        bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
+        size: iced::Pixels(size),
+        line_height: text::LineHeight::default(),
+        font: regular(),
+        align_x: text::Alignment::Left,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    });
+    paragraph.min_width()
+}
+
 fn composer_input_style(t: Skin) -> impl Fn(&IcedTheme, text_input::Status) -> text_input::Style {
     move |_, _| {
         let sel = t.palette.selection;
@@ -7632,11 +7858,16 @@ fn composer_input_style(t: Skin) -> impl Fn(&IcedTheme, text_input::Status) -> t
 }
 
 fn composer_card_style(t: Skin) -> impl Fn(&IcedTheme) -> container::Style {
+    let focused = web_ime_visual().composer_focused;
     move |_| container::Style {
         background: Some(color(t.palette.surface).into()),
         border: Border::default()
-            .width(t.stroke.card)
-            .color(color(t.palette.border))
+            .width(if focused { 1.0 } else { t.stroke.card })
+            .color(if focused {
+                WEB_FOCUS_BORDER
+            } else {
+                color(t.palette.border)
+            })
             .rounded(t.control_radius(t.chat.composer_radius)),
         ..container::Style::default()
     }
