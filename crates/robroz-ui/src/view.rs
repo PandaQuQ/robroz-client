@@ -3721,6 +3721,73 @@ pub fn thread_drawer<'a>(
     .padding([10.0, 12.0])
     .width(Fill);
 
+    let header_bar = if t.chrome.is_some() {
+        let skin = *t;
+        let flat = move |_: &IcedTheme, status: button::Status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then(|| color(skin.palette.control_hover).into()),
+            text_color: color(skin.palette.text),
+            border: Border {
+                color: iced::Color::TRANSPARENT,
+                width: 0.0,
+                radius: skin.radii.button.into(),
+            },
+            ..Default::default()
+        };
+        let content = if narrow {
+            row![
+                button(text("‹").size(22).color(color(t.palette.text)))
+                    .padding(Padding::from([2.0, 12.0]))
+                    .style(flat)
+                    .on_press(Action::ThreadClose),
+                text(format!(
+                    "{} {}",
+                    threads::TITLE.as_str(),
+                    threads::format_reply_count(drawer.reply_count)
+                ))
+                .size(t.type_.body)
+                .font(bold())
+                .color(color(t.palette.text)),
+            ]
+            .spacing(4.0)
+            .align_y(Alignment::Center)
+            .width(Fill)
+        } else {
+            row![
+                text(threads::TITLE)
+                    .size(t.type_.body)
+                    .font(bold())
+                    .color(color(t.palette.text)),
+                text(threads::format_reply_count(drawer.reply_count))
+                    .size(t.type_.foot)
+                    .color(color(t.palette.text3)),
+                Space::new().width(Fill),
+                button(
+                    container(text("×").size(20).color(color(t.palette.text)))
+                        .width(Fill)
+                        .height(Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .padding(0)
+                .width(Length::Fixed(40.0))
+                .height(Length::Fixed(40.0))
+                .style(flat)
+                .on_press(Action::ThreadClose),
+            ]
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+            .width(Fill)
+        };
+        container(content)
+            .width(Fill)
+            .height(Length::Fixed(chat_header_height(t)))
+            .padding(Padding::from([0.0, if narrow { 0.0 } else { 12.0 }]))
+            .align_y(Alignment::Center)
+    } else {
+        header_bar
+    };
+
     let mut body = column![].spacing(10.0).width(Fill);
 
     if let Some(root) = &drawer.root_message {
@@ -3917,6 +3984,80 @@ pub fn thread_drawer<'a>(
     )
     .padding([8.0, 12.0])
     .width(Fill);
+
+    let composer: Element<'a, Action> = if t.chrome.is_some_and(|c| c.composer_send_inside) {
+        let c = &t.chat;
+        let can_send = drawer.can_send();
+        let mut input = text_input(threads::COMPOSER_PLACEHOLDER.as_str(), &drawer.draft)
+            .size(t.type_.body)
+            .padding(Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 0.0,
+                left: c.composer_pad_left,
+            })
+            .style(composer_input_style(*t))
+            .width(Fill);
+        if !drawer.sending {
+            input = input
+                .on_input(Action::ThreadDraftChanged)
+                .on_submit(Action::ThreadSend);
+        }
+        let arrow = text("↑").size(16).color(faded(
+            t.palette.on_accent,
+            if can_send {
+                1.0
+            } else {
+                c.composer_send_empty_opacity
+            },
+        ));
+        let send = button(
+            container(arrow)
+                .width(Length::Fixed(c.composer_send))
+                .height(Length::Fixed(c.composer_send))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .padding(0)
+        .width(Length::Fixed(c.composer_send))
+        .height(Length::Fixed(c.composer_send))
+        .style(composer_send_style(*t, can_send))
+        .on_press_maybe(can_send.then_some(Action::ThreadSend));
+        let right = 8.0 + t.stroke.card;
+        let vertical = 8.0 + t.stroke.card;
+        let height = c.composer_height.max(
+            c.composer_send
+                .max(if narrow || t.narrow { 44.0 } else { 0.0 })
+                + 2.0 * vertical,
+        );
+        let input_row = row![
+            container(input)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center),
+            send
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(height))
+        .padding(Padding {
+            top: vertical,
+            right,
+            bottom: vertical,
+            left: 0.0,
+        });
+        container(
+            container(input_row)
+                .width(Fill)
+                .style(composer_card_style(*t))
+                .clip(true),
+        )
+        .padding([8.0, 12.0])
+        .width(Fill)
+        .into()
+    } else {
+        composer.into()
+    };
 
     let bg = color(t.palette.surface);
     let bd = color(t.palette.border);
