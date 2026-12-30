@@ -861,6 +861,9 @@ pub enum Key {
     MyTokensRevokeCurrentWarning,
     HostNotTokenOwner,
     HostTokenLimitReached,
+    MyTokensCurrentDevice,
+    MyTokensRevokeCurrentBtn,
+    MyTokensActiveCount,
 }
 
 impl Key {
@@ -1713,5 +1716,8 @@ impl Key {
         Key::MyTokensRevokeCurrentWarning,
         Key::HostNotTokenOwner,
         Key::HostTokenLimitReached,
+        Key::MyTokensCurrentDevice,
+        Key::MyTokensRevokeCurrentBtn,
+        Key::MyTokensActiveCount,
     ];
 }

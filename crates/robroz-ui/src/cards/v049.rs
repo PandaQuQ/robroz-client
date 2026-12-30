@@ -157,7 +157,7 @@ pub struct RevokeConfirmDialog {
     pub revoking: bool,
     pub error: Option<String>,
     /// 「我的令牌」: the token being revoked is the one this client is
-    /// signed in with, so the dialog adds 「吊销后本客户端会立刻掉线」.
+    /// signed in with, so the dialog shows 「吊销后本客户端会立刻掉线，需要重新连接」.
     /// Always false on the admin page.
     pub warn_current: bool,
 }
@@ -171,6 +171,26 @@ impl RevokeConfirmDialog {
             revoking: false,
             error: None,
             warn_current: false,
+        }
+    }
+
+    /// Body text of the confirmation. The current-token case replaces the
+    /// generic sentence instead of adding a second warning.
+    pub fn body_key(&self) -> Key {
+        if self.warn_current {
+            Key::MyTokensRevokeCurrentWarning
+        } else {
+            Key::AdminTokenRevokeConfirmBody
+        }
+    }
+
+    pub fn confirm_key(&self) -> Key {
+        if self.revoking {
+            Key::AdminTokenRevoking
+        } else if self.warn_current {
+            Key::MyTokensRevokeCurrentBtn
+        } else {
+            Key::AdminTokenRevokeConfirmBtn
         }
     }
 }

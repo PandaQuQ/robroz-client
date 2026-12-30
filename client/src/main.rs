@@ -1676,6 +1676,7 @@ impl App {
             Some("my-tokens")
             | Some("my-tokens-empty")
             | Some("my-tokens-limit")
+            | Some("my-tokens-limit-list")
             | Some("my-tokens-revoke-current")
             | Some("my-tokens-dialog")
             | Some("my-tokens-unavailable") => {
@@ -1691,9 +1692,28 @@ impl App {
                 }
                 if variant == "my-tokens-empty" {
                     self.my_tokens.tokens.clear();
-                } else if variant == "my-tokens-limit" {
-                    self.my_tokens.create.open_fresh();
-                    self.my_tokens.on_limit_reached();
+                } else if variant == "my-tokens-limit" || variant == "my-tokens-limit-list" {
+                    let now = chrono::Utc::now();
+                    let mut i = 0;
+                    while self.my_tokens.active_count(now) < robroz_contract::SELF_TOKEN_ACTIVE_MAX
+                    {
+                        i += 1;
+                        let body = robroz_contract::CreateMyToken {
+                            label: Some(format!("测试设备 {i}")),
+                            expires_at: None,
+                        };
+                        match self.api.create_my_token(&body) {
+                            Ok(mut created) => {
+                                robroz_ui::cards::v049::zeroize_string(&mut created.token);
+                                self.my_tokens.tokens.push(created.meta);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if variant == "my-tokens-limit" {
+                        self.my_tokens.create.open_fresh();
+                        self.my_tokens.on_limit_reached();
+                    }
                 } else if variant == "my-tokens-revoke-current" {
                     self.my_tokens.ask_revoke("tok-admin-1");
                 } else if variant == "my-tokens-dialog" {
@@ -3779,9 +3799,7 @@ impl App {
                 Task::none()
             }
             Action::MyOpenCreateToken => {
-                if !self.my_tokens.unavailable {
-                    self.my_tokens.create.open_fresh();
-                }
+                self.my_tokens.open_create(chrono::Utc::now());
                 Task::none()
             }
             Action::MyCloseCreateToken => {
@@ -3790,21 +3808,21 @@ impl App {
             }
             Action::MyCreateTokenLabel(label) => {
                 self.my_tokens.create.label = label;
-                self.my_tokens.create.error = None;
+                self.my_tokens.clear_validation_error();
                 Task::none()
             }
             Action::MyCreateTokenExpiry(preset) => {
                 self.my_tokens.create.expiry = preset;
-                self.my_tokens.create.error = None;
+                self.my_tokens.clear_validation_error();
                 Task::none()
             }
             Action::MyCreateTokenCustomExpiry(val) => {
                 self.my_tokens.create.custom_expires_at = val;
-                self.my_tokens.create.error = None;
+                self.my_tokens.clear_validation_error();
                 Task::none()
             }
             Action::MySubmitCreateToken => {
-                if self.my_tokens.create.submitting || self.my_tokens.unavailable {
+                if !self.my_tokens.can_submit_create(chrono::Utc::now()) {
                     return Task::none();
                 }
                 match self.my_tokens.create.validate_and_build(chrono::Utc::now()) {
@@ -5173,7 +5191,14 @@ impl App {
                     }
                     self.my_tokens.on_created(created);
                 }
-                Err(ApiError::TokenLimitReached) => self.my_tokens.on_limit_reached(),
+                Err(ApiError::TokenLimitReached) => {
+                    self.my_tokens.on_limit_reached();
+                    // Refresh the count shown in the header.
+                    return Task::perform(
+                        call(&self.api, |api| api.list_my_tokens()),
+                        Message::MyTokensLoaded,
+                    );
+                }
                 Err(ApiError::NotTokenOwner) => self.my_tokens.on_unavailable(),
                 Err(e) if is_unauthorized(&e) => return self.sign_out_local(),
                 Err(e) => {
@@ -5184,6 +5209,7 @@ impl App {
             Message::MyTokenRevoked { current, result } => match result {
                 Ok(()) => {
                     self.my_tokens.cancel_revoke();
+                    self.my_tokens.on_revoked_other();
                     if current {
                         // The token in use is gone: every later request is a
                         // 401. Go straight to the signed-out connection form.

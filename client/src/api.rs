@@ -6900,7 +6900,6 @@ mod wave4_tests {
     }
 
     #[test]
-    #[test]
     #[ignore = "requires live robroz host (contract-v0.4.10) via ROBROZ_LIVE_HOST + ROBROZ_TOKEN"]
     fn v0410_my_tokens_against_real_host() {
         let host = std::env::var("ROBROZ_LIVE_HOST").expect("ROBROZ_LIVE_HOST");
@@ -7033,7 +7032,10 @@ mod wave4_tests {
             coded_error(r#"{"code":"token_limit_reached","error":"raw"}"#),
             Some(ApiError::TokenLimitReached)
         );
-        assert_eq!(ApiError::TokenLimitReached.reason(), "最多 20 个有效令牌");
+        assert_eq!(
+            ApiError::TokenLimitReached.reason(),
+            "已达上限，最多 20 个有效令牌，先吊销不用的"
+        );
         assert_eq!(ApiError::NotTokenOwner.reason(), "只能管理自己的令牌");
     }
 

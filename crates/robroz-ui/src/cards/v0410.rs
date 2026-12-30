@@ -40,9 +40,24 @@ pub fn is_current_token(tok: &UserToken, hint: &CurrentTokenHint) -> bool {
     }
 }
 
+/// Active means neither revoked nor expired, as on the host.
+pub fn is_active(tok: &UserToken, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if tok.revoked_at.is_some() {
+        return false;
+    }
+    match tok.expires_at.as_deref() {
+        Some(exp) => chrono::DateTime::parse_from_rfc3339(exp)
+            .map(|at| at.with_timezone(&chrono::Utc) > now)
+            .unwrap_or(true),
+        None => true,
+    }
+}
+
 /// State of the 「我的令牌」 page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MyTokensPageState {
+    /// The host answered 409 `token_limit_reached`; creating is disabled.
+    pub limit_hit: bool,
     pub tokens: Vec<UserToken>,
     pub loading: bool,
     pub loaded: bool,
@@ -90,11 +105,62 @@ impl MyTokensPageState {
         self.plaintext_dialog = Some(PlaintextTokenDialog::from_created(created));
     }
 
-    /// 409 `token_limit_reached`: inline 「最多 20 个有效令牌」.
+    pub fn active_count(&self, now: chrono::DateTime<chrono::Utc>) -> usize {
+        self.tokens.iter().filter(|t| is_active(t, now)).count()
+    }
+
+    pub fn at_limit(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        robroz_contract::self_token_limit_reached(self.active_count(now))
+    }
+
+    pub fn active_count_label(&self, now: chrono::DateTime<chrono::Utc>) -> String {
+        Key::MyTokensActiveCount.fill(&[
+            &self.active_count(now),
+            &robroz_contract::SELF_TOKEN_ACTIVE_MAX,
+        ])
+    }
+
+    /// Only an active token that this client uses gets the 「本机」 tag.
+    pub fn shows_current_tag(&self, tok: &UserToken, now: chrono::DateTime<chrono::Utc>) -> bool {
+        is_active(tok, now) && is_current_token(tok, &self.current)
+    }
+
+    pub fn can_open_create(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        !self.unavailable && !self.at_limit(now)
+    }
+
+    pub fn can_submit_create(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        !self.unavailable && !self.create.submitting && !self.limit_hit && !self.at_limit(now)
+    }
+
+    pub fn open_create(&mut self, now: chrono::DateTime<chrono::Utc>) {
+        if self.can_open_create(now) {
+            self.create.open_fresh();
+            self.limit_hit = false;
+        }
+    }
+
+    /// Editing clears validation errors but keeps the limit message.
+    pub fn clear_validation_error(&mut self) {
+        if !self.limit_hit {
+            self.create.error = None;
+        }
+    }
+
+    /// 409 `token_limit_reached`: inline message; submitting is disabled.
     pub fn on_limit_reached(&mut self) {
         self.create.submitting = false;
         self.create.open = true;
+        self.limit_hit = true;
         self.create.error = Some(crate::i18n::t(Key::MyTokensLimitReached).to_string());
+    }
+
+    /// A non-current token was revoked, freeing a slot.
+    pub fn on_revoked_other(&mut self) {
+        if self.limit_hit {
+            self.limit_hit = false;
+            self.create.error = None;
+        }
     }
 
     pub fn ask_revoke(&mut self, token_id: &str) {
@@ -153,6 +219,113 @@ mod tests {
     }
 
     #[test]
+    fn current_device_tag_only_on_active_current_row() {
+        let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
+        let now = chrono::Utc::now();
+        let mut s = MyTokensPageState::default();
+        s.current.last4 = Some("9f2a".into());
+        let mut expired = tok("expired", "9f2a", false);
+        expired.expires_at = Some((now - chrono::Duration::days(1)).to_rfc3339());
+        s.on_loaded(vec![
+            tok("revoked", "9f2a", true),
+            tok("other", "3c8e", false),
+            expired,
+            tok("current", "9f2a", false),
+        ]);
+        let tagged: Vec<&str> = s
+            .tokens
+            .iter()
+            .filter(|t| s.shows_current_tag(t, now))
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(tagged, vec!["current"]);
+        assert_eq!(crate::i18n::t(Key::MyTokensCurrentDevice), "本机");
+
+        s.current = CurrentTokenHint::default();
+        assert!(s.tokens.iter().all(|t| !s.shows_current_tag(t, now)));
+    }
+
+    #[test]
+    fn revoke_confirm_copy_and_button_for_current_and_other() {
+        let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
+        let mut s = MyTokensPageState::default();
+        s.current.last4 = Some("9f2a".into());
+        s.on_loaded(vec![tok("t1", "9f2a", false), tok("t2", "3c8e", false)]);
+
+        s.ask_revoke("t1");
+        let cur = s.revoke_confirm.as_ref().unwrap();
+        assert_eq!(
+            crate::i18n::t(cur.body_key()),
+            "吊销后本客户端会立刻掉线，需要重新连接"
+        );
+        assert_eq!(crate::i18n::t(cur.confirm_key()), "吊销并退出");
+
+        let admin = RevokeConfirmDialog::from_token(&s.tokens[0]);
+        s.ask_revoke("t2");
+        let other = s.revoke_confirm.as_ref().unwrap();
+        for dlg in [other, &admin] {
+            assert_eq!(
+                crate::i18n::t(dlg.body_key()),
+                "吊销后立即失效，使用该令牌的客户端将无法继续访问。"
+            );
+            assert_eq!(crate::i18n::t(dlg.confirm_key()), "确认吊销");
+        }
+        let mut busy = admin.clone();
+        busy.revoking = true;
+        assert_eq!(busy.confirm_key(), Key::AdminTokenRevoking);
+    }
+
+    #[test]
+    fn active_counter_excludes_revoked_and_expired_and_disables_at_20() {
+        let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut tokens: Vec<UserToken> = (0..18)
+            .map(|i| tok(&format!("a{i}"), "1111", false))
+            .collect();
+        let mut future = tok("future", "2222", false);
+        future.expires_at = Some("2027-01-01T00:00:00Z".into());
+        tokens.push(future);
+        tokens.push(tok("revoked", "3333", true));
+        let mut past = tok("past", "4444", false);
+        past.expires_at = Some("2026-12-29T23:59:59Z".into());
+        tokens.push(past);
+        let mut exact = tok("exact", "5555", false);
+        exact.expires_at = Some("2026-12-30T00:00:00Z".into());
+        tokens.push(exact);
+
+        let mut s = MyTokensPageState::default();
+        s.on_loaded(tokens.clone());
+        assert_eq!(s.active_count(now), 19);
+        assert_eq!(s.active_count_label(now), "有效令牌 19 / 20");
+        assert!(!s.at_limit(now));
+        assert!(s.can_open_create(now));
+        assert!(s.can_submit_create(now));
+
+        tokens.push(tok("twentieth", "6666", false));
+        s.on_loaded(tokens.clone());
+        assert_eq!(s.active_count(now), 20);
+        assert_eq!(s.active_count_label(now), "有效令牌 20 / 20");
+        assert!(s.at_limit(now));
+        assert!(!s.can_open_create(now));
+        assert!(!s.can_submit_create(now));
+        s.open_create(now);
+        assert!(!s.create.open);
+
+        // An admin may have issued more than 20.
+        tokens.push(tok("extra", "7777", false));
+        s.on_loaded(tokens.clone());
+        assert_eq!(s.active_count_label(now), "有效令牌 21 / 20");
+        assert!(!s.can_open_create(now));
+
+        tokens.truncate(19);
+        tokens[0].revoked_at = Some("2026-12-30T00:00:00Z".into());
+        s.on_loaded(tokens);
+        assert!(s.can_open_create(now));
+    }
+
+    #[test]
     fn limit_reached_maps_to_inline_message() {
         let _zh = crate::i18n::scoped(crate::i18n::Locale::Zh);
         let mut s = MyTokensPageState::default();
@@ -161,7 +334,18 @@ mod tests {
         s.on_limit_reached();
         assert!(!s.create.submitting);
         assert!(s.create.open);
-        assert_eq!(s.create.error.as_deref(), Some("最多 20 个有效令牌"));
+        let expected = "已达上限，最多 20 个有效令牌，先吊销不用的";
+        assert_eq!(s.create.error.as_deref(), Some(expected));
+        let now = chrono::Utc::now();
+        // Disabled even if the local list is stale.
+        assert!(!s.can_submit_create(now));
+        s.clear_validation_error();
+        assert_eq!(s.create.error.as_deref(), Some(expected));
+
+        // Revoking another token frees a slot.
+        s.on_revoked_other();
+        assert!(s.can_submit_create(now));
+        assert!(s.create.error.is_none());
     }
 
     #[test]

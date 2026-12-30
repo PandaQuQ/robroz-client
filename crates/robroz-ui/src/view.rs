@@ -11984,6 +11984,16 @@ pub fn token_row<'a, M: Clone + 'a>(
     narrow: bool,
     on_revoke: impl Fn(String) -> M,
 ) -> Element<'a, M> {
+    token_row_with_current(t, tok, narrow, false, on_revoke)
+}
+
+fn token_row_with_current<'a, M: Clone + 'a>(
+    t: Skin,
+    tok: &'a robroz_contract::UserToken,
+    narrow: bool,
+    current: bool,
+    on_revoke: impl Fn(String) -> M,
+) -> Element<'a, M> {
     let revoked = crate::cards::v049::is_revoked(tok);
     let warn = admin_warning_color(&t);
     let label_text: String = tok
@@ -12040,6 +12050,26 @@ pub fn token_row<'a, M: Clone + 'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+
+    if current {
+        let current_pill = container(
+            text(Key::MyTokensCurrentDevice)
+                .size(11.5)
+                .color(color(t.palette.text2))
+                .wrapping(Wrapping::None),
+        )
+        .padding(Padding::from([2.0, 7.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t.palette.sunken).into()),
+            border: Border {
+                color: color(t.palette.border),
+                width: 1.0,
+                radius: t.control_radius(4.0).into(),
+            },
+            ..container::Style::default()
+        });
+        head_left = head_left.push(current_pill);
+    }
 
     if revoked {
         let revoked_pill = container(
@@ -12353,31 +12383,20 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        text(Key::AdminTokenRevokeConfirmBody)
-            .size(13)
-            .color(color(t.palette.text2)),
+        text(dlg.body_key()).size(13).color(if dlg.warn_current {
+            admin_warning_banner_bg()
+        } else {
+            color(t.palette.text2)
+        }),
     ]
     .spacing(10)
     .width(Fill);
-
-    if dlg.warn_current {
-        body = body.push(
-            text(Key::MyTokensRevokeCurrentWarning)
-                .size(13)
-                .font(semibold())
-                .color(warn),
-        );
-    }
 
     if let Some(err) = &dlg.error {
         body = body.push(text(err.as_str()).size(12.5).color(warn));
     }
 
-    let confirm_label = if dlg.revoking {
-        crate::i18n::t(Key::AdminTokenRevoking).to_string()
-    } else {
-        crate::i18n::t(Key::AdminTokenRevokeConfirmBtn).to_string()
-    };
+    let confirm_label = crate::i18n::t(dlg.confirm_key()).to_string();
     let mut confirm_btn = button(
         text(confirm_label)
             .size(13)
@@ -12601,14 +12620,25 @@ pub fn my_tokens_page<'a>(
             }),
         );
     } else {
+        let now = chrono::Utc::now();
         let mut header = row![Space::new().width(Fill)]
+            .spacing(10)
             .align_y(Alignment::Center)
             .width(Fill);
+        if !state.tokens.is_empty() {
+            header = header.push(text(state.active_count_label(now)).size(12.5).color(
+                if state.at_limit(now) {
+                    admin_warning_banner_bg()
+                } else {
+                    color(t_copy.palette.text2)
+                },
+            ));
+        }
         if !state.tokens.is_empty() && !state.create.open {
             header = header.push(admin_primary_btn(
                 t_copy,
                 crate::i18n::t(Key::AdminNewTokenBtn).to_string(),
-                true,
+                state.can_open_create(now),
                 Action::MyOpenCreateToken,
             ));
         }
@@ -12704,7 +12734,7 @@ pub fn my_tokens_page<'a>(
                     admin_primary_btn(
                         t_copy,
                         submit_label,
-                        !state.create.submitting,
+                        state.can_submit_create(now),
                         Action::MySubmitCreateToken,
                     ),
                 ]
@@ -12766,7 +12796,13 @@ pub fn my_tokens_page<'a>(
         } else {
             let mut list = column![].spacing(8).width(Fill);
             for tok in &state.tokens {
-                list = list.push(token_row(t_copy, tok, narrow, Action::MyAskRevokeToken));
+                list = list.push(token_row_with_current(
+                    t_copy,
+                    tok,
+                    narrow,
+                    state.shows_current_tag(tok, now),
+                    Action::MyAskRevokeToken,
+                ));
             }
             col = col.push(list);
         }

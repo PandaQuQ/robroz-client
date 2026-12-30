@@ -894,10 +894,13 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::AdminTokenExpiryInvalid => "请输入未来的 RFC 3339 时间",
         Key::MyTokensTitle => "我的令牌",
         Key::MyTokensEmptyHint => "还没有令牌，新建后可用于客户端登录。",
-        Key::MyTokensLimitReached => "最多 20 个有效令牌",
+        Key::MyTokensLimitReached => "已达上限，最多 20 个有效令牌，先吊销不用的",
         Key::MyTokensUnavailable => "当前连接没有对应的用户记录，无法管理个人令牌。",
-        Key::MyTokensRevokeCurrentWarning => "吊销后本客户端会立刻掉线",
+        Key::MyTokensRevokeCurrentWarning => "吊销后本客户端会立刻掉线，需要重新连接",
         Key::HostNotTokenOwner => "只能管理自己的令牌",
         Key::HostTokenLimitReached => "有效令牌数量已达上限",
+        Key::MyTokensCurrentDevice => "本机",
+        Key::MyTokensRevokeCurrentBtn => "吊销并退出",
+        Key::MyTokensActiveCount => "有效令牌 {0} / {1}",
     }
 }
