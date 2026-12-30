@@ -47,7 +47,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostExternalWrite => "要对外写入：{0}",
         Key::HostCallFailed => "调用失败：{0}",
         Key::HostFailedBecause => "没做成：{0}",
-        Key::CardQueued => "排队",
+        Key::CardQueued => "排队中",
         Key::CardRunning => "进行中",
         Key::CardDone => "完成",
         Key::CardBlocked => "卡住",
@@ -957,5 +957,6 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateRunning => "处理中",
         Key::DelegationStateBlocked => "卡住",
         Key::DelegationStateDone => "已完成",
+        Key::DelegationRejected => "{0} 不接受委派",
     }
 }

@@ -1886,5 +1886,7 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::DelegationStateBlocked => "Blocked",
         // Needs UI review.
         Key::DelegationStateDone => "Done",
+        // Needs UI review.
+        Key::DelegationRejected => "{0} doesn't accept delegations",
     }
 }

@@ -919,6 +919,7 @@ pub enum Key {
     DelegationStateRunning,
     DelegationStateBlocked,
     DelegationStateDone,
+    DelegationRejected,
 }
 
 impl Key {
@@ -1829,5 +1830,6 @@ impl Key {
         Key::DelegationStateRunning,
         Key::DelegationStateBlocked,
         Key::DelegationStateDone,
+        Key::DelegationRejected,
     ];
 }

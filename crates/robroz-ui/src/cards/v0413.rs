@@ -15,6 +15,9 @@ pub struct DelegationItem {
     pub task_id: String,
     pub state: TaskState,
     pub brief: String,
+    /// Client-only: the delegation was refused (`delegation_not_accepted`).
+    /// Not a contract field; used by the fake rejected scenario.
+    pub rejected: bool,
 }
 
 impl From<&Delegation> for DelegationItem {
@@ -27,6 +30,7 @@ impl From<&Delegation> for DelegationItem {
             task_id: d.task_id.clone(),
             state: d.state,
             brief: d.brief.clone(),
+            rejected: false,
         }
     }
 }
@@ -50,6 +54,7 @@ impl From<&DelegationEvent> for DelegationItem {
                 task_id: task_id.clone(),
                 state: *state,
                 brief: brief.clone(),
+                rejected: false,
             },
         }
     }
@@ -136,14 +141,23 @@ impl DelegationBook {
     }
 }
 
-/// Localized label key for a delegated child task's `TaskState`.
-pub fn delegation_state_key(state: TaskState) -> Key {
-    match state {
-        TaskState::Queued => Key::DelegationStateQueued,
-        TaskState::Running => Key::DelegationStateRunning,
-        TaskState::Blocked => Key::DelegationStateBlocked,
-        TaskState::Done => Key::DelegationStateDone,
+/// Localized label for a delegated child task's `TaskState`.
+/// Same mapping as the task status card (`codes::task_state_label`).
+pub fn delegation_state_label(state: TaskState) -> String {
+    crate::cards::codes::task_state_label(state)
+}
+
+/// Colour of the child card's link back to its parent task.
+pub fn parent_link_color(t: &crate::theme::Skin) -> crate::theme::Rgb {
+    match t.mode {
+        crate::theme::Mode::Light => t.palette.accent_strong,
+        crate::theme::Mode::Dark => t.dark_accent_text(),
     }
+}
+
+/// Grey copy for a refused delegation: 「{name} 不接受委派」.
+pub fn rejected_label(bot_name: &str) -> String {
+    Key::DelegationRejected.fill(&[&bot_name])
 }
 
 /// Localized header label for the delegated subtasks list on a parent task card.
@@ -219,18 +233,43 @@ mod tests {
     }
 
     #[test]
+    fn parent_link_contrast_in_light_and_dark() {
+        use crate::cards::status::contrast;
+        use crate::theme::{Mode, Skin};
+
+        for mode in [Mode::Light, Mode::Dark] {
+            let t = Skin::for_mode(mode);
+            let fg = parent_link_color(&t);
+            let bg = t.palette.surface;
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{mode:?}: parent link {fg:?} on {bg:?} has contrast {ratio}"
+            );
+            match mode {
+                Mode::Light => assert_eq!(fg, [0xb8, 0x4d, 0x1b]),
+                Mode::Dark => assert_eq!(fg, [0xf0, 0x91, 0x5f]),
+            }
+        }
+    }
+
+    #[test]
     fn labels_localize_in_zh_and_en() {
         {
             let _zh = scoped(Locale::Zh);
             assert_eq!(delegation_count_label(1), "已委派 1 个子任务");
             assert_eq!(delegation_count_label(3), "已委派 3 个子任务");
-            assert_eq!(delegation_state_key(TaskState::Done).as_str(), "已完成");
+            assert_eq!(delegation_state_label(TaskState::Done), "完成");
+            assert_eq!(delegation_state_label(TaskState::Queued), "排队中");
+            assert_eq!(rejected_label("Bea"), "Bea 不接受委派");
         }
         {
             let _en = scoped(Locale::En);
             assert_eq!(delegation_count_label(1), "Delegated 1 subtask");
             assert_eq!(delegation_count_label(3), "Delegated 3 subtasks");
-            assert_eq!(delegation_state_key(TaskState::Done).as_str(), "Done");
+            assert_eq!(delegation_state_label(TaskState::Done), "Done");
+            assert_eq!(delegation_state_label(TaskState::Queued), "Queued");
+            assert_eq!(rejected_label("Bea"), "Bea doesn't accept delegations");
         }
     }
 }

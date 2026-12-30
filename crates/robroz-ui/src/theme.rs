@@ -829,6 +829,20 @@ impl Skin {
         self
     }
 
+    /// Dark-mode accent text, as used by accent notes and the Fluent and
+    /// Adwaita pending tags.
+    pub fn dark_accent_text(&self) -> Rgb {
+        self.chrome
+            .and_then(|c| {
+                if self.mode == Mode::Dark {
+                    c.pending_tag
+                } else {
+                    None
+                }
+            })
+            .map_or([0xf0, 0x91, 0x5f], |(fg, _)| fg)
+    }
+
     /// Colour for a status dot.
     pub fn dot(&self, dot: crate::cards::status::Dot) -> Rgb {
         use crate::cards::status::Dot;

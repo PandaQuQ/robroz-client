@@ -333,7 +333,13 @@ fn failure_shown(code: Option<FailureCode>, detail: Option<&str>, legacy: Option
 
 fn status_shown(code: Option<CardStatusCode>, state: TaskState, container_up: bool) -> String {
     match code {
-        Some(code) => codes::status_text(code),
+        // No-result is a host status code, not a task state. Every other
+        // code uses the same state-label mapping as delegation child rows.
+        Some(CardStatusCode::NoResult) => codes::status_text(CardStatusCode::NoResult),
+        Some(CardStatusCode::Queued) => codes::task_state_label(TaskState::Queued),
+        Some(CardStatusCode::Running) => codes::task_state_label(TaskState::Running),
+        Some(CardStatusCode::Done) => codes::task_state_label(TaskState::Done),
+        Some(CardStatusCode::Blocked) => codes::task_state_label(TaskState::Blocked),
         None => codes::status_text_from_state(state, container_up),
     }
 }

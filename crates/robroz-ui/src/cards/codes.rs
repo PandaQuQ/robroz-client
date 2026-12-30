@@ -94,16 +94,24 @@ pub fn status_text(code: CardStatusCode) -> String {
     }
 }
 
-/// The status word for a task `state` when the host sent no `statusCode`.
-/// `running` without a live container is [`CardStatusCode::NoResult`].
-pub fn status_text_from_state(state: TaskState, container_up: bool) -> String {
+/// Shared task-state label for status cards and delegation child rows.
+/// Queued is 「排队中」 / "Queued" in both places.
+pub fn task_state_label(state: TaskState) -> String {
     status_text(match state {
         TaskState::Queued => CardStatusCode::Queued,
-        TaskState::Running if container_up => CardStatusCode::Running,
-        TaskState::Running => CardStatusCode::NoResult,
+        TaskState::Running => CardStatusCode::Running,
         TaskState::Done => CardStatusCode::Done,
         TaskState::Blocked => CardStatusCode::Blocked,
     })
+}
+
+/// The status word for a task `state` when the host sent no `statusCode`.
+/// `running` without a live container is [`CardStatusCode::NoResult`].
+pub fn status_text_from_state(state: TaskState, container_up: bool) -> String {
+    if state == TaskState::Running && !container_up {
+        return status_text(CardStatusCode::NoResult);
+    }
+    task_state_label(state)
 }
 
 /// The corner badge for a delivery `badge`.

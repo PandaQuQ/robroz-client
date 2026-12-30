@@ -525,9 +525,6 @@ fn back_head<'a>(t: &Skin, title: String, on: Action) -> Element<'a, Action> {
     .into()
 }
 
-/// Wave 5 P4-3: Per-bot runtime isolation card.
-/// - Owner: interactive 2-option radio group (`group_shared` / `per_bot`).
-
 /// Owner-only toggle for `acceptDelegationsFromOthers` (`contract-v0.4.13`).
 fn bro_delegation_card<'a>(
     t: &Skin,
@@ -563,77 +560,40 @@ fn bro_delegation_card<'a>(
         );
     }
 
-    let badge_text = if on {
-        Key::BroDelegationOn
-    } else {
-        Key::BroDelegationOff
-    };
-    let badge_fg = if on {
-        color(t.palette.accent_strong)
-    } else {
-        color(t.palette.text2)
-    };
-    let border_col = if on {
-        t_copy.palette.accent_strong
-    } else {
-        t_copy.palette.border
-    };
-    let fill_col = if on {
-        t_copy.palette.control_checked
-    } else {
-        t_copy.palette.window
-    };
-
-    let row_body = row![
-        container(crate::view::radio_dot(t_copy, on)).padding(Padding {
-            top: 2.0,
-            ..Padding::ZERO
-        }),
-        text(Key::BroDelegationToggleLabel)
-            .size(13)
-            .font(if on { bold() } else { iced::Font::DEFAULT })
-            .color(color(t.palette.text))
-            .width(Fill),
-        text(badge_text)
-            .size(12)
-            .font(bold())
-            .color(badge_fg)
-            .wrapping(iced::widget::text::Wrapping::None),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .width(Fill);
-
-    let mut toggle_btn = button(
-        container(row_body)
-            .width(Fill)
-            .padding(Padding::from([9.0, 11.0])),
-    )
-    .padding(0)
-    .width(Fill)
-    .style(move |_, st| {
-        let bg = match st {
-            button::Status::Hovered if !on => t_copy.palette.control_hover,
-            _ => fill_col,
-        };
-        button::Style {
-            background: Some(color(bg).into()),
-            text_color: color(t_copy.palette.text),
-            border: Border {
-                color: color(border_col),
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            shadow: IcedShadow::default(),
-            snap: false,
-        }
-    });
-    if !runtime.delegation_saving {
-        toggle_btn = toggle_btn.on_press(Action::BroDelegationToggle {
+    let toggle = crate::view::switch_control(
+        t,
+        on,
+        color(t.palette.accent),
+        color(t.palette.toggle_off),
+        color(t.palette.knob),
+        (!runtime.delegation_saving).then(|| Action::BroDelegationToggle {
             bot_id: bot_id.to_string(),
             accept: !on,
-        });
-    }
+        }),
+    );
+    let toggle_btn = container(
+        row![
+            text(Key::BroDelegationToggleLabel)
+                .size(13)
+                .color(color(t.palette.text))
+                .width(Fill),
+            toggle,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .width(Fill)
+    .padding(Padding::from([9.0, 11.0]))
+    .style(move |_| container::Style {
+        background: Some(color(t_copy.palette.window).into()),
+        border: Border {
+            color: color(t_copy.palette.border),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..container::Style::default()
+    });
 
     let mut col = column![
         header,
@@ -664,6 +624,8 @@ fn bro_delegation_card<'a>(
         .into()
 }
 
+/// Wave 5 P4-3: Per-bot runtime isolation card.
+/// - Owner: interactive 2-option radio group (`group_shared` / `per_bot`).
 /// - Non-owner: read-only display ONLY — never renders a switch control.
 fn bro_runtime_card<'a>(
     t: &Skin,
