@@ -1810,51 +1810,7 @@ impl App {
                 Task::none()
             }
             Some("bro-sidebar") => {
-                self.page = Page::Group;
-                self.narrow_open = false;
-                // Store the preset in the fake host so async preference loads
-                // return the same pin/hide settings.
-                let mut presets = vec![robroz_contract::BroPrefs {
-                    bot_id: "bot-ada".into(),
-                    pinned: true,
-                    hidden: false,
-                }];
-                let existing = self.bros.iter().find(|b| {
-                    b.id != "bot-ada"
-                        && b.dm_group_id
-                            .as_deref()
-                            .is_some_and(|dm| self.convs.get(dm).is_some())
-                });
-                let hidden_id = if let Some(other) = existing {
-                    Some(other.id.clone())
-                } else if let Ok(created) = self.api.create_bro(Some("隐藏助手"), None) {
-                    if let Some(dm) = created.dm_group_id.clone() {
-                        self.convs.upsert(&dm, &created.name, true);
-                        self.convs.set_flags(&dm, true, None);
-                    }
-                    let id = created.id.clone();
-                    self.bros.push(created);
-                    Some(id)
-                } else {
-                    None
-                };
-                if let Some(oid) = hidden_id {
-                    presets.push(robroz_contract::BroPrefs {
-                        bot_id: oid,
-                        pinned: false,
-                        hidden: true,
-                    });
-                }
-                for p in presets {
-                    let body = robroz_contract::PatchBroPrefs {
-                        pinned: Some(p.pinned),
-                        hidden: Some(p.hidden),
-                    };
-                    let _ = self.api.patch_bro_prefs(&p.bot_id, &body);
-                    self.bro_contacts.apply_prefs(p);
-                }
-                let _ = self.api.pause_bro("bot-ada");
-                self.bro_contacts.set_paused("bot-ada", true);
+                self.setup_sidebar_screenshot();
                 Task::none()
             }
             Some("bro-canceled-task") => {
@@ -1889,6 +1845,69 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Initialize or restore the sidebar screenshot fixture. Loading `me` and
+    /// `bros` may both call this, and a stale `bros` response can replace the
+    /// local list after the fake host has created the hidden bot.
+    fn setup_sidebar_screenshot(&mut self) {
+        self.page = Page::Group;
+        self.narrow_open = false;
+        // Store the preset in the fake host so async preference loads
+        // return the same pin/hide settings.
+        let mut presets = vec![robroz_contract::BroPrefs {
+            bot_id: "bot-ada".into(),
+            pinned: true,
+            hidden: false,
+        }];
+        // Reuse the bot already stored in the fake host instead of creating
+        // another one when an asynchronous load dropped it locally.
+        if let Ok(host_bros) = self.api.bros() {
+            for b in host_bros {
+                if b.name == "隐藏助手"
+                    && b.id.starts_with("fake-bro-")
+                    && !self.bros.iter().any(|local| local.id == b.id)
+                {
+                    self.bros.push(b);
+                }
+            }
+        }
+        let existing = self.bros.iter().find(|b| {
+            b.id != "bot-ada"
+                && b.dm_group_id
+                    .as_deref()
+                    .is_some_and(|dm| self.convs.get(dm).is_some())
+        });
+        let hidden_id = if let Some(other) = existing {
+            Some(other.id.clone())
+        } else if let Ok(created) = self.api.create_bro(Some("隐藏助手"), None) {
+            if let Some(dm) = created.dm_group_id.clone() {
+                self.convs.upsert(&dm, &created.name, true);
+                self.convs.set_flags(&dm, true, None);
+            }
+            let id = created.id.clone();
+            self.bros.push(created);
+            Some(id)
+        } else {
+            None
+        };
+        if let Some(oid) = hidden_id {
+            presets.push(robroz_contract::BroPrefs {
+                bot_id: oid,
+                pinned: false,
+                hidden: true,
+            });
+        }
+        for p in presets {
+            let body = robroz_contract::PatchBroPrefs {
+                pinned: Some(p.pinned),
+                hidden: Some(p.hidden),
+            };
+            let _ = self.api.patch_bro_prefs(&p.bot_id, &body);
+            self.bro_contacts.apply_prefs(p);
+        }
+        let _ = self.api.pause_bro("bot-ada");
+        self.bro_contacts.set_paused("bot-ada", true);
     }
 
     fn dm_bro(&self, group: &str) -> Option<&Bro> {
@@ -5647,7 +5666,14 @@ impl App {
                 }
             }
             Message::BrosPrefsLoaded(result) => {
-                if let Ok(list) = result {
+                if let Ok(mut list) = result {
+                    // A screenshot fixture may have stored its presets after
+                    // this request read the fake host. Use the current presets.
+                    if self.fake && std::env::var("ROBROZ_PAGE").as_deref() == Ok("bro-sidebar") {
+                        if let Ok(current) = self.api.bros_prefs() {
+                            list = current;
+                        }
+                    }
                     self.bro_contacts.apply_prefs_list(list);
                 }
             }
@@ -9487,5 +9513,291 @@ mod tests {
             Some("第 2/3 步")
         );
         assert_eq!(super::visible_step_progress(&t, &card, 120.0), None);
+    }
+}
+
+#[cfg(test)]
+mod sidebar_contacts_tests {
+    use super::*;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::{Pixels, Rectangle};
+    use std::future::Future;
+
+    #[derive(Default)]
+    struct Collected {
+        texts: Vec<(String, Rectangle)>,
+    }
+
+    impl Operation for Collected {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.texts.push((text.to_string(), bounds));
+        }
+    }
+
+    #[test]
+    fn hidden_toggle_and_paused_rows_are_consistent_across_skins() {
+        let _zh = i18n::scoped(Locale::Zh);
+        let future =
+            <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"));
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let renderer = loop {
+            if let std::task::Poll::Ready(r) = future.as_mut().poll(&mut cx) {
+                break r.expect("headless renderer");
+            }
+            std::thread::yield_now();
+        };
+
+        let mut list = Conversations::default();
+        list.upsert("dm-ada", "Ada", true);
+        list.touch("dm-ada", Some("Ada preview".into()), None);
+        list.upsert("dm-other", "Other", true);
+        list.touch("dm-other", Some("Other preview".into()), None);
+        list.upsert("dm-hidden", "隐一", true);
+        list.upsert("dm-hidden2", "隐二", true);
+        list.upsert("next", "下一个", false);
+
+        for mode in [Mode::Light, Mode::Dark] {
+            for (name, base) in [
+                ("solid", Skin::for_mode(mode)),
+                ("macos", robroz_skin_macos::skin(mode)),
+                ("fluent", robroz_skin_fluent::skin(mode)),
+                ("adwaita", robroz_skin_adwaita::skin(mode)),
+            ] {
+                for width in [224.0, 374.0] {
+                    let t = base.for_input(false, width);
+                    let mut state = robroz_ui::cards::v0411::BroContactsState::default();
+                    assert!(!state.show_hidden);
+                    for step in 0..3 {
+                        let expanded = state.show_hidden;
+                        let mut panel = view::conversation_list(
+                            &t,
+                            view::HomeList {
+                                list: &list,
+                                selected: None,
+                                now: 0,
+                                width,
+                                query: "",
+                                me_name: None,
+                                self_menu: false,
+                                scale: 1.0,
+                                active_tasks: 0,
+                                pinned_groups: HashSet::new(),
+                                hidden_groups: HashSet::from([
+                                    "dm-hidden".to_string(),
+                                    "dm-hidden2".to_string(),
+                                ]),
+                                paused_groups: HashSet::from(["dm-ada".to_string()]),
+                                show_hidden: state.show_hidden,
+                            },
+                        );
+                        let mut tree = Tree::new(&panel);
+                        let node = panel.as_widget_mut().layout(
+                            &mut tree,
+                            &renderer,
+                            &layout::Limits::new(Size::ZERO, Size::new(width, 780.0)),
+                        );
+                        let mut out = Collected::default();
+                        panel.as_widget_mut().operate(
+                            &mut tree,
+                            Layout::new(&node),
+                            &renderer,
+                            &mut out,
+                        );
+                        let has = |s: &str| out.texts.iter().any(|(text, _)| text == s);
+                        let find = |s: &str| {
+                            out.texts
+                                .iter()
+                                .find(|(text, _)| text == s)
+                                .unwrap_or_else(|| {
+                                    panic!("{name} {width}: missing {s}; {:?}", out.texts)
+                                })
+                                .1
+                        };
+                        assert_eq!(expanded, step == 1);
+                        for hidden in ["隐一", "隐二"] {
+                            assert_eq!(
+                                has(hidden),
+                                expanded,
+                                "{name} {mode:?} width={width} expanded={expanded}: {:?}",
+                                out.texts
+                            );
+                        }
+                        assert_eq!(has("收起已隐藏"), expanded, "{name}: {:?}", out.texts);
+                        assert_eq!(has("显示已隐藏（2）"), !expanded, "{name}: {:?}", out.texts);
+                        assert!(
+                            has("Ada") && has("Other") && has("下一个"),
+                            "{name} {width}: {:?}",
+                            out.texts
+                        );
+
+                        let ada = find("Ada");
+                        let badge = find("已暂停");
+                        let preview = find("Ada preview");
+                        let other = find("Other");
+                        let other_preview = find("Other preview");
+                        assert!(
+                            badge.x >= ada.x + ada.width,
+                            "{name}: badge must follow the name: {ada:?} {badge:?}"
+                        );
+                        let badge_center = badge.y + badge.height / 2.0;
+                        let name_center = ada.y + ada.height / 2.0;
+                        assert!(
+                            (badge_center - name_center).abs() < 4.0,
+                            "{name}: badge must be on the name line: {ada:?} {badge:?}"
+                        );
+                        assert!(badge.x + badge.width <= width + 0.5);
+                        assert!(preview.y >= ada.y + ada.height - 0.5);
+                        assert!(
+                            ((preview.y - ada.y) - (other_preview.y - other.y)).abs() < 0.5,
+                            "{name}: paused row differs from other rows"
+                        );
+                        let row_h = t
+                            .chrome
+                            .map_or(robroz_ui_row_height(), |c| c.conversation_h);
+                        assert!(
+                            ((other.y - ada.y) - row_h).abs() < 2.0,
+                            "{name}: unexpected row spacing: {ada:?} {other:?}, height {row_h}"
+                        );
+                        state.show_hidden = !state.show_hidden;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paused_badges_fit_beside_dates_in_desktop_sidebars() {
+        let future =
+            <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"));
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let renderer = loop {
+            if let std::task::Poll::Ready(r) = future.as_mut().poll(&mut cx) {
+                break r.expect("headless renderer");
+            }
+            std::thread::yield_now();
+        };
+
+        for (locale, badge_text) in [(Locale::Zh, "已暂停"), (Locale::En, "Paused")] {
+            let _locale = i18n::scoped(locale);
+            for (skin_name, base) in [
+                ("solid", Skin::for_mode(Mode::Light)),
+                ("macos", robroz_skin_macos::skin(Mode::Light)),
+                ("fluent", robroz_skin_fluent::skin(Mode::Light)),
+                ("adwaita", robroz_skin_adwaita::skin(Mode::Light)),
+            ] {
+                let width = if matches!(skin_name, "solid" | "adwaita") {
+                    base.controls.sidebar_w - 16.0
+                } else {
+                    base.controls.sidebar_w
+                };
+                for bot_name in ["Ada", "A very long assistant name", "运营日报助手"] {
+                    let mut list = Conversations::default();
+                    list.upsert("paused", bot_name, true);
+                    list.touch(
+                        "paused",
+                        Some("preview".into()),
+                        Some("2026-10-07T12:00:00Z".into()),
+                    );
+                    list.upsert("other", "Other", true);
+                    list.touch("other", Some("other preview".into()), None);
+                    let t = base.for_input(false, width);
+                    let mut panel = view::conversation_list(
+                        &t,
+                        view::HomeList {
+                            list: &list,
+                            selected: None,
+                            now: 1_791_806_400,
+                            width,
+                            query: "",
+                            me_name: None,
+                            self_menu: false,
+                            scale: 1.0,
+                            active_tasks: 0,
+                            pinned_groups: HashSet::from(["paused".to_string()]),
+                            hidden_groups: HashSet::new(),
+                            paused_groups: HashSet::from(["paused".to_string()]),
+                            show_hidden: false,
+                        },
+                    );
+                    let mut tree = Tree::new(&panel);
+                    let node = panel.as_widget_mut().layout(
+                        &mut tree,
+                        &renderer,
+                        &layout::Limits::new(
+                            Size::ZERO,
+                            Size::new(
+                                if skin_name == "solid" {
+                                    width
+                                } else {
+                                    base.controls.sidebar_w
+                                },
+                                780.0,
+                            ),
+                        ),
+                    );
+                    let mut out = Collected::default();
+                    panel.as_widget_mut().operate(
+                        &mut tree,
+                        Layout::new(&node),
+                        &renderer,
+                        &mut out,
+                    );
+                    let badge = out
+                        .texts
+                        .iter()
+                        .find(|(text, _)| text == badge_text)
+                        .unwrap_or_else(|| panic!("missing badge: {:?}", out.texts))
+                        .1;
+                    let center = badge.y + badge.height / 2.0;
+                    let line: Vec<_> = out
+                        .texts
+                        .iter()
+                        .filter(|(text, b)| {
+                            text != badge_text && ((b.y + b.height / 2.0) - center).abs() < 5.0
+                        })
+                        .collect();
+                    let names: Vec<_> = line.iter().filter(|(_, b)| b.x < badge.x).collect();
+                    let dates: Vec<_> = line.iter().filter(|(_, b)| b.x > badge.x).collect();
+                    let context =
+                        format!("{skin_name} {locale:?} {width} {bot_name}: {:?}", out.texts);
+                    assert_eq!(names.len(), 1, "{context}");
+                    assert_eq!(dates.len(), 1, "{context}");
+                    let (shown_name, name_box) = names[0];
+                    let date = dates[0].1;
+                    assert!(name_box.x + name_box.width <= badge.x, "{context}");
+                    assert!(
+                        badge.x + badge.width + 2.0 <= date.x,
+                        "badge overlaps the date: {context}"
+                    );
+                    assert!(date.x + date.width <= base.controls.sidebar_w, "{context}");
+                    let preview = out
+                        .texts
+                        .iter()
+                        .find(|(text, _)| text == "preview")
+                        .unwrap()
+                        .1;
+                    assert!(preview.y >= name_box.y + name_box.height - 0.5, "{context}");
+                    if bot_name != "Ada" {
+                        assert!(shown_name.ends_with('…'), "{context}");
+                    }
+                    if bot_name == "Ada" && locale == Locale::Zh {
+                        assert_eq!(shown_name, "Ada", "{context}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn robroz_ui_row_height() -> f32 {
+        64.0
     }
 }

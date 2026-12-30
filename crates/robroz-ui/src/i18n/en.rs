@@ -1799,15 +1799,15 @@ pub(super) fn text(key: Key) -> &'static str {
         // Needs UI review.
         Key::SidebarShowHidden => "Show hidden ({0})",
         // Needs UI review.
-        Key::SidebarHideHidden => "Hide hidden ({0})",
+        Key::SidebarHideHidden => "Hide hidden",
         // Needs UI review.
         Key::BroPauseBtn => "Pause",
         // Needs UI review.
         Key::BroResumeBtn => "Resume",
         // Needs UI review.
-        Key::BroPauseAllBtn => "Pause all",
+        Key::BroPauseAllBtn => "Pause all my bots",
         // Needs UI review.
-        Key::BroResumeAllBtn => "Resume all",
+        Key::BroResumeAllBtn => "Resume all my bots",
         // Needs UI review.
         Key::BroDescTitle => "Description",
         // Needs UI review.

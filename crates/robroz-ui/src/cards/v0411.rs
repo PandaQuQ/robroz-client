@@ -543,13 +543,23 @@ mod tests {
         for value in [
             i18n::t(Key::TaskCanceledBroDeleted).to_string(),
             Key::SidebarShowHidden.fill(&[&1]),
-            Key::SidebarHideHidden.fill(&[&1]),
         ] {
             assert!(value.contains('（') && value.ends_with('）'), "{value}");
             assert!(!value.contains('(') && !value.contains(')'), "{value}");
             assert!(!value.contains("（ ") && !value.contains(" ）"), "{value}");
         }
         assert_eq!(Key::SidebarShowHidden.fill(&[&1]), "显示已隐藏（1）");
+        assert_eq!(i18n::t(Key::SidebarHideHidden), "收起已隐藏");
+        assert_eq!(i18n::t(Key::BroPauseAllBtn), "暂停我的全部 bot");
+        assert_eq!(i18n::t(Key::BroResumeAllBtn), "恢复我的全部 bot");
+        assert_eq!(
+            i18n::text_in(i18n::Locale::En, Key::BroPauseAllBtn),
+            "Pause all my bots"
+        );
+        assert_eq!(
+            i18n::text_in(i18n::Locale::En, Key::BroResumeAllBtn),
+            "Resume all my bots"
+        );
         assert_eq!(Key::BroRoutinesCount.fill(&[&0]), "0 个");
         assert_eq!(i18n::t(Key::BroRoutinesTitle), "定时任务");
     }

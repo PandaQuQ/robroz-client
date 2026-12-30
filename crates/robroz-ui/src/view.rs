@@ -6086,15 +6086,13 @@ fn conversation_row<'a>(
         .width(Length::Fixed(h::ROW_FACE_W))
         .align_x(Alignment::Center);
     let body_w = width - 2.0 * ROW_PAD_H - ROW_GAP - h::ROW_FACE_W;
-    let compact_paused = paused && width < 320.0;
-    let paused_w =
-        if !paused || (compact_paused && t.chrome.map_or(h::ROW, |c| c.conversation_h) >= 60.0) {
-            0.0
-        } else if crate::i18n::locale() == crate::i18n::Locale::Zh {
-            50.0
-        } else {
-            62.0
-        };
+    let paused_w = if !paused {
+        0.0
+    } else if crate::i18n::locale() == crate::i18n::Locale::Zh {
+        50.0
+    } else {
+        62.0
+    };
     let name = conversations::fit(
         &c.name,
         units_in(t, body_w - TIME_W - paused_w, h::ROW_NAME),
@@ -6114,54 +6112,71 @@ fn conversation_row<'a>(
     if c.unread > 0 {
         time_col = time_col.push(unread_dot(t));
     }
-    let mut paused_below: Option<Element<'a, Action>> = None;
-    let mut name_row = row![text(name)
-        .size(h::ROW_NAME)
-        .font(bold())
-        .wrapping(Wrapping::None)
-        .color(color(t.palette.text)),]
-    .spacing(5)
-    .align_y(Alignment::Center);
-    if paused {
+    let top: Element<'a, Action> = if paused {
         let warn = admin_warning_color(t);
-        let badge = container(
-            text(Key::BroPausedBadge)
-                .size(10.5)
-                .color(warn)
-                .wrapping(Wrapping::None),
-        )
-        .padding(Padding::from([0.0, 4.0]))
-        .style(move |_| container::Style {
-            border: Border {
-                color: warn,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..container::Style::default()
-        });
-        if compact_paused && t.chrome.map_or(h::ROW, |c| c.conversation_h) >= 60.0 {
-            paused_below = Some(badge.into());
-        } else {
-            name_row = name_row.push(badge);
+        let badge = |pad: f32| -> Element<'a, Action> {
+            container(
+                text(Key::BroPausedBadge)
+                    .size(10.5)
+                    .color(warn)
+                    .wrapping(Wrapping::None),
+            )
+            .padding(Padding::from([0.0, pad]))
+            .style(move |_| container::Style {
+                border: Border {
+                    color: warn,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+        };
+        let chars: Vec<char> = c.name.chars().collect();
+        let limit = 64;
+        let start = chars.len().min(limit);
+        let mut candidates = Vec::new();
+        for n in (0..=start).rev() {
+            let mut candidate: String = chars[..n].iter().collect();
+            if n < chars.len() {
+                candidate.push('…');
+            }
+            candidates.push(
+                text(candidate)
+                    .size(h::ROW_NAME)
+                    .font(bold())
+                    .wrapping(Wrapping::None)
+                    .color(color(t.palette.text))
+                    .into(),
+            );
         }
-    }
-    let separate_paused = paused_below.is_some();
-    let top = row![container(name_row).width(Fill).clip(true), time_col,]
-        .spacing(6)
-        // No preview: the name sits on the row's centre line, no empty line
-        // below it.
-        .align_y(if has_preview {
-            Alignment::Start
-        } else {
-            Alignment::Center
-        });
+        crate::paused_row::paused_row(
+            time_col.into(),
+            badge(4.0),
+            badge(2.0),
+            candidates,
+            has_preview,
+        )
+    } else {
+        let name_row = row![text(name)
+            .size(h::ROW_NAME)
+            .font(bold())
+            .wrapping(Wrapping::None)
+            .color(color(t.palette.text)),]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        row![container(name_row).width(Fill).clip(true), time_col,]
+            .spacing(6)
+            // No preview: the name sits on the row's centre line, no empty line
+            // below it.
+            .align_y(if has_preview {
+                Alignment::Start
+            } else {
+                Alignment::Center
+            })
+            .into()
+    };
     let mut body = column![top].spacing(2).width(Fill).clip(true);
-    if let Some(badge) = paused_below {
-        body = body.push(badge);
-    }
-    if separate_paused {
-        body = body.spacing(0);
-    }
     if has_preview {
         body = body.push(
             container(
@@ -6236,7 +6251,15 @@ fn conversation_row<'a>(
         })
         .into();
     // Truncated names show the full name on hover. The sidebar stays 220px.
-    if truncated {
+    let paused_may_truncate = paused && {
+        let estimate: usize = c
+            .name
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum();
+        estimate as f32 * h::ROW_NAME * t.type_.unit_width > body_w - TIME_W - paused_w
+    };
+    if truncated || paused_may_truncate {
         name_tooltip(t, row_btn, c.name.clone())
     } else {
         row_btn
@@ -6675,6 +6698,35 @@ pub fn group_menu_popover<'a>(t: &Skin, can_manage: bool, scale: f32) -> Element
     popover_box(&t, robroz_tokens::home::MENU_W, rows)
 }
 
+/// Shared visibility, ordering and hidden-toggle label for every skin.
+fn sidebar_contents<'a>(home: &HomeList<'a>) -> (Vec<&'a Conversation>, Option<String>) {
+    let mut hidden_count = 0usize;
+    let mut pinned = Vec::new();
+    let mut normal = Vec::new();
+    for c in home.list.matching(home.query) {
+        if home.hidden_groups.contains(&c.group_id) {
+            hidden_count += 1;
+            if !home.show_hidden {
+                continue;
+            }
+        }
+        if home.pinned_groups.contains(&c.group_id) {
+            pinned.push(c);
+        } else {
+            normal.push(c);
+        }
+    }
+    pinned.extend(normal);
+    let toggle = if hidden_count == 0 {
+        None
+    } else if home.show_hidden {
+        Some(crate::i18n::t(Key::SidebarHideHidden).to_string())
+    } else {
+        Some(Key::SidebarShowHidden.fill(&[&hidden_count]))
+    };
+    (pinned, toggle)
+}
+
 /// The IM list: a `+` on top, 64px rows, a floating search capsule and
 /// the self-row (Settings / sign out). `width` fits the preview line.
 pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action> {
@@ -6747,26 +6799,9 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
     if mac {
         rows = rows.push(Space::new().height(4.0));
     }
-    let matched = home.list.matching(home.query);
-    let mut hidden_count = 0usize;
-    let mut pinned_rows = Vec::new();
-    let mut normal_rows = Vec::new();
-    for c in matched {
-        let is_hidden = home.hidden_groups.contains(&c.group_id);
-        if is_hidden {
-            hidden_count += 1;
-            if !home.show_hidden {
-                continue;
-            }
-        }
-        if home.pinned_groups.contains(&c.group_id) {
-            pinned_rows.push(c);
-        } else {
-            normal_rows.push(c);
-        }
-    }
-    pinned_rows.extend(normal_rows);
-    let shown = pinned_rows;
+    // All skins, including Adwaita's boxed list, render the same filtered rows
+    // and the toggle derived from that same state.
+    let (shown, hidden_toggle) = sidebar_contents(&home);
     if home.list.is_empty() {
         rows = rows.push(
             container(
@@ -6832,12 +6867,7 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             ));
         }
     }
-    if hidden_count > 0 {
-        let lbl = if home.show_hidden {
-            Key::SidebarHideHidden.fill(&[&hidden_count])
-        } else {
-            Key::SidebarShowHidden.fill(&[&hidden_count])
-        };
+    if let Some(lbl) = hidden_toggle {
         rows = rows.push(
             container(
                 button(
