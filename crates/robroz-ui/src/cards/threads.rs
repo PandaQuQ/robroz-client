@@ -34,6 +34,10 @@ pub struct ThreadDrawer {
     pub sending: bool,
     pub error: Option<String>,
     pub root_expanded: bool,
+    /// Web deep link: reply to reveal once the thread has loaded.
+    pub pending_focus: Option<String>,
+    /// Web deep link: reply currently highlighted.
+    pub highlighted_reply: Option<String>,
 }
 
 impl ThreadDrawer {
@@ -50,6 +54,8 @@ impl ThreadDrawer {
             sending: false,
             error: None,
             root_expanded: false,
+            pending_focus: None,
+            highlighted_reply: None,
         }
     }
 

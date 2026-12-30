@@ -127,6 +127,8 @@ pub enum Message {
     ),
     ThreadReplied(String, String, Result<(), ApiError>),
     DeepLinkEvents(String, String, Result<Vec<Event>, ApiError>),
+    ThreadFocusReady(u64, String),
+    ThreadHighlightExpired(u64),
     Ime(ImeBridgeEvent),
 }
 
@@ -173,6 +175,8 @@ pub struct App {
     pending_link: Option<crate::push::DeepLink>,
     /// Event to reveal after the linked group's events load.
     pending_event: Option<String>,
+    /// Distinguishes timers for successive thread deep links.
+    thread_focus_seq: u64,
     pub(crate) push: crate::push_ui::PushSettings,
     /// Open web thread panel.
     pub(crate) thread: Option<robroz_ui::cards::threads::ThreadDrawer>,
@@ -270,6 +274,7 @@ impl App {
             next_demo_seq: 10,
             pending_link: None,
             pending_event: None,
+            thread_focus_seq: 0,
             push: crate::push_ui::PushSettings::default(),
             thread: None,
             thread_roots: HashMap::new(),
@@ -561,7 +566,16 @@ impl App {
         self.thread = Some(robroz_ui::cards::threads::ThreadDrawer::open(
             group_id, root,
         ));
+        self.thread_focus_seq += 1;
         self.reload_thread()
+    }
+
+    fn open_linked_thread(&mut self, target: crate::thread::DeepLinkTarget) -> Task<Message> {
+        let task = self.open_thread(target.root);
+        if let Some(drawer) = self.thread.as_mut() {
+            drawer.pending_focus = target.reply;
+        }
+        task
     }
 
     fn reload_thread(&mut self) -> Task<Message> {
@@ -994,10 +1008,8 @@ impl App {
                 if self.active_group.as_deref() == Some(gid.as_str()) {
                     if let Some(event) = self.pending_event.take() {
                         let events = self.group_events.get(&gid).cloned().unwrap_or_default();
-                        if let crate::thread::ThreadRoute::Thread(root) =
-                            crate::thread::route_deep_link_event(&events, &event)
-                        {
-                            return Task::batch([images, self.open_thread(root)]);
+                        if let Some(target) = crate::thread::deep_link_target(&events, &event) {
+                            return Task::batch([images, self.open_linked_thread(target)]);
                         }
                         // Thread replies are omitted from the main timeline by default.
                         if !events
@@ -1211,8 +1223,22 @@ impl App {
                 if drawer.group_id != gid || drawer.root_message_id != root {
                     return Task::none();
                 }
+                let mut focus = None;
                 match result {
-                    Ok(page) => drawer.loaded(page.page, page.components),
+                    Ok(page) => {
+                        drawer.loaded(page.page, page.components);
+                        if let Some(reply) = drawer.pending_focus.take() {
+                            if drawer
+                                .events
+                                .iter()
+                                .any(|e| crate::thread::event_id(e) == Some(reply.as_str()))
+                            {
+                                drawer.highlighted_reply = Some(reply.clone());
+                                self.thread_focus_seq += 1;
+                                focus = Some((self.thread_focus_seq, reply));
+                            }
+                        }
+                    }
                     Err(_) => drawer.failed(if self.locale == Locale::Zh {
                         "没能加载话题，请重试".to_owned()
                     } else {
@@ -1220,15 +1246,48 @@ impl App {
                     }),
                 }
                 self.sync_board_owners();
-                self.load_component_images()
+                let images = self.load_component_images();
+                if let Some((seq, reply)) = focus {
+                    let ready = reply;
+                    Task::batch([
+                        images,
+                        Task::perform(crate::push_browser::delay(50), move |_| {
+                            Message::ThreadFocusReady(seq, ready.clone())
+                        }),
+                        Task::perform(
+                            crate::push_browser::delay(crate::push_browser::THREAD_HIGHLIGHT_MS),
+                            move |_| Message::ThreadHighlightExpired(seq),
+                        ),
+                    ])
+                } else {
+                    images
+                }
+            }
+            Message::ThreadFocusReady(seq, reply) => {
+                if seq == self.thread_focus_seq
+                    && self
+                        .thread
+                        .as_ref()
+                        .is_some_and(|d| d.highlighted_reply.as_deref() == Some(reply.as_str()))
+                {
+                    view::scroll_to_thread_reply(&reply)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ThreadHighlightExpired(seq) => {
+                if seq == self.thread_focus_seq {
+                    if let Some(drawer) = self.thread.as_mut() {
+                        drawer.highlighted_reply = None;
+                    }
+                }
+                Task::none()
             }
             Message::DeepLinkEvents(gid, event, result) => {
                 if self.active_group.as_deref() == Some(gid.as_str()) {
                     if let Ok(events) = result {
-                        if let crate::thread::ThreadRoute::Thread(root) =
-                            crate::thread::route_deep_link_event(&events, &event)
-                        {
-                            return self.open_thread(root);
+                        if let Some(target) = crate::thread::deep_link_target(&events, &event) {
+                            return self.open_linked_thread(target);
                         }
                     }
                 }

@@ -126,6 +126,7 @@ pub fn decode_events_lenient(body: &str) -> Result<Vec<Event>, ApiError> {
     let mut out = Vec::with_capacity(env.events.len());
     for item in env.events {
         robroz_ui::cards::v0414::remember_raw(&item);
+        crate::thread::remember_delivery_root(&item);
         if let Ok(ev) = serde_json::from_value::<Event>(item) {
             out.push(ev);
         }

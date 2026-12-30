@@ -63,6 +63,67 @@ pub fn route_deep_link_event(events: &[Event], event_id_wanted: &str) -> ThreadR
     ThreadRoute::Timeline
 }
 
+thread_local! {
+    /// Plain deliveries in threads lose their root when decoded into the typed contract.
+    static DELIVERY_ROOTS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn remember_delivery_root(raw: &serde_json::Value) {
+    if raw.get("type").and_then(|v| v.as_str()) != Some("delivery") {
+        return;
+    }
+    let Some(id) = raw.get("id").and_then(|v| v.as_str()) else {
+        return;
+    };
+    DELIVERY_ROOTS.with(|m| {
+        let mut m = m.borrow_mut();
+        match raw
+            .get("threadRootId")
+            .and_then(|v| v.as_str())
+            .filter(|r| !r.is_empty())
+        {
+            Some(root) => {
+                m.insert(id.to_owned(), root.to_owned());
+            }
+            None => {
+                m.remove(id);
+            }
+        }
+    });
+}
+
+/// A thread drawer to open, and the reply within it to reveal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepLinkTarget {
+    pub root: String,
+    pub reply: Option<String>,
+}
+
+pub fn deep_link_target(events: &[Event], wanted: &str) -> Option<DeepLinkTarget> {
+    let event = events.iter().find(|e| event_id(e) == Some(wanted))?;
+    let plain_delivery = match event {
+        Event::Delivery { id, .. } => DELIVERY_ROOTS.with(|m| m.borrow().get(id).cloned()),
+        _ => None,
+    };
+    if let Some(root) = plain_delivery {
+        return Some(DeepLinkTarget {
+            root,
+            reply: Some(wanted.to_owned()),
+        });
+    }
+    match route_event(event) {
+        ThreadRoute::Thread(root) => Some(DeepLinkTarget {
+            root,
+            reply: Some(wanted.to_owned()),
+        }),
+        ThreadRoute::Timeline => match route_deep_link_event(events, wanted) {
+            ThreadRoute::Thread(root) => Some(DeepLinkTarget { root, reply: None }),
+            ThreadRoute::Timeline => None,
+        },
+    }
+}
+
 /// Reply count shown on a root message's thread entry.
 pub fn reply_count(event: &Event) -> Option<(String, u32, Option<String>)> {
     match event {
@@ -132,6 +193,39 @@ mod tests {
             route_deep_link_event(&events, "missing"),
             ThreadRoute::Timeline
         );
+    }
+
+    #[test]
+    fn deep_link_reveals_only_thread_replies() {
+        let body = json!({"events": [
+            {"type":"message","id":"dl-root","kind":"text","body":"root","createdAt":"2026-12-30T05:00:00Z","threadReplyCount":3},
+            {"type":"message","id":"dl-reply","kind":"text","body":"reply","createdAt":"2026-12-30T05:01:00Z","threadRootId":"dl-root"},
+            {"type":"delivery","id":"dl-delivery","summary":"plain reply","path":"","briefing":false,"createdAt":"2026-12-30T05:02:00Z","threadRootId":"dl-root"},
+            {"type":"delivery","id":"dl-card","summary":"选哪个？","path":"","briefing":false,"createdAt":"2026-12-30T05:03:00Z","threadRootId":"dl-root",
+             "component":{"kind":"option_board","fallbackText":"选哪个？","botId":"bot-a","botName":"A","question":"选哪个？","multi":false,"options":[{"id":"a","label":"甲"}],"answer":null,"answeredAt":null,"answeredBy":null}},
+            {"type":"message","id":"dl-main","kind":"text","body":"main","createdAt":"2026-12-30T05:04:00Z"}
+        ]}).to_string();
+        let events = crate::protocol::decode_events_lenient(&body).unwrap();
+        assert_eq!(events.len(), 5);
+        for reply in ["dl-reply", "dl-delivery", "dl-card"] {
+            assert_eq!(
+                deep_link_target(&events, reply),
+                Some(DeepLinkTarget {
+                    root: "dl-root".into(),
+                    reply: Some(reply.into())
+                }),
+                "{reply}"
+            );
+        }
+        assert_eq!(
+            deep_link_target(&events, "dl-root"),
+            Some(DeepLinkTarget {
+                root: "dl-root".into(),
+                reply: None
+            })
+        );
+        assert_eq!(deep_link_target(&events, "dl-main"), None);
+        assert_eq!(deep_link_target(&events, "missing"), None);
     }
 
     #[test]

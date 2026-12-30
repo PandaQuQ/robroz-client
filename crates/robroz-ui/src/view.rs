@@ -3683,6 +3683,118 @@ pub fn thread_entry<'a>(
 }
 
 /// Wave 2 P1-1: right-side thread drawer (wide >=960px) or full-width secondary page (narrow).
+/// Id of the scrollable reply list in the web thread drawer.
+pub const THREAD_SCROLL: &str = "web-thread-replies";
+
+pub fn thread_reply_anchor(id: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("thread-reply:{id}"))
+}
+
+fn frame_reply<'a>(
+    t: &Skin,
+    drawer: &ThreadDrawer,
+    id: &str,
+    content: Element<'a, Action>,
+) -> Element<'a, Action> {
+    if t.chrome.is_none() {
+        return content;
+    }
+    let content: Element<'a, Action> = if drawer.highlighted_reply.as_deref() == Some(id) {
+        // Same overlay as the desktop task highlight.
+        let accent = color(t.chat.accent);
+        let radius = t.radii.card;
+        let overlay = container(space::horizontal())
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: accent,
+                    width: 2.0,
+                    radius: radius.into(),
+                },
+                ..container::Style::default()
+            });
+        iced::widget::stack![content, overlay].into()
+    } else {
+        content
+    };
+    container(content)
+        .id(thread_reply_anchor(id))
+        .width(Fill)
+        .into()
+}
+
+/// Scroll the web thread drawer to a reply, leaving room above it.
+pub fn scroll_to_thread_reply<T: Send + 'static>(id: &str) -> iced::Task<T> {
+    use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
+    use iced::advanced::widget::{operate, Id};
+    use iced::widget::operation::AbsoluteOffset;
+    use iced::{Rectangle, Vector};
+
+    struct Locate {
+        reply: Id,
+        feed: Id,
+        top: Option<f32>,
+        feed_box: Option<(Rectangle, Rectangle)>,
+    }
+
+    impl Operation<Option<AbsoluteOffset>> for Locate {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn Operation<Option<AbsoluteOffset>>),
+        ) {
+            operate(self);
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&self.reply) {
+                self.top = Some(bounds.y);
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            _translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&self.feed) {
+                self.feed_box = Some((bounds, content_bounds));
+            }
+        }
+
+        fn finish(&self) -> Outcome<Option<AbsoluteOffset>> {
+            Outcome::Some(match (self.top, self.feed_box) {
+                (Some(top), Some((view, content))) => Some(AbsoluteOffset {
+                    x: 0.0,
+                    y: (top - content.y - 24.0).clamp(0.0, (content.height - view.height).max(0.0)),
+                }),
+                _ => None,
+            })
+        }
+    }
+
+    let feed = iced::widget::Id::new(THREAD_SCROLL);
+    operate(Locate {
+        reply: thread_reply_anchor(id),
+        feed: feed.clone(),
+        top: None,
+        feed_box: None,
+    })
+    .then(move |offset| match offset {
+        Some(AbsoluteOffset { x, y }) => iced::widget::operation::scroll_to(
+            feed.clone(),
+            AbsoluteOffset {
+                x: Some(x),
+                y: Some(y),
+            },
+        ),
+        None => iced::Task::none(),
+    })
+}
+
 pub fn thread_drawer<'a>(
     t: &Skin,
     drawer: &'a ThreadDrawer,
@@ -3879,12 +3991,18 @@ pub fn thread_drawer<'a>(
                                 .color(color(t.palette.text2)),
                         );
                     }
-                    body = body.push(crate::cards::v0414::component_card_without_sender(
+                    body = body.push(frame_reply(
                         t,
-                        card,
-                        board_ui.get(id),
-                        component_images,
-                        card_width,
+                        drawer,
+                        id,
+                        (crate::cards::v0414::component_card_without_sender(
+                            t,
+                            card,
+                            board_ui.get(id),
+                            component_images,
+                            card_width,
+                        ))
+                        .into(),
                     ));
                 } else {
                     let bg = color(t.palette.surface);
@@ -3903,21 +4021,28 @@ pub fn thread_drawer<'a>(
                             .size(t.type_.body)
                             .color(color(t.palette.text)),
                     );
-                    body = body.push(container(msg_col).padding([8.0, 12.0]).width(Fill).style(
-                        move |_: &IcedTheme| container::Style {
-                            background: Some(bg.into()),
-                            border: Border {
-                                color: bd,
-                                width: 1.0,
-                                radius: 10.0.into(),
+                    body = body.push(frame_reply(
+                        t,
+                        drawer,
+                        id,
+                        (container(msg_col).padding([8.0, 12.0]).width(Fill).style(
+                            move |_: &IcedTheme| container::Style {
+                                background: Some(bg.into()),
+                                border: Border {
+                                    color: bd,
+                                    width: 1.0,
+                                    radius: 10.0.into(),
+                                },
+                                ..Default::default()
                             },
-                            ..Default::default()
-                        },
+                        ))
+                        .into(),
                     ));
                 }
                 continue;
             }
             if let robroz_contract::Event::Message {
+                id: reply_id,
                 body: text_body,
                 author_name,
                 ..
@@ -3940,24 +4065,33 @@ pub fn thread_drawer<'a>(
                         .size(t.type_.body)
                         .color(color(t.palette.text)),
                 );
-                body = body.push(container(msg_col).padding([8.0, 12.0]).width(Fill).style(
-                    move |_: &IcedTheme| container::Style {
-                        background: Some(bg.into()),
-                        border: Border {
-                            color: bd,
-                            width: 1.0,
-                            radius: 10.0.into(),
+                body = body.push(frame_reply(
+                    t,
+                    drawer,
+                    reply_id,
+                    (container(msg_col).padding([8.0, 12.0]).width(Fill).style(
+                        move |_: &IcedTheme| container::Style {
+                            background: Some(bg.into()),
+                            border: Border {
+                                color: bd,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
                         },
-                        ..Default::default()
-                    },
+                    ))
+                    .into(),
                 ));
             }
         }
     }
 
-    let list = scrollable(container(body).padding([8.0, 12.0]).width(Fill))
+    let mut list = scrollable(container(body).padding([8.0, 12.0]).width(Fill))
         .height(Fill)
         .width(Fill);
+    if t.chrome.is_some() {
+        list = list.id(THREAD_SCROLL);
+    }
 
     let mut input = text_input(threads::COMPOSER_PLACEHOLDER.as_str(), &drawer.draft)
         .size(t.type_.body)

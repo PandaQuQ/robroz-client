@@ -377,3 +377,26 @@ pub async fn register_current(api: &WebApi) -> Result<Option<Enabled>, PushFailu
 pub async fn register_current(_api: &WebApi) -> Result<Option<Enabled>, PushFailure> {
     Ok(None)
 }
+
+/// How long a deep-linked thread reply stays highlighted.
+pub const THREAD_HIGHLIGHT_MS: i32 = 1500;
+
+#[cfg(target_arch = "wasm32")]
+pub async fn delay(ms: i32) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(win) = web_sys::window() {
+            let win: JsValue = win.into();
+            if let Ok(timeout) = get(&win, "setTimeout").dyn_into::<js_sys::Function>() {
+                if timeout.call2(&win, &resolve, &JsValue::from(ms)).is_ok() {
+                    return;
+                }
+            }
+        }
+        let _ = resolve.call0(&JsValue::NULL);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn delay(_ms: i32) {}
