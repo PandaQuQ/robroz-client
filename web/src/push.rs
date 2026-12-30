@@ -316,6 +316,158 @@ mod tests {
 // Push settings: environment decision, subscription API and error mapping.
 // ---------------------------------------------------------------------------
 
+/// Friendly browser name for a push endpoint host, including the redacted
+/// hosts returned by the subscription list.
+pub fn browser_for_endpoint_host(host: &str) -> String {
+    let h = host.to_ascii_lowercase();
+    let under = |domain: &str| {
+        h.strip_suffix(domain)
+            .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
+    };
+    if under("googleapis.com") {
+        "Chrome".into()
+    } else if under("mozilla.com") {
+        "Firefox".into()
+    } else if under("push.apple.com") || h == "***.apple.com" {
+        // The contract redacts every host to its last two labels.
+        "Safari".into()
+    } else if under("notify.windows.com") || h == "***.windows.com" {
+        "Edge".into()
+    } else {
+        host.to_string()
+    }
+}
+
+pub fn os_from_navigator(
+    user_agent: &str,
+    platform: &str,
+    max_touch_points: u32,
+) -> Option<&'static str> {
+    if is_ios(user_agent, platform, max_touch_points) {
+        return Some("iOS");
+    }
+    let s = format!("{} {}", user_agent, platform).to_ascii_lowercase();
+    if s.contains("android") {
+        Some("Android")
+    } else if s.contains("windows") || s.contains("win32") || s.contains("win64") {
+        Some("Windows")
+    } else if s.contains("cros") {
+        Some("ChromeOS")
+    } else if s.contains("macintosh") || s.contains("mac os") || s.contains("macintel") {
+        Some("macOS")
+    } else if s.contains("linux") {
+        Some("Linux")
+    } else {
+        None
+    }
+}
+
+pub fn device_name(host: &str, current: bool, current_os: Option<&str>) -> String {
+    let browser = browser_for_endpoint_host(host);
+    match current_os.filter(|_| current) {
+        Some(os) => format!("{} · {}", browser, os),
+        None => browser,
+    }
+}
+
+#[cfg(test)]
+mod device_name_tests {
+    use super::*;
+
+    #[test]
+    fn maps_endpoint_hosts_to_browsers() {
+        for (host, expected) in [
+            ("fcm.googleapis.com", "Chrome"),
+            ("other.googleapis.com", "Chrome"),
+            ("***.googleapis.com", "Chrome"),
+            ("FCM.GOOGLEAPIS.COM", "Chrome"),
+            ("updates.push.services.mozilla.com", "Firefox"),
+            ("push.mozilla.com", "Firefox"),
+            ("***.mozilla.com", "Firefox"),
+            ("web.push.apple.com", "Safari"),
+            ("wns2-par02p.notify.windows.com", "Edge"),
+            ("push.example.com", "push.example.com"),
+            ("***.example.com", "***.example.com"),
+            ("evilgoogleapis.com", "evilgoogleapis.com"),
+            (
+                "fcm.googleapis.com.example.com",
+                "fcm.googleapis.com.example.com",
+            ),
+            ("apple.com", "apple.com"),
+            ("www.apple.com", "www.apple.com"),
+            ("www.windows.com", "www.windows.com"),
+            ("", ""),
+        ] {
+            assert_eq!(browser_for_endpoint_host(host), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn maps_contract_redacted_hosts() {
+        for (endpoint, expected) in [
+            ("https://fcm.googleapis.com/fcm/send/fake", "Chrome"),
+            (
+                "https://updates.push.services.mozilla.com/wpush/v2/fake",
+                "Firefox",
+            ),
+            ("https://web.push.apple.com/fake", "Safari"),
+            (
+                "https://wns2-par02p.notify.windows.com/w/?token=fake",
+                "Edge",
+            ),
+            ("https://push.example.com/fake", "***.example.com"),
+        ] {
+            let host = robroz_contract::v0415::push_redacted_endpoint_host(endpoint).unwrap();
+            assert_eq!(browser_for_endpoint_host(&host), expected, "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn adds_os_only_to_current_device() {
+        let mac = os_from_navigator(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+            "MacIntel",
+            0,
+        );
+        assert_eq!(mac, Some("macOS"));
+        assert_eq!(
+            device_name("***.googleapis.com", true, mac),
+            "Chrome · macOS"
+        );
+        assert_eq!(device_name("***.googleapis.com", false, mac), "Chrome");
+        assert_eq!(device_name("***.googleapis.com", true, None), "Chrome");
+        assert_eq!(
+            os_from_navigator(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)",
+                "MacIntel",
+                5
+            ),
+            Some("iOS")
+        );
+        assert_eq!(
+            os_from_navigator(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)",
+                "iPhone",
+                5
+            ),
+            Some("iOS")
+        );
+        assert_eq!(
+            os_from_navigator("Mozilla/5.0 (Linux; Android 14)", "Linux armv8l", 5),
+            Some("Android")
+        );
+        assert_eq!(
+            os_from_navigator("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Win32", 0),
+            Some("Windows")
+        );
+        assert_eq!(
+            os_from_navigator("Mozilla/5.0 (X11; Linux x86_64)", "Linux x86_64", 0),
+            Some("Linux")
+        );
+        assert_eq!(os_from_navigator("", "", 0), None);
+    }
+}
+
 /// What the 「通知」 section shows for this browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushSupport {

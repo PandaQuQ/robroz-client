@@ -106,9 +106,9 @@ impl App {
                 card = card.push(note_row(
                     t,
                     if zh {
-                        "在 iOS 上需要先添加到主屏幕：点分享按钮，再选『添加到主屏幕』"
+                        "在 iOS 上要先添加到主屏幕：在 Safari 里点分享按钮，再选“添加到主屏幕”"
                     } else {
-                        "On iOS, add robroz to the Home Screen first: tap Share, then “Add to Home Screen”."
+                        "On iOS, add to Home Screen first: in Safari, tap the Share button, then choose “Add to Home Screen”"
                     },
                 ));
             }
@@ -148,21 +148,28 @@ impl App {
                 .spacing(2)
                 .width(Fill);
                 let denied = p.permission == Permission::Denied;
-                let toggle = switch(t, p.subscribed, !denied && !p.busy && !self.demo_mode);
+                let toggle = switch(
+                    t,
+                    p.subscribed,
+                    !denied && !p.busy && !self.demo_mode,
+                    denied,
+                );
                 card = card.push(
                     container(row![label, toggle].spacing(12).align_y(Alignment::Center))
                         .padding(Padding::from([12, 16]))
                         .width(Fill),
                 );
                 if denied {
-                    card = card.push(note_row(
-                        t,
-                        if zh {
-                            "通知权限已被拒绝。请在浏览器的网站设置中允许通知后再试"
-                        } else {
-                            "Notification permission was denied. Allow notifications in the browser's site settings, then try again."
-                        },
-                    ));
+                    let denied_note = if zh {
+                        "通知权限已被拒绝。请在浏览器的网站设置中允许通知后再试"
+                    } else {
+                        "Notification permission was denied. Allow notifications in the browser's site settings, then try again."
+                    };
+                    card = card.push(
+                        container(text(denied_note).size(14).color(color(t.palette.text2)))
+                            .padding(Padding::from([12, 16]))
+                            .width(Fill),
+                    );
                 }
             }
         }
@@ -217,9 +224,16 @@ impl App {
                     list = list.push(divider(t));
                 }
                 let current = p.current_id.as_deref() == Some(d.id.as_str());
-                let mut name = row![text(d.endpoint_host.clone())
-                    .size(15)
-                    .color(color(t.palette.text))]
+                let os = if current {
+                    crate::push_browser::current_os()
+                } else {
+                    None
+                };
+                let mut name = row![
+                    text(crate::push::device_name(&d.endpoint_host, current, os))
+                        .size(15)
+                        .color(color(t.palette.text))
+                ]
                 .spacing(8)
                 .align_y(Alignment::Center);
                 if current {
@@ -312,13 +326,16 @@ fn divider<'a>(t: &Skin) -> Element<'a, Message> {
         .into()
 }
 
-fn switch<'a>(t: &Skin, on: bool, enabled: bool) -> Element<'a, Message> {
+fn switch<'a>(t: &Skin, on: bool, enabled: bool, faded: bool) -> Element<'a, Message> {
     let (w, h, k) = (44.0_f32, 26.0_f32, 20.0_f32);
     let knob = container(space::horizontal())
         .width(Length::Fixed(k))
         .height(Length::Fixed(k))
         .style(move |_| container::Style {
-            background: Some(Background::Color(iced::Color::WHITE)),
+            background: Some(Background::Color(iced::Color {
+                a: if faded { 0.45 } else { 1.0 },
+                ..iced::Color::WHITE
+            })),
             border: Border::default().rounded(k / 2.0),
             ..Default::default()
         });
@@ -326,6 +343,14 @@ fn switch<'a>(t: &Skin, on: bool, enabled: bool) -> Element<'a, Message> {
         color(t.palette.accent)
     } else {
         color(t.palette.text3)
+    };
+    let track_color = if faded {
+        iced::Color {
+            a: 0.35,
+            ..track_color
+        }
+    } else {
+        track_color
     };
     let track = container(knob)
         .width(Length::Fixed(w))

@@ -74,6 +74,21 @@ pub fn browser_env() -> BrowserEnv {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn current_os() -> Option<&'static str> {
+    let win = web_sys::window()?;
+    let nav: wasm_bindgen::JsValue = win.navigator().into();
+    let ua = win.navigator().user_agent().unwrap_or_default();
+    let platform = get(&nav, "platform").as_string().unwrap_or_default();
+    let touch = get(&nav, "maxTouchPoints").as_f64().unwrap_or(0.0) as u32;
+    crate::push::os_from_navigator(&ua, &platform, touch)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn current_os() -> Option<&'static str> {
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_env() -> BrowserEnv {
     let _ = (

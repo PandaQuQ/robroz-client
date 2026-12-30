@@ -1091,7 +1091,10 @@ impl App {
                 Task::none()
             }
             Message::PushToggle => {
-                if self.push.busy || self.demo_mode {
+                if self.push.busy
+                    || self.demo_mode
+                    || self.push.permission == crate::push::Permission::Denied
+                {
                     return Task::none();
                 }
                 self.push.error = None;
