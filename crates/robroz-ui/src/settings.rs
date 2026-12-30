@@ -21,6 +21,7 @@ pub enum Dest {
     Memories,
     Routines,
     ReviewRules,
+    UsersTokens,
     Connection,
 }
 
@@ -46,6 +47,17 @@ fn row(dest: Dest, value: Option<String>) -> Row {
 /// choices as shown (e.g. 「中文」, 「跟随系统」); `host` is the host
 /// address without the scheme, or `None` when there is none yet.
 pub fn landing(language: String, appearance: String, host: Option<String>) -> Vec<Group> {
+    landing_for_role(language, appearance, host, false)
+}
+
+/// Settings landing groups; includes Dest::UsersTokens only when
+/// `is_admin` is true (non-admins never see the admin tokens entry).
+pub fn landing_for_role(
+    language: String,
+    appearance: String,
+    host: Option<String>,
+    is_admin: bool,
+) -> Vec<Group> {
     vec![
         Group {
             title: Key::SettingsGroupGeneral,
@@ -72,7 +84,11 @@ pub fn landing(language: String, appearance: String, host: Option<String>) -> Ve
         },
         Group {
             title: Key::ConnSectionTitle,
-            rows: vec![row(Dest::Connection, host)],
+            rows: if is_admin {
+                vec![row(Dest::Connection, host), row(Dest::UsersTokens, None)]
+            } else {
+                vec![row(Dest::Connection, host)]
+            },
         },
     ]
 }

@@ -325,6 +325,16 @@ pub mod paths {
     pub fn bro_runtime(bot_id: &str) -> String {
         format!("/api/bros/{bot_id}/runtime")
     }
+    /// Wave 6 (`contract-v0.4.9`): admin users list / create.
+    pub const USERS: &str = "/api/users";
+    /// Wave 6 (`contract-v0.4.9`): admin per-user tokens list / create.
+    pub fn user_tokens(user_id: &str) -> String {
+        format!("/api/users/{user_id}/tokens")
+    }
+    /// Wave 6 (`contract-v0.4.9`): admin revoke a per-user token.
+    pub fn token(token_id: &str) -> String {
+        format!("/api/tokens/{token_id}")
+    }
     /// robroz#195: find messages in a group.
     pub fn group_search(id: &str, q: &str, limit: usize) -> String {
         format!(
@@ -521,6 +531,14 @@ pub enum ApiError {
     DraftStale,
     /// 409 `draft_already_finalized` on PATCH/send/discard of a sent/discarded draft.
     DraftAlreadyFinalized,
+    /// 403 `not_admin` on admin-only user/token endpoints (`contract-v0.4.9`).
+    NotAdmin,
+    /// 404 `user_not_found` (`contract-v0.4.9`).
+    UserNotFound,
+    /// 404 `token_not_found` (`contract-v0.4.9`).
+    TokenNotFound,
+    /// 409 `user_name_taken` on POST /api/users (`contract-v0.4.9`).
+    UserNameTaken,
 }
 
 /// A v0.2 error body with a `code`. The client never shows the host's
@@ -560,6 +578,10 @@ fn coded_error(body: &str) -> Option<ApiError> {
         "draft_not_found" => ApiError::DraftNotFound,
         "draft_stale" => ApiError::DraftStale,
         "draft_already_finalized" => ApiError::DraftAlreadyFinalized,
+        "not_admin" => ApiError::NotAdmin,
+        "user_not_found" => ApiError::UserNotFound,
+        "token_not_found" => ApiError::TokenNotFound,
+        "user_name_taken" => ApiError::UserNameTaken,
         INVALID_AVATAR => ApiError::InvalidAvatar,
         other => ApiError::MemoryRefused(robroz_ui::cards::about::Refusal::from_code(other)?),
     })
@@ -636,6 +658,11 @@ fn copy_for_code(code: &str) -> String {
         "draft_not_found" => Text::HostDraftNotFound,
         "draft_stale" => Text::HostDraftStale,
         "draft_already_finalized" => Text::HostDraftAlreadyFinalized,
+        "not_admin" => Text::HostNotAdmin,
+        "user_not_found" => Text::HostUserNotFound,
+        "token_not_found" => Text::HostTokenNotFound,
+        "user_name_taken" => Text::HostUserNameTaken,
+        "bad_request" => Text::HostBadRequest,
         _ => Text::ClientRequestFailed,
     };
     key.into()
@@ -669,7 +696,11 @@ impl ApiError {
             | ApiError::GroupWorkdirInvalid
             | ApiError::DraftNotFound
             | ApiError::DraftStale
-            | ApiError::DraftAlreadyFinalized => ConnError::classify(&self.reason()),
+            | ApiError::DraftAlreadyFinalized
+            | ApiError::NotAdmin
+            | ApiError::UserNotFound
+            | ApiError::TokenNotFound
+            | ApiError::UserNameTaken => ConnError::classify(&self.reason()),
         }
     }
 
@@ -705,6 +736,10 @@ impl ApiError {
             ApiError::DraftNotFound => Text::HostDraftNotFound.into(),
             ApiError::DraftStale => Text::HostDraftStale.into(),
             ApiError::DraftAlreadyFinalized => Text::HostDraftAlreadyFinalized.into(),
+            ApiError::NotAdmin => Text::HostNotAdmin.into(),
+            ApiError::UserNotFound => Text::HostUserNotFound.into(),
+            ApiError::TokenNotFound => Text::HostTokenNotFound.into(),
+            ApiError::UserNameTaken => Text::HostUserNameTaken.into(),
             ApiError::Conflict(msg)
             | ApiError::BadRequest(msg)
             | ApiError::NotFound(msg)
@@ -740,6 +775,10 @@ impl ApiError {
             ApiError::DraftNotFound => Note::Copy(Text::HostDraftNotFound.into()),
             ApiError::DraftStale => Note::Copy(Text::HostDraftStale.into()),
             ApiError::DraftAlreadyFinalized => Note::Copy(Text::HostDraftAlreadyFinalized.into()),
+            ApiError::NotAdmin => Note::Copy(Text::HostNotAdmin.into()),
+            ApiError::UserNotFound => Note::Copy(Text::HostUserNotFound.into()),
+            ApiError::TokenNotFound => Note::Copy(Text::HostTokenNotFound.into()),
+            ApiError::UserNameTaken => Note::Copy(Text::HostUserNameTaken.into()),
             ApiError::Transport(_) => Note::Retry,
             ApiError::NotFound(msg) | ApiError::Status(_, msg) | ApiError::Decode(msg) => {
                 Note::Failed(msg.clone())
@@ -969,6 +1008,23 @@ pub trait CardApi: Send + Sync {
         bot_id: &str,
         body: &robroz_contract::PatchBroRuntime,
     ) -> Result<robroz_contract::BroRuntime, ApiError>;
+    /// Wave 6 (`contract-v0.4.9`): list all users (admin only).
+    fn list_users(&self) -> Result<robroz_contract::Users, ApiError>;
+    /// Wave 6 (`contract-v0.4.9`): create a user (admin only; 409 `user_name_taken`).
+    fn create_user(
+        &self,
+        body: &robroz_contract::CreateUser,
+    ) -> Result<robroz_contract::User, ApiError>;
+    /// Wave 6 (`contract-v0.4.9`): list per-user tokens (admin only; includes revoked).
+    fn list_user_tokens(&self, user_id: &str) -> Result<robroz_contract::UserTokens, ApiError>;
+    /// Wave 6 (`contract-v0.4.9`): create a per-user token (admin only; returns plaintext once).
+    fn create_user_token(
+        &self,
+        user_id: &str,
+        body: &robroz_contract::CreateUserToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError>;
+    /// Wave 6 (`contract-v0.4.9`): revoke a per-user token (admin only; 204 idempotent).
+    fn revoke_token(&self, token_id: &str) -> Result<(), ApiError>;
     /// 记忆 page: kept and pending memories, newest first (robroz#62).
     fn memories(&self) -> Result<Vec<Memory>, ApiError>;
     /// The person writes one down; the host keeps it at once.
@@ -2012,6 +2068,36 @@ impl CardApi for HttpApi {
         let raw = serde_json::to_string(body).expect("serialize PatchBroRuntime");
         decode(&self.patch(&paths::bro_runtime(bot_id), raw)?)
     }
+
+    fn list_users(&self) -> Result<robroz_contract::Users, ApiError> {
+        decode(&self.get(paths::USERS)?)
+    }
+
+    fn create_user(
+        &self,
+        body: &robroz_contract::CreateUser,
+    ) -> Result<robroz_contract::User, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateUser");
+        decode(&self.post(paths::USERS, Some(raw))?)
+    }
+
+    fn list_user_tokens(&self, user_id: &str) -> Result<robroz_contract::UserTokens, ApiError> {
+        decode(&self.get(&paths::user_tokens(user_id))?)
+    }
+
+    fn create_user_token(
+        &self,
+        user_id: &str,
+        body: &robroz_contract::CreateUserToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError> {
+        let raw = serde_json::to_string(body).expect("serialize CreateUserToken");
+        decode(&self.post(&paths::user_tokens(user_id), Some(raw))?)
+    }
+
+    fn revoke_token(&self, token_id: &str) -> Result<(), ApiError> {
+        let _ = self.delete(&paths::token(token_id))?;
+        Ok(())
+    }
 }
 
 /// The host's refusals for a memory write (robroz#247), for `--fake`: one
@@ -2080,6 +2166,9 @@ pub struct FakeApi {
     non_creator_groups: Mutex<std::collections::HashSet<String>>,
     drafts: Mutex<Vec<robroz_contract::DraftCard>>,
     bro_runtimes: Mutex<std::collections::HashMap<String, robroz_contract::RuntimeIsolation>>,
+    users: Mutex<Vec<robroz_contract::User>>,
+    user_tokens: Mutex<Vec<robroz_contract::UserToken>>,
+    admin_forbidden: Mutex<bool>,
 }
 
 impl FakeApi {
@@ -2111,6 +2200,69 @@ impl FakeApi {
             non_creator_groups: Mutex::new(std::collections::HashSet::new()),
             drafts: Mutex::new(Vec::new()),
             bro_runtimes: Mutex::new(std::collections::HashMap::new()),
+            users: Mutex::new(vec![
+                robroz_contract::User {
+                    id: "u-me".into(),
+                    name: "admin".into(),
+                    role: robroz_contract::UserRole::Admin,
+                    created_at: "2026-12-01T08:00:00Z".into(),
+                },
+                robroz_contract::User {
+                    id: "u-alice".into(),
+                    name: "alice".into(),
+                    role: robroz_contract::UserRole::Member,
+                    created_at: "2026-12-15T10:30:00Z".into(),
+                },
+                robroz_contract::User {
+                    id: "u-ops".into(),
+                    name: "ops-bot".into(),
+                    role: robroz_contract::UserRole::Member,
+                    created_at: "2026-12-20T14:00:00Z".into(),
+                },
+            ]),
+            user_tokens: Mutex::new(vec![
+                robroz_contract::UserToken {
+                    id: "tok-admin-1".into(),
+                    user_id: "u-me".into(),
+                    label: Some("办公电脑".into()),
+                    last4: "9f2a".into(),
+                    created_at: "2026-12-28T09:15:00Z".into(),
+                    expires_at: Some("2027-03-28T09:15:00Z".into()),
+                    last_used_at: Some("2026-12-29T18:00:00Z".into()),
+                    revoked_at: None,
+                },
+                robroz_contract::UserToken {
+                    id: "tok-admin-2".into(),
+                    user_id: "u-me".into(),
+                    label: Some("旧笔记本".into()),
+                    last4: "3c8e".into(),
+                    created_at: "2026-11-10T11:00:00Z".into(),
+                    expires_at: Some("2027-02-10T11:00:00Z".into()),
+                    last_used_at: None,
+                    revoked_at: Some("2026-12-20T16:40:00Z".into()),
+                },
+                robroz_contract::UserToken {
+                    id: "tok-alice-1".into(),
+                    user_id: "u-alice".into(),
+                    label: Some("alice-laptop".into()),
+                    last4: "7b1d".into(),
+                    created_at: "2026-12-26T13:20:00Z".into(),
+                    expires_at: None,
+                    last_used_at: None,
+                    revoked_at: None,
+                },
+                robroz_contract::UserToken {
+                    id: "tok-alice-2".into(),
+                    user_id: "u-alice".into(),
+                    label: Some("alice-old".into()),
+                    last4: "4a0c".into(),
+                    created_at: "2026-12-16T08:00:00Z".into(),
+                    expires_at: Some("2027-01-16T08:00:00Z".into()),
+                    last_used_at: None,
+                    revoked_at: Some("2026-12-25T10:00:00Z".into()),
+                },
+            ]),
+            admin_forbidden: Mutex::new(false),
         }
     }
 
@@ -4170,6 +4322,149 @@ impl CardApi for FakeApi {
             bot_id: bot_id.to_string(),
             isolation: body.isolation,
         })
+    }
+
+    fn list_users(&self) -> Result<robroz_contract::Users, ApiError> {
+        if *self
+            .admin_forbidden
+            .lock()
+            .expect("fake admin_forbidden lock")
+        {
+            return Err(ApiError::NotAdmin);
+        }
+        let users = self.users.lock().expect("fake users lock").clone();
+        Ok(robroz_contract::Users { users })
+    }
+
+    fn create_user(
+        &self,
+        body: &robroz_contract::CreateUser,
+    ) -> Result<robroz_contract::User, ApiError> {
+        if *self
+            .admin_forbidden
+            .lock()
+            .expect("fake admin_forbidden lock")
+        {
+            return Err(ApiError::NotAdmin);
+        }
+        let name = body.name.trim();
+        if name.is_empty() {
+            return Err(ApiError::BadRequest(copy_for_code("need_text")));
+        }
+        if name.chars().count() > robroz_contract::USER_NAME_MAX_CHARS {
+            return Err(ApiError::BadRequest(copy_for_code("name_too_long")));
+        }
+        let mut users = self.users.lock().expect("fake users lock");
+        if users.iter().any(|u| u.name == name) {
+            return Err(ApiError::UserNameTaken);
+        }
+        let user = robroz_contract::User {
+            id: format!("u-fake-{}", users.len() + 1),
+            name: name.to_string(),
+            role: body.role.unwrap_or(robroz_contract::UserRole::Member),
+            created_at: "2026-12-30T00:00:00Z".into(),
+        };
+        users.push(user.clone());
+        Ok(user)
+    }
+
+    fn list_user_tokens(&self, user_id: &str) -> Result<robroz_contract::UserTokens, ApiError> {
+        if *self
+            .admin_forbidden
+            .lock()
+            .expect("fake admin_forbidden lock")
+        {
+            return Err(ApiError::NotAdmin);
+        }
+        let users = self.users.lock().expect("fake users lock");
+        if !users.iter().any(|u| u.id == user_id) {
+            return Err(ApiError::UserNotFound);
+        }
+        drop(users);
+        let tokens = self.user_tokens.lock().expect("fake user_tokens lock");
+        let list = tokens
+            .iter()
+            .filter(|t| t.user_id == user_id)
+            .cloned()
+            .collect();
+        Ok(robroz_contract::UserTokens { tokens: list })
+    }
+
+    fn create_user_token(
+        &self,
+        user_id: &str,
+        body: &robroz_contract::CreateUserToken,
+    ) -> Result<robroz_contract::CreatedUserToken, ApiError> {
+        if *self
+            .admin_forbidden
+            .lock()
+            .expect("fake admin_forbidden lock")
+        {
+            return Err(ApiError::NotAdmin);
+        }
+        let users = self.users.lock().expect("fake users lock");
+        if !users.iter().any(|u| u.id == user_id) {
+            return Err(ApiError::UserNotFound);
+        }
+        drop(users);
+        let label = body
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if label
+            .as_deref()
+            .is_some_and(|l| l.chars().count() > robroz_contract::USER_TOKEN_LABEL_MAX_CHARS)
+        {
+            return Err(ApiError::BadRequest(copy_for_code("bad_request")));
+        }
+        let mut tokens = self.user_tokens.lock().expect("fake user_tokens lock");
+        let seq = tokens.len() + 1;
+        // Obviously fake token for offline/screenshot mode only (never realistic).
+        let fake_token = format!("rbzu_FAKE_DO_NOT_USE_DEMO_{seq:04}");
+        let last4 = fake_token
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let meta = robroz_contract::UserToken {
+            id: format!("tok-fake-{seq}"),
+            user_id: user_id.to_string(),
+            label,
+            last4,
+            created_at: "2026-12-30T00:05:00Z".into(),
+            expires_at: body.expires_at.clone(),
+            last_used_at: None,
+            revoked_at: None,
+        };
+        tokens.insert(0, meta.clone());
+        Ok(robroz_contract::CreatedUserToken {
+            meta,
+            token: fake_token,
+        })
+    }
+
+    fn revoke_token(&self, token_id: &str) -> Result<(), ApiError> {
+        if *self
+            .admin_forbidden
+            .lock()
+            .expect("fake admin_forbidden lock")
+        {
+            return Err(ApiError::NotAdmin);
+        }
+        let mut tokens = self.user_tokens.lock().expect("fake user_tokens lock");
+        let tok = tokens
+            .iter_mut()
+            .find(|t| t.id == token_id)
+            .ok_or(ApiError::TokenNotFound)?;
+        if tok.revoked_at.is_none() {
+            tok.revoked_at = Some("2026-12-30T00:10:00Z".into());
+        }
+        Ok(())
     }
 }
 
@@ -6505,5 +6800,72 @@ mod wave4_tests {
             matches!(rt_forbidden, Err(ApiError::NotBroOwner { .. })),
             "got {rt_forbidden:?}"
         );
+    }
+
+    #[test]
+    fn v049_coded_errors_map_without_raw_host_text() {
+        let _zh = robroz_ui::i18n::scoped(robroz_ui::i18n::Locale::Zh);
+        assert_eq!(
+            coded_error(r#"{"code":"not_admin","error":"raw","requestId":"r1"}"#),
+            Some(ApiError::NotAdmin)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"user_name_taken","error":"raw","requestId":"r2"}"#),
+            Some(ApiError::UserNameTaken)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"user_not_found","error":"raw"}"#),
+            Some(ApiError::UserNotFound)
+        );
+        assert_eq!(
+            coded_error(r#"{"code":"token_not_found","error":"raw"}"#),
+            Some(ApiError::TokenNotFound)
+        );
+        assert_eq!(ApiError::UserNameTaken.reason(), "用户名已被占用");
+        assert_eq!(ApiError::NotAdmin.reason(), "只有管理员能这样做");
+    }
+
+    #[test]
+    fn v049_fake_api_users_and_tokens_lifecycle() {
+        let api = FakeApi::new(vec![]);
+        let users = api.list_users().unwrap().users;
+        assert!(users.len() >= 3);
+
+        // Duplicate name returns 409 UserNameTaken.
+        let dup = api.create_user(&robroz_contract::CreateUser {
+            name: "alice".into(),
+            role: None,
+        });
+        assert_eq!(dup, Err(ApiError::UserNameTaken));
+
+        // New user creation succeeds.
+        let bob = api
+            .create_user(&robroz_contract::CreateUser {
+                name: "bob".into(),
+                role: Some(robroz_contract::UserRole::Member),
+            })
+            .unwrap();
+        assert_eq!(bob.name, "bob");
+
+        // Create token returns obviously fake token and shows in list.
+        let created = api
+            .create_user_token(
+                &bob.id,
+                &robroz_contract::CreateUserToken {
+                    label: Some("ci-runner".into()),
+                    expires_at: None,
+                },
+            )
+            .unwrap();
+        assert!(created.token.starts_with("rbzu_FAKE_"));
+        let listed = api.list_user_tokens(&bob.id).unwrap().tokens;
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].revoked_at.is_none());
+
+        // Revoke is idempotent and marks revoked_at.
+        api.revoke_token(&created.meta.id).unwrap();
+        api.revoke_token(&created.meta.id).unwrap();
+        let listed_after = api.list_user_tokens(&bob.id).unwrap().tokens;
+        assert!(listed_after[0].revoked_at.is_some());
     }
 }

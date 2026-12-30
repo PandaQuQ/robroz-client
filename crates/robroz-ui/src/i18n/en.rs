@@ -1654,5 +1654,107 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::BroRuntimeSaving => "Saving…",
         // Needs UI review.
         Key::BroRuntimeSaved => "Saved",
+        // Needs UI review.
+        Key::HostNotAdmin => "Only admins can do this",
+        // Needs UI review.
+        Key::HostUserNotFound => "User not found",
+        // Needs UI review.
+        Key::HostTokenNotFound => "Token not found",
+        // Needs UI review.
+        Key::HostUserNameTaken => "Username is already taken",
+        // Needs UI review.
+        Key::HostBadRequest => "Invalid request parameters",
+        // Needs UI review.
+        Key::AdminUsersTokensTitle => "Users & tokens",
+        // Needs UI review.
+        Key::AdminUsersSectionTitle => "Users",
+        // Needs UI review.
+        Key::AdminTokensSectionTitle => "Tokens",
+        // Needs UI review.
+        Key::AdminRoleAdmin => "Admin",
+        // Needs UI review.
+        Key::AdminRoleMember => "Member",
+        // Needs UI review.
+        Key::AdminCreateUserBtn => "New user",
+        // Needs UI review.
+        Key::AdminCreateUserNameLabel => "Username",
+        // Needs UI review.
+        Key::AdminCreateUserNamePlaceholder => "Enter username",
+        // Needs UI review.
+        Key::AdminCreateUserRoleLabel => "Role",
+        // Needs UI review.
+        Key::AdminCreateUserSubmit => "Create",
+        // Needs UI review.
+        Key::AdminCreateUserSubmitting => "Creating…",
+        // Needs UI review.
+        Key::AdminCreateUserCancel => "Cancel",
+        // Needs UI review.
+        Key::AdminNewTokenBtn => "New token",
+        // Needs UI review.
+        Key::AdminCreateTokenLabel => "Device label (optional)",
+        // Needs UI review.
+        Key::AdminCreateTokenLabelPlaceholder => "e.g. Work laptop",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiry => "Expiration",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiryNever => "Never",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiry30d => "30 days",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiry90d => "90 days",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiryCustom => "Custom",
+        // Needs UI review.
+        Key::AdminCreateTokenExpiryPlaceholder => "RFC 3339, e.g. 2027-06-01T00:00:00Z",
+        // Needs UI review.
+        Key::AdminCreateTokenSubmit => "Create token",
+        // Needs UI review.
+        Key::AdminCreateTokenSubmitting => "Creating…",
+        // Needs UI review.
+        Key::AdminTokenUnnamed => "Unnamed token",
+        // Needs UI review.
+        Key::AdminTokenCreatedAt => "Created {0}",
+        // Needs UI review.
+        Key::AdminTokenExpiresAt => "Expires {0}",
+        // Needs UI review.
+        Key::AdminTokenNeverExpires => "Never expires",
+        // Needs UI review.
+        Key::AdminTokenRevokedBadge => "Revoked",
+        // Needs UI review.
+        Key::AdminTokenRevokeBtn => "Revoke",
+        // Needs UI review.
+        Key::AdminTokenRevokeConfirmTitle => "Revoke this token?",
+        // Needs UI review.
+        Key::AdminTokenRevokeConfirmBody => "It stops working right away and any client using it will be signed out.",
+        // Needs UI review.
+        Key::AdminTokenRevokeConfirmBtn => "Revoke",
+        // Needs UI review.
+        Key::AdminTokenRevoking => "Revoking…",
+        // Needs UI review.
+        Key::AdminTokenEmptyHint => "This user has no tokens yet. Create one to authenticate a client.",
+        // Needs UI review.
+        Key::AdminTokenDialogBanner => "You won't see this again after closing",
+        // Needs UI review.
+        Key::AdminTokenDialogTitle => "Token created",
+        // Needs UI review.
+        Key::AdminTokenDialogCopy => "Copy",
+        // Needs UI review.
+        Key::AdminTokenDialogCopied => "Copied",
+        // Needs UI review.
+        Key::AdminTokenDialogSaved => "I've saved it",
+        // Needs UI review.
+        Key::AdminUsersEmpty => "No users yet",
+        // Needs UI review.
+        Key::AdminSelectUserHint => "Select a user to view tokens",
+        // Needs UI review.
+        Key::AdminForbiddenNotice => "Only admins can access this page.",
+        // Needs UI review.
+        Key::AdminTokenLabelTooLong => "Label must be 80 characters or fewer",
+        // Needs UI review.
+        Key::AdminUserNameRequired => "Enter a username",
+        // Needs UI review.
+        Key::AdminUserNameTooLong => "Username must be 80 characters or fewer",
+        // Needs UI review.
+        Key::AdminTokenExpiryInvalid => "Enter a future RFC 3339 timestamp",
     }
 }
