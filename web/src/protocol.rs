@@ -282,7 +282,7 @@ impl WebApi {
 
     pub async fn say(&self, group_id: &str, text: &str) -> Result<Said, ApiError> {
         let path = format!("/api/groups/{group_id}/say");
-        let payload = serde_json::json!({ "text": text }).to_string();
+        let payload = serde_json::json!({ "body": text }).to_string();
         let body = self.request_text("POST", &path, Some(&payload)).await?;
         serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))
     }

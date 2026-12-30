@@ -6348,6 +6348,9 @@ pub struct HomeList<'a> {
     pub hidden_groups: std::collections::HashSet<String>,
     pub paused_groups: std::collections::HashSet<String>,
     pub show_hidden: bool,
+    /// Show the tasks and plus buttons above the list. Desktop: true.
+    /// The web shell sets false: it has no tasks page or create flow yet.
+    pub show_tools: bool,
 }
 
 fn translucent(rgb: crate::theme::Rgb, a: f32) -> Color {
@@ -6821,7 +6824,7 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
         .align_y(Alignment::Center)
         .width(Fill);
     let mac = t.chrome.is_some();
-    let sidebar_top: Option<Element<'a, Action>> = if mac {
+    let sidebar_top: Option<Element<'a, Action>> = if mac && home.show_tools {
         Some(
             column![
                 container(tools)
@@ -6834,8 +6837,10 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             .width(Fill)
             .into(),
         )
-    } else {
+    } else if home.show_tools {
         rows = rows.push(container(tools).width(Fill).padding(8.0));
+        None
+    } else {
         None
     };
     if mac {
@@ -7032,6 +7037,9 @@ pub struct HeaderBros<'a> {
     pub can_edit: bool,
     /// `contract-v0.4.11`: show 「已暂停」 badge in header when paused.
     pub paused: bool,
+    /// Hide the round menu button. Desktop: false. The web shell sets true
+    /// because the group menu is not available there yet.
+    pub hide_menu: bool,
 }
 
 /// Top of the chat page: a floating bar with the stacked bro avatars
@@ -7204,11 +7212,13 @@ pub fn chat_header<'a>(
                     .style(crate::avatar_view::capsule_style(*t)),
             );
             bar = bar.push(space::horizontal());
-            bar = bar.push(crate::avatar_view::round_button(
-                t,
-                crate::icons::Glyph::More,
-                Action::GroupMenuOpen,
-            ));
+            if !bros.hide_menu {
+                bar = bar.push(crate::avatar_view::round_button(
+                    t,
+                    crate::icons::Glyph::More,
+                    Action::GroupMenuOpen,
+                ));
+            }
         }
     }
     let mut col = column![container(bar)

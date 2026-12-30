@@ -110,6 +110,8 @@ pub struct App {
     active_group: Option<String>,
     feeds: HashMap<String, Vec<FeedItem>>,
     composer: String,
+    /// Sidebar search text (shared search capsule).
+    query: String,
     sending: bool,
     status_banner: Option<Note>,
     next_demo_seq: u32,
@@ -176,6 +178,7 @@ impl App {
             active_group: None,
             feeds: HashMap::new(),
             composer: String::new(),
+            query: String::new(),
             sending: false,
             status_banner: None,
             next_demo_seq: 10,
@@ -574,6 +577,10 @@ impl App {
                 self.composer = text;
                 Task::none()
             }
+            Action::HomeSearchEdit { text } => {
+                self.query = text;
+                Task::none()
+            }
             Action::ComposerSend => self.send_task(),
             Action::Decide { card, approve } => {
                 if self.demo_mode {
@@ -839,7 +846,7 @@ impl App {
                 },
                 now: chrono::Utc::now().timestamp(),
                 width: list_width,
-                query: "",
+                query: &self.query,
                 me_name: None,
                 self_menu: false,
                 scale: 1.0,
@@ -848,6 +855,7 @@ impl App {
                 hidden_groups: HashSet::new(),
                 paused_groups: HashSet::new(),
                 show_hidden: false,
+                show_tools: false,
             },
         )
         .map(Message::UiAction);
@@ -894,7 +902,10 @@ impl App {
             self.is_narrow(),
             other_unread,
             None,
-            view::HeaderBros::default(),
+            view::HeaderBros {
+                hide_menu: true,
+                ..view::HeaderBros::default()
+            },
         )
         .map(Message::UiAction)]
         .spacing(8)
