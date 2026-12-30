@@ -858,19 +858,30 @@ mod thread_tests {
     #[test]
     fn thread_endpoint_cards_render_in_drawer_and_refresh_in_place() {
         let raw = thread_board(None);
-        let card = remember_raw(&raw).expect("thread card");
+        let card = read_card(&raw).expect("thread card");
         assert_eq!(card.thread_root_id.as_deref(), Some("m-root"));
         let event: Event = serde_json::from_value(raw).unwrap();
         let mut drawer = crate::cards::threads::ThreadDrawer::open("g1".into(), "m-root".into());
-        drawer.events = vec![event];
-        drawer.refresh_components();
+        drawer.loaded(
+            robroz_contract::ThreadEvents {
+                group_id: "g1".into(),
+                root_message: serde_json::from_value(json!({
+                    "id":"m-root","kind":"text","body":"root","createdAt":"2026-12-30T00:00:00.000Z"
+                }))
+                .unwrap(),
+                events: vec![event],
+                reply_count: 1,
+                next_cursor: None,
+            },
+            vec![card],
+        );
         assert_eq!(drawer.components.len(), 1);
         assert!(!drawer.components[0].is_answered());
 
         let answered_raw = thread_board(Some(vec!["a"]));
-        remember_raw(&answered_raw);
+        let answered_card = read_card(&answered_raw);
         let answered: Event = serde_json::from_value(answered_raw).unwrap();
-        drawer.apply_delivery(&answered);
+        drawer.apply_delivery(&answered, answered_card);
         assert_eq!(drawer.events.len(), 1, "re-push must not duplicate");
         assert_eq!(drawer.components.len(), 1);
         assert!(drawer.components[0].is_answered());

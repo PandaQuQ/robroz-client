@@ -3689,7 +3689,12 @@ pub fn thread_drawer<'a>(
     narrow: bool,
     board_ui: &'a std::collections::HashMap<String, crate::cards::v0414::BoardUi>,
     component_images: &'a crate::cards::v0414::ImageStates,
+    drawer_width: f32,
 ) -> Element<'a, Action> {
+    // List padding is 10px each side, the inner container 12px each side,
+    // and the wide drawer also has a 1px border on each side.
+    let inset = 10.0 * 2.0 + 12.0 * 2.0 + if narrow { 0.0 } else { 2.0 };
+    let card_width = (drawer_width - inset).max(120.0);
     let close_label = if narrow { "←" } else { "×" };
     let header_bar = container(
         row![
@@ -3802,7 +3807,7 @@ pub fn thread_drawer<'a>(
                         card,
                         board_ui.get(id),
                         component_images,
-                        if narrow { 340.0 } else { 380.0 },
+                        card_width,
                     ));
                 } else {
                     let bg = color(t.palette.surface);

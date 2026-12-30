@@ -1257,6 +1257,21 @@ pub trait CardApi: Send + Sync {
         limit: Option<usize>,
         cursor: Option<&str>,
     ) -> Result<robroz_contract::ThreadEvents, ApiError>;
+
+    /// v0.4.14: thread page with decoded gallery and option-board cards.
+    fn get_thread_page(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<ThreadPage, ApiError> {
+        self.get_thread_events(group_id, root_message_id, limit, cursor)
+            .map(|page| ThreadPage {
+                page,
+                components: Vec::new(),
+            })
+    }
     /// Wave 2 P1-1: send a reply inside a group message's topic thread.
     fn say_in_thread(
         &self,
@@ -1551,7 +1566,20 @@ fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, ApiError> {
 /// Decode a `ThreadEvents` page one event at a time so an unknown or malformed
 /// event kind is skipped instead of failing the entire thread page
 /// (`contract-v0.4.13`).
+/// A thread page plus the v0.4.14 cards decoded from its raw events.
+/// The cards are decoded on the thread that reads the response, so the
+/// UI thread does not depend on a thread-local store.
+#[derive(Debug, Clone)]
+pub struct ThreadPage {
+    pub page: robroz_contract::ThreadEvents,
+    pub components: Vec<robroz_ui::cards::v0414::ComponentCard>,
+}
+
 pub(crate) fn decode_thread_events(body: &str) -> Result<robroz_contract::ThreadEvents, ApiError> {
+    decode_thread_page(body).map(|loaded| loaded.page)
+}
+
+pub(crate) fn decode_thread_page(body: &str) -> Result<ThreadPage, ApiError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct RawThreadEvents {
@@ -1566,7 +1594,11 @@ pub(crate) fn decode_thread_events(body: &str) -> Result<robroz_contract::Thread
     }
     let raw: RawThreadEvents = decode(body)?;
     let mut events = Vec::with_capacity(raw.events.len());
+    let mut components = Vec::new();
     for value in raw.events {
+        if let Some(card) = robroz_ui::cards::v0414::read_card(&value) {
+            components.push(card);
+        }
         match crate::event_decode::parse_event(value.clone()) {
             Ok((event, _)) => events.push(event),
             Err(err) => {
@@ -1579,12 +1611,15 @@ pub(crate) fn decode_thread_events(body: &str) -> Result<robroz_contract::Thread
             }
         }
     }
-    Ok(robroz_contract::ThreadEvents {
-        group_id: raw.group_id,
-        root_message: raw.root_message,
-        events,
-        reply_count: raw.reply_count,
-        next_cursor: raw.next_cursor,
+    Ok(ThreadPage {
+        page: robroz_contract::ThreadEvents {
+            group_id: raw.group_id,
+            root_message: raw.root_message,
+            events,
+            reply_count: raw.reply_count,
+            next_cursor: raw.next_cursor,
+        },
+        components,
     })
 }
 
@@ -1818,6 +1853,21 @@ impl CardApi for HttpApi {
         cursor: Option<&str>,
     ) -> Result<robroz_contract::ThreadEvents, ApiError> {
         decode_thread_events(&self.get(&paths::group_thread(
+            group_id,
+            root_message_id,
+            limit,
+            cursor,
+        ))?)
+    }
+
+    fn get_thread_page(
+        &self,
+        group_id: &str,
+        root_message_id: &str,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<ThreadPage, ApiError> {
+        decode_thread_page(&self.get(&paths::group_thread(
             group_id,
             root_message_id,
             limit,
@@ -8038,5 +8088,108 @@ mod wave4_tests {
             },
         );
         assert_eq!(too_long, Err(ApiError::DelegationPromptTooLong));
+    }
+}
+
+#[cfg(test)]
+mod thread_card_tests {
+    use super::*;
+    use robroz_contract::Event;
+    use robroz_ui::cards::threads::ThreadDrawer;
+    use serde_json::json;
+
+    fn board(answered: bool) -> serde_json::Value {
+        let summary = if answered {
+            "线程里选哪个？\n已选：方案甲"
+        } else {
+            "线程里选哪个？"
+        };
+        json!({
+            "type": "delivery",
+            "id": "ob-thread",
+            "summary": summary,
+            "path": "",
+            "briefing": false,
+            "createdAt": "2026-12-30T00:00:00.000Z",
+            "botId": "bot-a",
+            "botName": "A",
+            "threadRootId": "m-root",
+            "component": {
+                "kind": "option_board",
+                "fallbackText": summary,
+                "botId": "bot-a",
+                "botName": "A",
+                "question": "线程里选哪个？",
+                "multi": false,
+                "options": [{"id": "a", "label": "方案甲"}, {"id": "b", "label": "方案乙"}],
+                "answer": if answered { json!(["a"]) } else { serde_json::Value::Null },
+                "answeredAt": null,
+                "answeredBy": null
+            }
+        })
+    }
+
+    fn page(event: serde_json::Value) -> String {
+        json!({
+            "groupId": "g1",
+            "rootMessage": {
+                "id": "m-root",
+                "kind": "text",
+                "body": "root",
+                "createdAt": "2026-12-30T00:00:00.000Z"
+            },
+            "events": [event],
+            "replyCount": 1
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn thread_cards_decoded_on_a_background_thread_reach_the_drawer() {
+        let body = page(board(false));
+        let loaded = std::thread::spawn(move || decode_thread_page(&body).expect("decode"))
+            .join()
+            .expect("thread");
+        assert_eq!(loaded.components.len(), 1);
+        assert_eq!(loaded.components[0].id, "ob-thread");
+        assert!(!loaded.components[0].is_answered());
+
+        let mut drawer = ThreadDrawer::open("g1".into(), "m-root".into());
+        drawer.loaded(loaded.page, loaded.components);
+        assert_eq!(drawer.components.len(), 1);
+        assert_eq!(drawer.events.len(), 1);
+    }
+
+    #[test]
+    fn repushed_thread_board_updates_the_open_drawer_in_place() {
+        let loaded = decode_thread_page(&page(board(false))).unwrap();
+        let mut drawer = ThreadDrawer::open("g1".into(), "m-root".into());
+        drawer.loaded(loaded.page, loaded.components);
+
+        let answered_raw = board(true);
+        let answered_card = robroz_ui::cards::v0414::read_card(&answered_raw);
+        let answered: Event = serde_json::from_value(answered_raw).unwrap();
+        drawer.apply_delivery(&answered, answered_card);
+        assert_eq!(drawer.events.len(), 1, "re-push must not duplicate");
+        assert_eq!(drawer.components.len(), 1);
+        assert!(drawer.components[0].is_answered());
+        assert_eq!(
+            drawer.components[0].chosen_labels(),
+            vec!["方案甲".to_string()]
+        );
+
+        // A delivery that is not in this thread leaves the drawer alone.
+        let other = json!({
+            "type": "delivery",
+            "id": "other",
+            "summary": "别的",
+            "path": "",
+            "briefing": false,
+            "createdAt": "2026-12-30T00:00:00.000Z"
+        });
+        let other: Event = serde_json::from_value(other).unwrap();
+        drawer.apply_delivery(&other, None);
+        assert_eq!(drawer.events.len(), 1);
+        assert!(drawer.components[0].is_answered());
     }
 }

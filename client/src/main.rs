@@ -558,7 +558,7 @@ enum Message {
     ThreadLoaded {
         group_id: String,
         root_message_id: String,
-        result: Result<robroz_contract::ThreadEvents, ApiError>,
+        result: Result<api::ThreadPage, ApiError>,
     },
     /// Wave 2 P1-1: reply sent inside the open thread.
     ThreadReplied {
@@ -2197,6 +2197,47 @@ impl App {
     }
 
     /// The card with this id and the group it is in.
+    fn load_component_images(&mut self) -> Task<Message> {
+        let mut wanted = Vec::new();
+        for feed in self.feeds.values() {
+            for (row, _) in feed.items() {
+                if let model::Row::Component(card) = row {
+                    wanted.extend(card.images());
+                }
+            }
+        }
+        if let Some(drawer) = &self.thread {
+            for card in &drawer.components {
+                wanted.extend(card.images());
+            }
+        }
+        let mut tasks = Vec::new();
+        for (image_id, url) in wanted {
+            if !self.component_images_requested.insert(image_id.clone()) {
+                continue;
+            }
+            let parts: Vec<&str> = url.trim_start_matches('/').split('/').collect();
+            let group_id = parts.get(2).copied().unwrap_or("").to_string();
+            let attachment = parts
+                .last()
+                .copied()
+                .unwrap_or(image_id.as_str())
+                .to_string();
+            let job = call(&self.api, move |api| {
+                api.fetch_group_image(&group_id, &attachment)
+                    .map_err(|e| e.reason())
+            });
+            let id = image_id.clone();
+            tasks.push(Task::perform(job, move |result| {
+                Message::ComponentImageFetched {
+                    image_id: id.clone(),
+                    result,
+                }
+            }));
+        }
+        Task::batch(tasks)
+    }
+
     fn group_of_component(&self, id: &str) -> Option<String> {
         self.feeds.iter().find_map(|(g, f)| {
             f.items()
@@ -4439,7 +4480,7 @@ impl App {
                 let gid = group_id.clone();
                 let rid = root_message_id.clone();
                 let job = call(&self.api, move |api| {
-                    api.get_thread_events(
+                    api.get_thread_page(
                         &gid,
                         &rid,
                         Some(robroz_contract::THREAD_EVENTS_DEFAULT_LIMIT),
@@ -4479,7 +4520,7 @@ impl App {
                 let gid = group_id.clone();
                 let rid = root_message_id.clone();
                 let job = call(&self.api, move |api| {
-                    api.get_thread_events(
+                    api.get_thread_page(
                         &gid,
                         &rid,
                         Some(robroz_contract::THREAD_EVENTS_DEFAULT_LIMIT),
@@ -5097,6 +5138,11 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_message(message);
+        Task::batch([task, self.load_component_images()])
+    }
+
+    fn update_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenTasks => {
                 self.page = Page::Tasks;
@@ -6059,7 +6105,11 @@ impl App {
                                 self.apply_event_with(group, &event, extras.as_ref());
                             }
                             if let Some(d) = self.thread.as_mut() {
-                                d.apply_delivery(&event);
+                                let card = match &event {
+                                    Event::Delivery { id, .. } => event_decode::component_for(id),
+                                    _ => None,
+                                };
+                                d.apply_delivery(&event, card);
                             }
                         }
                     }
@@ -6107,7 +6157,7 @@ impl App {
                 if let Some(d) = self.thread.as_mut() {
                     if d.group_id == group_id && d.root_message_id == root_message_id {
                         match result {
-                            Ok(data) => d.loaded(data),
+                            Ok(data) => d.loaded(data.page, data.components),
                             Err(e) => d.failed(e.reason()),
                         }
                     }
@@ -6847,7 +6897,11 @@ impl App {
                     } else {
                         self.apply_event_with(group, &event, extras.as_ref());
                         if let Some(d) = self.thread.as_mut() {
-                            d.apply_delivery(&event);
+                            let card = match &event {
+                                Event::Delivery { id, .. } => event_decode::component_for(id),
+                                _ => None,
+                            };
+                            d.apply_delivery(&event, card);
                         }
                     }
                 }
@@ -7130,7 +7184,11 @@ impl App {
                                 ge.approval_extras.as_ref(),
                             );
                             if let Some(d) = self.thread.as_mut() {
-                                d.apply_delivery(&ge.event);
+                                let card = match &ge.event {
+                                    Event::Delivery { id, .. } => event_decode::component_for(id),
+                                    _ => None,
+                                };
+                                d.apply_delivery(&ge.event, card);
                             }
                         }
                         for gc in polled.cards {
@@ -8762,14 +8820,22 @@ impl App {
                     true,
                     &self.board_ui,
                     &self.component_images,
+                    self.width,
                 )
                 .map(Message::Ui);
             }
             return row![
                 container(main_pane).width(Fill).height(Fill),
                 container(
-                    view::thread_drawer(t, drawer, false, &self.board_ui, &self.component_images)
-                        .map(Message::Ui)
+                    view::thread_drawer(
+                        t,
+                        drawer,
+                        false,
+                        &self.board_ui,
+                        &self.component_images,
+                        360.0,
+                    )
+                    .map(Message::Ui)
                 )
                 .width(Length::Fixed(360.0))
                 .height(Fill),
