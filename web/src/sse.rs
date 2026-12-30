@@ -160,6 +160,9 @@ pub fn group_stream(
                     let bytes = arr.to_vec();
                     let text = String::from_utf8_lossy(&bytes);
                     for frame in parser.push(&text) {
+                        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&frame.data) {
+                            robroz_ui::cards::v0414::remember_raw(&raw);
+                        }
                         if let Ok(ev) = serde_json::from_str::<robroz_contract::Event>(&frame.data)
                         {
                             if tx.send(StreamUpdate::Event(Box::new(ev))).await.is_err() {

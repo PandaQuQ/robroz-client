@@ -26,6 +26,8 @@ pub struct ThreadDrawer {
     pub root_message_id: String,
     pub root_message: Option<Message>,
     pub events: Vec<Event>,
+    /// v0.4.14 cards among `events`, kept so the drawer can borrow them.
+    pub components: Vec<crate::cards::v0414::ComponentCard>,
     pub reply_count: u32,
     pub draft: String,
     pub loading: bool,
@@ -41,6 +43,7 @@ impl ThreadDrawer {
             root_message_id,
             root_message: None,
             events: Vec::new(),
+            components: Vec::new(),
             reply_count: 0,
             draft: String::new(),
             loading: true,
@@ -50,12 +53,47 @@ impl ThreadDrawer {
         }
     }
 
-    pub fn loaded(&mut self, page: ThreadEvents) {
+    pub fn loaded(
+        &mut self,
+        page: ThreadEvents,
+        components: Vec<crate::cards::v0414::ComponentCard>,
+    ) {
         self.root_message = Some(page.root_message);
         self.events = page.events;
+        self.components = components;
         self.reply_count = page.reply_count;
         self.loading = false;
         self.error = None;
+    }
+
+    /// v0.4.14: applies a re-pushed delivery to this thread in place.
+    /// `card` is the decoded component carried with that delivery, if any.
+    pub fn apply_delivery(
+        &mut self,
+        event: &Event,
+        card: Option<crate::cards::v0414::ComponentCard>,
+    ) {
+        let Event::Delivery { id, .. } = event else {
+            return;
+        };
+        let Some(slot) = self
+            .events
+            .iter_mut()
+            .find(|ev| matches!(ev, Event::Delivery { id: other, .. } if other == id))
+        else {
+            return;
+        };
+        *slot = event.clone();
+        match card {
+            Some(card) => {
+                if let Some(existing) = self.components.iter_mut().find(|c| c.id == card.id) {
+                    *existing = card;
+                } else {
+                    self.components.push(card);
+                }
+            }
+            None => self.components.retain(|c| &c.id != id),
+        }
     }
 
     pub fn failed(&mut self, reason: String) {
@@ -123,13 +161,16 @@ mod tests {
         assert!(drawer.loading);
         assert!(!drawer.can_send());
 
-        drawer.loaded(ThreadEvents {
-            group_id: "g-1".into(),
-            root_message: sample_msg("m-root", "Root topic", None),
-            events: Vec::new(),
-            reply_count: 0,
-            next_cursor: None,
-        });
+        drawer.loaded(
+            ThreadEvents {
+                group_id: "g-1".into(),
+                root_message: sample_msg("m-root", "Root topic", None),
+                events: Vec::new(),
+                reply_count: 0,
+                next_cursor: None,
+            },
+            Vec::new(),
+        );
         assert!(!drawer.loading);
         assert_eq!(drawer.reply_count, 0);
 

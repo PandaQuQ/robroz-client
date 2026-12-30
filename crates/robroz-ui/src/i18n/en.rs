@@ -1933,5 +1933,67 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::WebDemoDeniedDetail => "Denied by owner.",
         // Needs UI review.
         Key::WebListTitle => "Chats",
+        // Needs UI review.
+        Key::OptionBoardErrUnauthorized => "Your session expired. Reconnect and answer again.",
+        // Needs UI review.
+        Key::OptionBoardErrNotOwner => "Only the owner of this bro can answer this option board.",
+        // Needs UI review.
+        Key::OptionBoardErrNotFound => "This option board could not be found.",
+        // Needs UI review.
+        Key::OptionBoardErrAlreadyAnswered => "This option board has already been answered.",
+        // Needs UI review.
+        Key::OptionBoardErrInvalid => "This answer is not valid.",
+        // Needs UI review.
+        Key::OptionBoardErrFailed => "Could not send the answer. Try again.",
+        // Needs UI review.
+        Key::OptionBoardFollowUpPaused => "Follow-up skipped: this bro is paused.",
+        // Needs UI review.
+        Key::OptionBoardFollowUpSkipped => "Follow-up skipped.",
+        // Needs UI review.
+        Key::OptionBoardChosen => "Selected: {0}",
+        // Needs UI review.
+        Key::OptionBoardChosenJoin => ", ",
+        // Needs UI review.
+        Key::OptionBoardSubmit => "Submit",
+        // Needs UI review.
+        Key::OptionBoardMultiHint => "Select one or more",
+        // Needs UI review.
+        Key::OptionBoardWaitOwner => "Waiting for the owner of this bro to choose.",
+        // Needs UI review.
+        Key::GalleryLoading => "Loading…",
+        // Needs UI review.
+        Key::HostFallbackTextRequired => "The card's plain-text fallback cannot be empty",
+        // Needs UI review.
+        Key::HostFallbackTextTooLong => "The card's plain-text fallback cannot exceed 4,000 characters",
+        // Needs UI review.
+        Key::HostGalleryItemsCount => "A gallery needs 1 to 9 images",
+        // Needs UI review.
+        Key::HostGalleryAltRequired => "Every image in a gallery needs alt text",
+        // Needs UI review.
+        Key::HostGalleryAltTooLong => "Image alt text cannot exceed 200 characters",
+        // Needs UI review.
+        Key::HostGalleryCaptionTooLong => "Image captions cannot exceed 200 characters",
+        // Needs UI review.
+        Key::HostGalleryTitleTooLong => "Gallery titles cannot exceed 80 characters",
+        // Needs UI review.
+        Key::HostGalleryImageDuplicate => "The gallery contains a duplicate image",
+        // Needs UI review.
+        Key::HostOptionBoardQuestionRequired => "Enter a question for the option board",
+        // Needs UI review.
+        Key::HostOptionBoardQuestionTooLong => "The option board question cannot exceed 200 characters",
+        // Needs UI review.
+        Key::HostOptionBoardOptionsCount => "An option board needs 2 to 10 options",
+        // Needs UI review.
+        Key::HostOptionBoardOptionInvalid => "An option on the option board is not valid",
+        // Needs UI review.
+        Key::HostOptionBoardLabelInvalid => "Option board labels need 1 to 80 characters",
+        // Needs UI review.
+        Key::HostOptionBoardOptionDuplicate => "The option board contains a duplicate option",
+        // Needs UI review.
+        Key::HostOptionBoardNotFound => "This option board does not exist",
+        // Needs UI review.
+        Key::HostOptionBoardAlreadyAnswered => "This option board has already been answered",
+        // Needs UI review.
+        Key::HostOptionBoardAnswerInvalid => "The option board selection is not valid",
     }
 }

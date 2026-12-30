@@ -638,6 +638,16 @@ pub enum Action {
         bot_id: String,
     },
     PausedPromptDismiss(String),
+    /// v0.4.14: toggle one option on a multi-select option board.
+    OptionBoardToggle {
+        card: String,
+        option: String,
+    },
+    /// v0.4.14: answer an option board with these option ids.
+    OptionBoardAnswer {
+        card: String,
+        options: Vec<String>,
+    },
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -3673,7 +3683,18 @@ pub fn thread_entry<'a>(
 }
 
 /// Wave 2 P1-1: right-side thread drawer (wide >=960px) or full-width secondary page (narrow).
-pub fn thread_drawer<'a>(t: &Skin, drawer: &'a ThreadDrawer, narrow: bool) -> Element<'a, Action> {
+pub fn thread_drawer<'a>(
+    t: &Skin,
+    drawer: &'a ThreadDrawer,
+    narrow: bool,
+    board_ui: &'a std::collections::HashMap<String, crate::cards::v0414::BoardUi>,
+    component_images: &'a crate::cards::v0414::ImageStates,
+    drawer_width: f32,
+) -> Element<'a, Action> {
+    // List padding is 10px each side, the inner container 12px each side,
+    // and the wide drawer also has a 1px border on each side.
+    let inset = 10.0 * 2.0 + 12.0 * 2.0 + if narrow { 0.0 } else { 2.0 };
+    let card_width = (drawer_width - inset).max(120.0);
     let close_label = if narrow { "←" } else { "×" };
     let header_bar = container(
         row![
@@ -3773,12 +3794,69 @@ pub fn thread_drawer<'a>(t: &Skin, drawer: &'a ThreadDrawer, narrow: bool) -> El
         );
     } else {
         for ev in &drawer.events {
+            if let robroz_contract::Event::Delivery {
+                id,
+                summary,
+                bot_name,
+                ..
+            } = ev
+            {
+                if let Some(card) = drawer.components.iter().find(|c| &c.id == id) {
+                    // The desktop thread drawer has no separate sender row
+                    // for cards, so show the sender above the card.
+                    if !card.bot_name.is_empty() {
+                        body = body.push(
+                            text(card.bot_name.as_str())
+                                .size(t.type_.foot)
+                                .font(semibold())
+                                .color(color(t.palette.text2)),
+                        );
+                    }
+                    body = body.push(crate::cards::v0414::component_card_without_sender(
+                        t,
+                        card,
+                        board_ui.get(id),
+                        component_images,
+                        card_width,
+                    ));
+                } else {
+                    let bg = color(t.palette.surface);
+                    let bd = color(t.palette.border);
+                    let mut msg_col = column![].spacing(4.0);
+                    if let Some(name) = bot_name.as_deref().filter(|n| !n.is_empty()) {
+                        msg_col = msg_col.push(
+                            text(name)
+                                .size(t.type_.foot)
+                                .font(semibold())
+                                .color(color(t.palette.text2)),
+                        );
+                    }
+                    msg_col = msg_col.push(
+                        text(host_text(summary).into_owned())
+                            .size(t.type_.body)
+                            .color(color(t.palette.text)),
+                    );
+                    body = body.push(container(msg_col).padding([8.0, 12.0]).width(Fill).style(
+                        move |_: &IcedTheme| container::Style {
+                            background: Some(bg.into()),
+                            border: Border {
+                                color: bd,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
+                        },
+                    ));
+                }
+                continue;
+            }
             if let robroz_contract::Event::Message {
                 body: text_body,
                 author_name,
                 ..
             } = ev
             {
+                // unchanged below
                 let bg = color(t.palette.surface);
                 let bd = color(t.palette.border);
                 let mut msg_col = column![].spacing(4.0);

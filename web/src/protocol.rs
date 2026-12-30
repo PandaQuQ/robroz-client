@@ -125,6 +125,7 @@ pub fn decode_events_lenient(body: &str) -> Result<Vec<Event>, ApiError> {
         serde_json::from_str(body).map_err(|e| ApiError::Decode(e.to_string()))?;
     let mut out = Vec::with_capacity(env.events.len());
     for item in env.events {
+        robroz_ui::cards::v0414::remember_raw(&item);
         if let Ok(ev) = serde_json::from_value::<Event>(item) {
             out.push(ev);
         }
@@ -248,6 +249,95 @@ impl WebApi {
         _path: &str,
         _body: Option<&str>,
     ) -> Result<String, ApiError> {
+        Err(ApiError::Network(String::from("wasm32 only")))
+    }
+
+    /// v0.4.14: answer an option board. Returns the raw card event JSON.
+    pub async fn answer_option_board(
+        &self,
+        id: &str,
+        answer: &[String],
+    ) -> Result<String, ApiError> {
+        let path = format!("/api/option-boards/{id}/answer");
+        let payload = serde_json::json!({ "answer": answer }).to_string();
+        self.request_text("POST", &path, Some(&payload)).await
+    }
+
+    /// v0.4.14: bros visible to the caller, with their owner user ids.
+    pub async fn get_bros(&self) -> Result<Vec<robroz_contract::Bro>, ApiError> {
+        let body = self.request_text("GET", "/api/bros", None).await?;
+        let parsed: robroz_contract::Bros =
+            serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+        Ok(parsed.bros)
+    }
+
+    /// v0.4.14: cards on the group's event list, to refetch a board after 409.
+    pub async fn get_cards(
+        &self,
+        group_id: &str,
+    ) -> Result<Vec<robroz_ui::cards::v0414::ComponentCard>, ApiError> {
+        let path = format!("/api/groups/{group_id}/events");
+        let body = self.request_text("GET", &path, None).await?;
+        let env: RawEventsEnvelope =
+            serde_json::from_str(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+        Ok(env
+            .events
+            .iter()
+            .filter_map(robroz_ui::cards::v0414::read_card)
+            .collect())
+    }
+
+    /// v0.4.14: fetch a gallery image with the Authorization header, never
+    /// putting the token in the URL.
+    pub async fn fetch_image_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.request_bytes(path).await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn request_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen_futures::JsFuture;
+        use web_sys::{Headers, Request, RequestInit, RequestMode, Response};
+
+        let win = web_sys::window()
+            .ok_or_else(|| ApiError::Network(String::from("no browser window")))?;
+        let opts = RequestInit::new();
+        opts.set_method("GET");
+        opts.set_mode(RequestMode::Cors);
+        let headers = Headers::new()
+            .map_err(|_| ApiError::Network(String::from("failed to create headers")))?;
+        if let Some(auth) = self.token.as_bearer_header() {
+            let _ = headers.set("Authorization", &auth);
+        }
+        opts.set_headers(&headers);
+        let url = self.url(path);
+        let req = Request::new_with_str_and_init(&url, &opts)
+            .map_err(|_| ApiError::Network(String::from("failed to build request")))?;
+        let resp: Response = JsFuture::from(win.fetch_with_request(&req))
+            .await
+            .map_err(|_| ApiError::Network(String::from("fetch failed")))?
+            .dyn_into()
+            .map_err(|_| ApiError::Network(String::from("invalid response")))?;
+        let status = resp.status();
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Http { status, code: None });
+        }
+        let blob = JsFuture::from(
+            resp.blob()
+                .map_err(|_| ApiError::Network(String::from("failed reading body")))?,
+        )
+        .await
+        .map_err(|_| ApiError::Network(String::from("failed reading body")))?
+        .dyn_into::<web_sys::Blob>()
+        .map_err(|_| ApiError::Network(String::from("invalid body")))?;
+        let buf = JsFuture::from(blob.array_buffer())
+            .await
+            .map_err(|_| ApiError::Network(String::from("failed reading body")))?;
+        Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn request_bytes(&self, _path: &str) -> Result<Vec<u8>, ApiError> {
         Err(ApiError::Network(String::from("wasm32 only")))
     }
 
