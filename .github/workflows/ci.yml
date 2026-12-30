@@ -27,7 +27,7 @@ jobs:
       - name: Build client
         run: cargo build --locked -p robroz-client
       - name: Test client, card, UI kit and tokens
-        run: cargo test --locked -p robroz-client -p robroz-card -p robroz-skin-fluent -p robroz-skin-macos -p robroz-ui -p robroz-tokens
+        run: cargo test --locked -p robroz-client -p robroz-card -p robroz-skin-adwaita -p robroz-skin-fluent -p robroz-skin-macos -p robroz-ui -p robroz-tokens
 
   mobile:
     # The mobile crate (Slint 1.19, MSRV 1.95) is outside `default-members`

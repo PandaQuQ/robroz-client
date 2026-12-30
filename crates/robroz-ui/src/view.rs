@@ -5386,12 +5386,12 @@ fn mcp_capsule<'a>(
             button::Style {
                 background: Some(Background::Color(color(t.palette.text))),
                 text_color: color(t.palette.content),
-                border: Border::default().rounded(t.control_radius(k::CAPSULE / 2.0)),
+                border: Border::default().rounded(t.button_radius(k::CAPSULE / 2.0)),
                 ..button::Style::default()
             }
         } else {
             let mut st = float_button_style(t)(theme, status);
-            st.border.radius = (t.control_radius(k::CAPSULE / 2.0)).into();
+            st.border.radius = (t.button_radius(k::CAPSULE / 2.0)).into();
             st
         }
     })
@@ -5417,7 +5417,7 @@ fn mcp_connect_button<'a>(t: &Skin, on_press: Option<Action>) -> Element<'a, Act
     .padding(Padding::from([0.0, k::CAPSULE_PAD]))
     .style(move |theme, status| {
         let mut st = float_button_style(t)(theme, status);
-        st.border.radius = (t.control_radius(k::CONNECT_H / 2.0)).into();
+        st.border.radius = (t.button_radius(k::CONNECT_H / 2.0)).into();
         st
     });
     if let Some(a) = on_press {
@@ -6056,7 +6056,8 @@ fn conversation_row<'a>(
         .align_y(Alignment::Center)
         .clip(t.chrome.is_some())
         .into();
-    let inner: Element<'a, Action> = if selected {
+    let hide_bar = t.chrome.is_some_and(|c| c.hide_selected_bar);
+    let inner: Element<'a, Action> = if selected && !hide_bar {
         let accent = t.palette.accent;
         let (bar_w, bar_h, bar_r) = t.chrome.and_then(|c| c.selected_pill).unwrap_or((
             SELECTED_BAR,
@@ -6159,9 +6160,7 @@ fn float_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
             border: Border {
                 color: color(t.palette.border2),
                 width: 1.0,
-                radius: t
-                    .control_radius(robroz_tokens::home::FLOAT_BTN / 2.0)
-                    .into(),
+                radius: t.button_radius(robroz_tokens::home::FLOAT_BTN / 2.0).into(),
             },
             ..button::Style::default()
         }
@@ -6624,6 +6623,40 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
             )
             .padding(12.0),
         );
+    } else if let Some(radius) = t.chrome.and_then(|c| c.boxed_list) {
+        // Adwaita boxed list: all rows inside one rounded card, split by
+        // 1px separators.
+        let mut boxed = column![].spacing(0).width(Fill);
+        for (i, c) in shown.into_iter().enumerate() {
+            if i > 0 {
+                boxed = boxed.push(divider(t, 0.0));
+            }
+            boxed = boxed.push(conversation_row(
+                t,
+                c,
+                home.selected == Some(c.group_id.as_str()),
+                home.now,
+                home.width - 16.0,
+            ));
+        }
+        let boxed_bg = t.palette.surface;
+        let boxed_border = t.palette.border;
+        rows =
+            rows.push(
+                container(container(boxed).width(Fill).clip(true).style(move |_| {
+                    container::Style {
+                        background: Some(color(boxed_bg).into()),
+                        border: Border {
+                            color: color(boxed_border),
+                            width: 1.0,
+                            radius: radius.into(),
+                        },
+                        ..container::Style::default()
+                    }
+                }))
+                .width(Fill)
+                .padding(Padding::from([8.0, 8.0])),
+            );
     } else {
         for c in shown {
             rows = rows.push(conversation_row(
@@ -8358,7 +8391,7 @@ fn compact_action_btn<'a>(
         border: Border {
             color: color(t.palette.border2),
             width: 1.0,
-            radius: t.control_radius(999.0).into(),
+            radius: t.button_radius(999.0).into(),
         },
         text_color: color(if enabled {
             t.palette.text2
@@ -9389,7 +9422,7 @@ pub fn voice_composer_controls<'a>(
                         skin.palette.accent_strong
                     }),
                     width: 1.0,
-                    radius: skin.control_radius(8.0).into(),
+                    radius: skin.button_radius(8.0).into(),
                 },
                 text_color: color(skin.palette.text),
                 ..button::Style::default()
@@ -9428,7 +9461,7 @@ pub fn voice_composer_controls<'a>(
                                 )
                                 .into(),
                             ),
-                            border: Border::default().rounded(skin.control_radius(8.0)),
+                            border: Border::default().rounded(skin.button_radius(8.0)),
                             text_color: color(skin.palette.on_accent),
                             ..button::Style::default()
                         }
@@ -9670,7 +9703,7 @@ pub fn webhook_secret_once_card<'a>(
                     fill
                 }),
                 width: 1.0,
-                radius: t_copy.control_radius(8.0).into(),
+                radius: t_copy.button_radius(8.0).into(),
             },
             text_color: color(if card.copied {
                 t_copy.status.done
@@ -9830,7 +9863,7 @@ pub fn routines_wave4_panel<'a>(
                         t_copy.palette.border2
                     }),
                     width: 1.0,
-                    radius: t_copy.control_radius(999.0).into(),
+                    radius: t_copy.button_radius(999.0).into(),
                 },
                 text_color: color(if active {
                     t_copy.palette.on_accent
@@ -10726,7 +10759,7 @@ pub fn routine_proposal_card<'a>(
                     border: Border {
                         color: color(fill),
                         width: 1.0,
-                        radius: t_copy.control_radius(8.0).into(),
+                        radius: t_copy.button_radius(8.0).into(),
                     },
                     text_color: color(t_copy.palette.on_accent),
                     ..button::Style::default()
@@ -11135,7 +11168,7 @@ pub fn group_settings_card<'a>(
                 background: Some(faded(base, alpha).into()),
                 text_color: faded(t_copy.palette.on_accent, alpha),
                 border: Border {
-                    radius: t_copy.control_radius(8.0).into(),
+                    radius: t_copy.button_radius(8.0).into(),
                     ..Border::default()
                 },
                 shadow: IcedShadow::default(),
@@ -11616,7 +11649,7 @@ fn admin_primary_btn<'a, M: Clone + 'a>(
                 border: Border {
                     color: color(t.palette.border),
                     width: 1.0,
-                    radius: t.control_radius(8.0).into(),
+                    radius: t.button_radius(8.0).into(),
                 },
                 text_color: color(t.palette.text3),
                 ..button::Style::default()
@@ -11632,7 +11665,7 @@ fn admin_primary_btn<'a, M: Clone + 'a>(
             border: Border {
                 color: color(fill),
                 width: 1.0,
-                radius: t.control_radius(8.0).into(),
+                radius: t.button_radius(8.0).into(),
             },
             text_color: color(t.palette.on_accent),
             ..button::Style::default()
@@ -11676,7 +11709,7 @@ fn admin_outline_btn<'a, M: Clone + 'a>(
                 color(t.palette.border)
             },
             width: 1.0,
-            radius: t.control_radius(8.0).into(),
+            radius: t.button_radius(8.0).into(),
         },
         text_color: if enabled {
             text_col
@@ -11727,7 +11760,7 @@ fn admin_chip_btn<'a>(
             border: Border {
                 color: bd,
                 width: 1.0,
-                radius: t.control_radius(6.0).into(),
+                radius: t.button_radius(6.0).into(),
             },
             text_color: text_col,
             ..button::Style::default()
@@ -11947,7 +11980,7 @@ fn admin_users_panel<'a>(
                                 Color::TRANSPARENT
                             },
                             width: if selected { 1.0 } else { 0.0 },
-                            radius: t.control_radius(8.0).into(),
+                            radius: t.button_radius(8.0).into(),
                         },
                         text_color: color(t.palette.text),
                         ..button::Style::default()
@@ -12410,7 +12443,7 @@ pub fn revoke_confirm_modal<'a, M: Clone + 'a>(
         border: Border {
             color: admin_warning_banner_bg(),
             width: 1.0,
-            radius: t.control_radius(8.0).into(),
+            radius: t.button_radius(8.0).into(),
         },
         text_color: Color::WHITE,
         ..button::Style::default()

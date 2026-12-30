@@ -144,7 +144,7 @@ fn round_button_style(t: Skin) -> impl Fn(&IcedTheme, button::Status) -> button:
             border: Border::default()
                 .width(t.stroke.card)
                 .color(color(t.palette.border))
-                .rounded(t.control_radius(tok::MORE_BUTTON / 2.0)),
+                .rounded(t.button_radius(tok::MORE_BUTTON / 2.0)),
             shadow: IcedShadow::default(),
             snap: false,
         }
@@ -181,7 +181,7 @@ pub fn capsule_style(t: Skin) -> impl Fn(&IcedTheme) -> container::Style {
         border: Border::default()
             .width(t.stroke.card)
             .color(color(t.palette.border))
-            .rounded(t.control_radius(tok::TITLE_HEIGHT / 2.0)),
+            .rounded(t.button_radius(tok::TITLE_HEIGHT / 2.0)),
         ..container::Style::default()
     }
 }

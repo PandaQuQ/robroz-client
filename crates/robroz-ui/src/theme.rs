@@ -53,6 +53,7 @@ pub enum SkinId {
     Solid,
     Macos,
     Fluent,
+    Adwaita,
 }
 
 impl SkinId {
@@ -62,6 +63,7 @@ impl SkinId {
             "solid" | "default" => Some(Self::Solid),
             "macos" | "mac" => Some(Self::Macos),
             "fluent" | "windows" => Some(Self::Fluent),
+            "adwaita" | "gnome" => Some(Self::Adwaita),
             _ => None,
         }
     }
@@ -72,11 +74,25 @@ impl SkinId {
             Self::Solid => "solid",
             Self::Macos => "macos",
             Self::Fluent => "fluent",
+            Self::Adwaita => "adwaita",
         }
     }
 
     /// Default skin for the current operating system.
+    ///
+    /// On Linux and other non-macOS, non-Windows systems this is `Solid`,
+    /// unless `XDG_CURRENT_DESKTOP` names GNOME, in which case it is
+    /// `Adwaita`.
     pub fn platform_default() -> Self {
+        Self::platform_default_for(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+    }
+
+    /// [`Self::platform_default`] with the desktop name supplied explicitly.
+    pub fn platform_default_for(desktop: Option<&str>) -> Self {
+        let gnome = desktop.is_some_and(|d| {
+            d.split(':')
+                .any(|part| part.trim().eq_ignore_ascii_case("gnome"))
+        });
         #[cfg(target_os = "macos")]
         {
             Self::Macos
@@ -87,7 +103,15 @@ impl SkinId {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            Self::Solid
+            if gnome {
+                Self::Adwaita
+            } else {
+                Self::Solid
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let _ = gnome;
         }
     }
 
@@ -381,6 +405,13 @@ impl Skin {
     pub fn primary_colors(&self) -> Option<PrimaryColors> {
         self.chrome.and_then(|c| c.primary_colors)
     }
+
+    /// Radius for buttons. `None` keeps the `control_radius` behaviour.
+    pub fn button_radius(&self, default: f32) -> f32 {
+        self.chrome
+            .and_then(|c| c.button_radius)
+            .unwrap_or_else(|| self.control_radius(default))
+    }
 }
 
 /// Optional component geometry and fills supplied by a platform skin.
@@ -415,6 +446,15 @@ pub struct Chrome {
     pub pending_tag: Option<(Rgb, Rgb)>,
     /// Stroke of an unselected radio circle. `None` keeps `border2`.
     pub radio_off: Option<Rgb>,
+    /// Radius for buttons that `control_radius` would otherwise shape.
+    /// `None` keeps the `control_radius` behaviour.
+    pub button_radius: Option<f32>,
+    /// Draw the conversation list as a boxed list (one rounded card with
+    /// 1px separators between rows): the card radius. `None` keeps
+    /// separate rows.
+    pub boxed_list: Option<f32>,
+    /// Hide the accent bar on the selected conversation row.
+    pub hide_selected_bar: bool,
 }
 
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component
@@ -934,6 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn platform_default_detects_gnome_only_off_macos_and_windows() {
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert_eq!(SkinId::platform_default_for(None), SkinId::Solid);
+            assert_eq!(SkinId::platform_default_for(Some("")), SkinId::Solid);
+            assert_eq!(SkinId::platform_default_for(Some("KDE")), SkinId::Solid);
+            assert_eq!(SkinId::platform_default_for(Some("GNOME")), SkinId::Adwaita);
+            assert_eq!(
+                SkinId::platform_default_for(Some("ubuntu:GNOME")),
+                SkinId::Adwaita
+            );
+            assert_eq!(
+                SkinId::platform_default_for(Some("GNOME-Classic:GNOME")),
+                SkinId::Adwaita
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(SkinId::platform_default_for(Some("GNOME")), SkinId::Macos);
+        #[cfg(target_os = "windows")]
+        assert_eq!(SkinId::platform_default_for(Some("GNOME")), SkinId::Fluent);
+    }
+
+    #[test]
     fn skin_id_parses_and_resolves_precedence() {
         assert_eq!(SkinId::parse("macos"), Some(SkinId::Macos));
         assert_eq!(SkinId::parse("  MACOS "), Some(SkinId::Macos));
@@ -970,6 +1033,19 @@ mod tests {
             SkinId::Fluent
         );
         assert_eq!(SkinId::resolve(Some(""), None), SkinId::platform_default());
+        assert_eq!(SkinId::parse("adwaita"), Some(SkinId::Adwaita));
+        assert_eq!(SkinId::parse(" GNOME "), Some(SkinId::Adwaita));
+        assert_eq!(SkinId::Adwaita.code(), "adwaita");
+        assert_eq!(
+            SkinId::resolve(Some("adwaita"), Some("fluent")),
+            SkinId::Adwaita
+        );
+        assert_eq!(SkinId::resolve(Some("solid"), Some("gnome")), SkinId::Solid);
+        assert_eq!(SkinId::resolve(None, Some("gnome")), SkinId::Adwaita);
+        assert_eq!(
+            SkinId::resolve(Some("bogus"), Some("ADWAITA")),
+            SkinId::Adwaita
+        );
 
         #[cfg(target_os = "windows")]
         assert_eq!(SkinId::platform_default(), SkinId::Fluent);
