@@ -1,0 +1,11 @@
+[package]
+name = "robroz-skin-adwaita"
+version = "0.5.0"
+edition = "2021"
+publish = false
+license.workspace = true
+description = "Adwaita (GNOME / libadwaita) desktop skin for robroz-ui (boxed lists, 12px cards, pill buttons, brand palette)"
+
+[dependencies]
+robroz-tokens = { path = "../robroz-tokens" }
+robroz-ui = { path = "../robroz-ui", default-features = false }

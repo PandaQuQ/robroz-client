@@ -2,6 +2,7 @@
 members = [
     "client",
     "crates/robroz-card",
+    "crates/robroz-skin-adwaita",
     "crates/robroz-skin-fluent",
     "crates/robroz-skin-macos",
     "crates/robroz-tokens",
@@ -12,6 +13,7 @@ members = [
 default-members = [
     "client",
     "crates/robroz-card",
+    "crates/robroz-skin-adwaita",
     "crates/robroz-skin-fluent",
     "crates/robroz-skin-macos",
     "crates/robroz-tokens",
