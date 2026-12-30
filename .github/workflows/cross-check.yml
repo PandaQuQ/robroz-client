@@ -11,6 +11,9 @@ name: Cross check
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: cross-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -49,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Check client, card, skins, UI kit and tokens
-        # Same packages as the `client` job in ci.yml. The mobile crate is
-        # built for Android and iOS by mobile.yml and is not checked here.
-        run: cargo check --locked --all-targets -p robroz-client -p robroz-card -p robroz-skin-adwaita -p robroz-skin-fluent -p robroz-skin-macos -p robroz-ui -p robroz-tokens
+      - name: Check every workspace crate except mobile
+        # New crates are picked up automatically. The mobile crate is built
+        # for Android and iOS by mobile.yml and is not checked here.
+        run: cargo check --locked --all-targets --workspace --exclude robroz-mobile
