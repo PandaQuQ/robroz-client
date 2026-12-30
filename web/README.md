@@ -120,3 +120,40 @@ The web client is **same-origin only by design**. It talks to the host through
 the reverse proxy on its own origin, and the host sends no CORS headers. Do not
 add `Access-Control-Allow-Origin: *`. If cross-origin access is ever needed, it
 would use an explicit allowlist of origins, never `*`.
+
+## Pre-release checks (real devices)
+
+Required before the v0.6.0 release; a failure blocks the release. Run against a
+same-origin deployment of the web build that the phone can open, using a test
+token (`rbzu_FAKE_*`-style accounts only; never a real user's token).
+
+### iOS Safari (iOS 16.4+, real iPhone or macOS Simulator)
+
+1. Tap the composer in the narrow chat view: the soft keyboard opens on the
+   first tap and the page does not auto-zoom.
+2. Type Chinese Pinyin (for example `nihao` to `你好`): the preedit shows
+   cleanly, Return/confirm during composition commits the candidate without
+   sending, and committed text is never duplicated.
+3. The composer stays visible above the keyboard while typing; tapping or
+   scrolling outside dismisses the keyboard and hides the input overlay.
+4. Tap the token field on the connect screen: a password keyboard opens, no
+   autofill suggestion leaks the token, and Return submits.
+5. Tap search in the narrow conversation list: the keyboard opens and Chinese
+   input filters the conversations.
+
+### Android Chrome (current stable, real device or emulator with Gboard or another Pinyin IME)
+
+1. Tap the composer: the soft keyboard opens on the first tap, and the layout
+   resizes so the composer sits directly above the keyboard (no gap, no
+   overlap).
+2. Type Chinese Pinyin with Gboard: candidates commit once, the Enter/send key
+   during composition does not send, and backspace during composition edits
+   the preedit rather than the committed text.
+3. Use voice input and the clipboard paste suggestion in the keyboard strip:
+   text lands in the composer exactly once.
+4. Rotate to landscape and back with the keyboard open: the composer and the
+   input overlay stay aligned.
+5. Tap the token field: a password keyboard opens, with no suggestion strip
+   showing the token; tap search and confirm Chinese filtering works.
+6. Press the system back button with the keyboard open: the keyboard closes
+   and the chat stays on screen.
