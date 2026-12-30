@@ -1776,5 +1776,81 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::MyTokensRevokeCurrentBtn => "Revoke and sign out",
         // Needs UI review.
         Key::MyTokensActiveCount => "Active tokens {0} / {1}",
+        // Needs UI review.
+        Key::HostBroHasActiveTasks => "This bot still has queued or running tasks. Pause it or wait for them to finish before deleting.",
+        // Needs UI review.
+        Key::HostBroDescriptionTooLong => "Description must be 500 characters or fewer",
+        // Needs UI review.
+        Key::HostBroPaused => "This bot is paused",
+        // Needs UI review.
+        Key::HostBroIdReserved => "This bot ID is reserved",
+        // Needs UI review.
+        Key::BroPausedBadge => "Paused",
+        // Needs UI review.
+        Key::BroRoutinesTitle => "Routines",
+        // Needs UI review.
+        Key::BroPinBtn => "Pin",
+        // Needs UI review.
+        Key::BroUnpinBtn => "Unpin",
+        // Needs UI review.
+        Key::BroHideBtn => "Hide",
+        // Needs UI review.
+        Key::BroUnhideBtn => "Unhide",
+        // Needs UI review.
+        Key::SidebarShowHidden => "Show hidden ({0})",
+        // Needs UI review.
+        Key::SidebarHideHidden => "Hide hidden",
+        // Needs UI review.
+        Key::BroPauseBtn => "Pause",
+        // Needs UI review.
+        Key::BroResumeBtn => "Resume",
+        // Needs UI review.
+        Key::BroPauseAllBtn => "Pause all my bots",
+        // Needs UI review.
+        Key::BroResumeAllBtn => "Resume all my bots",
+        // Needs UI review.
+        Key::BroDescTitle => "Description",
+        // Needs UI review.
+        Key::BroDescEditBtn => "Edit description",
+        // Needs UI review.
+        Key::BroDescEmpty => "No description yet",
+        // Needs UI review.
+        Key::BroDescPlaceholder => "Enter bot description (up to 500 characters)",
+        // Needs UI review.
+        Key::BroDescSaveBtn => "Save",
+        // Needs UI review.
+        Key::BroDescSaving => "Saving…",
+        // Needs UI review.
+        Key::BroGroupsTitle => "Groups",
+        // Needs UI review.
+        Key::BroGroupsEmpty => "Not in any group yet",
+        // Needs UI review.
+        Key::BroRoutinesCount => "{0} routines",
+        // Needs UI review.
+        Key::BroManageTitle => "Manage",
+        // Needs UI review.
+        Key::BroCopyBtn => "Copy bot",
+        // Needs UI review.
+        Key::BroCopying => "Copying…",
+        // Needs UI review.
+        Key::BroCopyConfirmTitle => "Copy bot?",
+        // Needs UI review.
+        Key::BroCopyConfirmBody => "Copies name, avatar, description, skills, runtime settings, and routines (copied routines start paused). Memories, conversations, secrets, and triggers are not copied.",
+        // Needs UI review.
+        Key::BroCopyConfirmBtn => "Copy",
+        // Needs UI review.
+        Key::BroDeleteBtn => "Delete bot",
+        // Needs UI review.
+        Key::BroDeleting => "Deleting…",
+        // Needs UI review.
+        Key::BroDeleteConfirmTitle => "Delete bot?",
+        // Needs UI review.
+        Key::BroDeleteConfirmBody => "Removes this bot from the sidebar and groups, pauses its routines, and disables its triggers. Active or queued tasks must finish first.",
+        // Needs UI review.
+        Key::BroDeleteConfirmBtn => "Delete",
+        // Needs UI review.
+        Key::TaskCanceledBroDeleted => "Cancelled (bot deleted)",
+        // Needs UI review.
+        Key::RoutineRunSkipBotPaused => "Skipped (bot paused)",
     }
 }

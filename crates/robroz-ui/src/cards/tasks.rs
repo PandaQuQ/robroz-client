@@ -144,6 +144,7 @@ mod tests {
             created_at: "2026-12-24T20:00:00Z".into(),
             updated_at: "2026-12-24T20:01:00Z".into(),
             deep_link: task_deep_link(id),
+            canceled_reason: None,
         }
     }
 

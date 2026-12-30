@@ -25,6 +25,8 @@ pub mod i18n;
 #[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(feature = "gui")]
+mod paused_row;
+#[cfg(feature = "gui")]
 mod press_visual;
 pub mod process;
 pub mod protocol_status;

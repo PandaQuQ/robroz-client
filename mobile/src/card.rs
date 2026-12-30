@@ -273,6 +273,7 @@ mod tests {
             created_at: "2026-11-20T10:00:00.000Z".into(),
             updated_at: "2026-11-20T10:00:05.000Z".into(),
             container_up,
+            canceled_reason: None,
             failure: None,
             waiting_for: None,
             progress: None,

@@ -138,6 +138,10 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
     (ht::USER_NAME_TAKEN, Key::HostUserNameTaken),
     (ht::NOT_TOKEN_OWNER, Key::HostNotTokenOwner),
     (ht::TOKEN_LIMIT_REACHED, Key::HostTokenLimitReached),
+    (ht::BRO_HAS_ACTIVE_TASKS, Key::HostBroHasActiveTasks),
+    (ht::BRO_DESCRIPTION_TOO_LONG, Key::HostBroDescriptionTooLong),
+    (ht::BRO_PAUSED, Key::HostBroPaused),
+    (ht::BRO_ID_RESERVED, Key::HostBroIdReserved),
     (ht::WEBHOOK_BAD_SIGNATURE, Key::HostWebhookBadSignature),
     (
         ht::WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW,

@@ -610,6 +610,29 @@ pub enum Action {
     MyConfirmRevokeToken,
     MyCopyPlaintextToken,
     MyDismissPlaintextToken,
+    // Wave 6 (contract-v0.4.11 & v0.4.12): bro contacts management
+    BroDescEditStart,
+    BroDescDraft(String),
+    BroDescCancel,
+    BroDescSave,
+    BroTogglePin(String),
+    BroToggleHide(String),
+    SidebarToggleHidden,
+    BroPause(String),
+    BroResume(String),
+    BroPauseAll,
+    BroResumeAll,
+    BroCopyAsk,
+    BroCopyCancel,
+    BroCopyConfirm,
+    BroDeleteAsk,
+    BroDeleteCancel,
+    BroDeleteConfirm,
+    PausedPromptResume {
+        group_id: String,
+        bot_id: String,
+    },
+    PausedPromptDismiss(String),
 }
 
 /// Monospace advance as a fraction of font size (layout estimate only).
@@ -1183,10 +1206,24 @@ fn approval_footnote_view<'a, M: 'a>(t: &Skin, foot: status::ApprovalFootnote) -
     r.spacing(t.controls.button_gap).into()
 }
 
+/// Keep Chinese punctuation in the same CJK font as the surrounding text.
+/// Linux's generic fallback can pick a different font for full-width brackets.
+fn chinese_punctuation_font() -> Font {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if crate::i18n::locale() == crate::i18n::Locale::Zh {
+        return Font::with_name("Noto Sans CJK SC");
+    }
+    regular()
+}
+
 pub(crate) fn tag<'a, M: 'a>(t: &Skin, label: &'static str, fg: Rgb) -> Element<'a, M> {
     let border = t.palette.border2;
     let (bw, r) = (t.stroke.tag, t.radii.tag);
-    container(text(label).size(t.type_.tag).color(color(fg)))
+    let mut label_text = text(label).size(t.type_.tag).color(color(fg));
+    if crate::i18n::locale() == crate::i18n::Locale::Zh && label.contains('（') {
+        label_text = label_text.font(chinese_punctuation_font());
+    }
+    container(label_text)
         .padding(Padding::from([0.0, t.metrics.tag_pad_h]))
         .height(Length::Fixed(t.metrics.tag_height))
         .align_y(Alignment::Center)
@@ -3825,12 +3862,19 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
     } else {
         let mut list = column![].spacing(8.0).width(Fill);
         for task in shown {
-            let is_blocked = task.state == robroz_contract::TaskState::Blocked;
-            let dot = match task.state {
-                robroz_contract::TaskState::Blocked => Dot::Stuck,
-                robroz_contract::TaskState::Running => Dot::Waiting,
-                robroz_contract::TaskState::Queued => Dot::Void,
-                robroz_contract::TaskState::Done => Dot::Done,
+            let canceled_label =
+                crate::cards::v0411::canceled_task_label(task.canceled_reason.as_deref());
+            let is_blocked =
+                canceled_label.is_none() && task.state == robroz_contract::TaskState::Blocked;
+            let dot = if canceled_label.is_some() {
+                Dot::Void
+            } else {
+                match task.state {
+                    robroz_contract::TaskState::Blocked => Dot::Stuck,
+                    robroz_contract::TaskState::Running => Dot::Waiting,
+                    robroz_contract::TaskState::Queued => Dot::Void,
+                    robroz_contract::TaskState::Done => Dot::Done,
+                }
             };
             let title = TasksBook::title_snippet(&task.prompt);
             let row_content = row![
@@ -3843,21 +3887,31 @@ pub fn tasks_panel<'a>(t: &Skin, book: &'a TasksBook, titled: bool) -> Element<'
                         } else {
                             Font::DEFAULT
                         })
-                        .color(color(t.palette.text)),
-                    row![
-                        text(task.group_name.as_str())
-                            .size(t.type_.foot)
-                            .color(color(if is_blocked {
-                                t.palette.accent
-                            } else {
-                                t.palette.text2
-                            })),
-                        text(task.assignee_bot_name.as_str())
-                            .size(t.type_.foot)
-                            .color(color(t.palette.text3)),
-                    ]
-                    .spacing(8.0)
-                    .align_y(Alignment::Center),
+                        .color(color(if canceled_label.is_some() {
+                            t.palette.text3
+                        } else {
+                            t.palette.text
+                        })),
+                    {
+                        let mut meta = row![
+                            text(task.group_name.as_str())
+                                .size(t.type_.foot)
+                                .color(color(if is_blocked {
+                                    t.palette.accent
+                                } else {
+                                    t.palette.text2
+                                })),
+                            text(task.assignee_bot_name.as_str())
+                                .size(t.type_.foot)
+                                .color(color(t.palette.text3)),
+                        ]
+                        .spacing(8.0)
+                        .align_y(Alignment::Center);
+                        if let Some(lbl) = canceled_label {
+                            meta = meta.push(tag(t, lbl, t.palette.text3));
+                        }
+                        meta
+                    },
                 ]
                 .spacing(2.0)
                 .width(Fill),
@@ -6001,6 +6055,7 @@ fn conversation_row<'a>(
     t: &Skin,
     c: &'a Conversation,
     selected: bool,
+    paused: bool,
     now: i64,
     width: f32,
 ) -> Element<'a, Action> {
@@ -6031,7 +6086,17 @@ fn conversation_row<'a>(
         .width(Length::Fixed(h::ROW_FACE_W))
         .align_x(Alignment::Center);
     let body_w = width - 2.0 * ROW_PAD_H - ROW_GAP - h::ROW_FACE_W;
-    let name = conversations::fit(&c.name, units_in(t, body_w - TIME_W, h::ROW_NAME));
+    let paused_w = if !paused {
+        0.0
+    } else if crate::i18n::locale() == crate::i18n::Locale::Zh {
+        50.0
+    } else {
+        62.0
+    };
+    let name = conversations::fit(
+        &c.name,
+        units_in(t, body_w - TIME_W - paused_w, h::ROW_NAME),
+    );
     let truncated = name != c.name;
     let has_preview = conversations::has_preview(c);
     let preview = conversations::fit(
@@ -6047,26 +6112,70 @@ fn conversation_row<'a>(
     if c.unread > 0 {
         time_col = time_col.push(unread_dot(t));
     }
-    let top = row![
-        container(
-            text(name)
-                .size(h::ROW_NAME)
-                .font(bold())
-                .wrapping(Wrapping::None)
-                .color(color(t.palette.text)),
+    let top: Element<'a, Action> = if paused {
+        let warn = admin_warning_color(t);
+        let badge = |pad: f32| -> Element<'a, Action> {
+            container(
+                text(Key::BroPausedBadge)
+                    .size(10.5)
+                    .color(warn)
+                    .wrapping(Wrapping::None),
+            )
+            .padding(Padding::from([0.0, pad]))
+            .style(move |_| container::Style {
+                border: Border {
+                    color: warn,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+        };
+        let chars: Vec<char> = c.name.chars().collect();
+        let limit = 64;
+        let start = chars.len().min(limit);
+        let mut candidates = Vec::new();
+        for n in (0..=start).rev() {
+            let mut candidate: String = chars[..n].iter().collect();
+            if n < chars.len() {
+                candidate.push('…');
+            }
+            candidates.push(
+                text(candidate)
+                    .size(h::ROW_NAME)
+                    .font(bold())
+                    .wrapping(Wrapping::None)
+                    .color(color(t.palette.text))
+                    .into(),
+            );
+        }
+        crate::paused_row::paused_row(
+            time_col.into(),
+            badge(4.0),
+            badge(2.0),
+            candidates,
+            has_preview,
         )
-        .width(Fill)
-        .clip(true),
-        time_col,
-    ]
-    .spacing(6)
-    // No preview: the name sits on the row's centre line, no empty line
-    // below it.
-    .align_y(if has_preview {
-        Alignment::Start
     } else {
-        Alignment::Center
-    });
+        let name_row = row![text(name)
+            .size(h::ROW_NAME)
+            .font(bold())
+            .wrapping(Wrapping::None)
+            .color(color(t.palette.text)),]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        row![container(name_row).width(Fill).clip(true), time_col,]
+            .spacing(6)
+            // No preview: the name sits on the row's centre line, no empty line
+            // below it.
+            .align_y(if has_preview {
+                Alignment::Start
+            } else {
+                Alignment::Center
+            })
+            .into()
+    };
     let mut body = column![top].spacing(2).width(Fill).clip(true);
     if has_preview {
         body = body.push(
@@ -6142,7 +6251,15 @@ fn conversation_row<'a>(
         })
         .into();
     // Truncated names show the full name on hover. The sidebar stays 220px.
-    if truncated {
+    let paused_may_truncate = paused && {
+        let estimate: usize = c
+            .name
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum();
+        estimate as f32 * h::ROW_NAME * t.type_.unit_width > body_w - TIME_W - paused_w
+    };
+    if truncated || paused_may_truncate {
         name_tooltip(t, row_btn, c.name.clone())
     } else {
         row_btn
@@ -6185,6 +6302,10 @@ pub struct HomeList<'a> {
     pub self_menu: bool,
     pub scale: f32,
     pub active_tasks: usize,
+    pub pinned_groups: std::collections::HashSet<String>,
+    pub hidden_groups: std::collections::HashSet<String>,
+    pub paused_groups: std::collections::HashSet<String>,
+    pub show_hidden: bool,
 }
 
 fn translucent(rgb: crate::theme::Rgb, a: f32) -> Color {
@@ -6577,6 +6698,35 @@ pub fn group_menu_popover<'a>(t: &Skin, can_manage: bool, scale: f32) -> Element
     popover_box(&t, robroz_tokens::home::MENU_W, rows)
 }
 
+/// Shared visibility, ordering and hidden-toggle label for every skin.
+fn sidebar_contents<'a>(home: &HomeList<'a>) -> (Vec<&'a Conversation>, Option<String>) {
+    let mut hidden_count = 0usize;
+    let mut pinned = Vec::new();
+    let mut normal = Vec::new();
+    for c in home.list.matching(home.query) {
+        if home.hidden_groups.contains(&c.group_id) {
+            hidden_count += 1;
+            if !home.show_hidden {
+                continue;
+            }
+        }
+        if home.pinned_groups.contains(&c.group_id) {
+            pinned.push(c);
+        } else {
+            normal.push(c);
+        }
+    }
+    pinned.extend(normal);
+    let toggle = if hidden_count == 0 {
+        None
+    } else if home.show_hidden {
+        Some(crate::i18n::t(Key::SidebarHideHidden).to_string())
+    } else {
+        Some(Key::SidebarShowHidden.fill(&[&hidden_count]))
+    };
+    (pinned, toggle)
+}
+
 /// The IM list: a `+` on top, 64px rows, a floating search capsule and
 /// the self-row (Settings / sign out). `width` fits the preview line.
 pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action> {
@@ -6649,7 +6799,9 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
     if mac {
         rows = rows.push(Space::new().height(4.0));
     }
-    let shown = home.list.matching(home.query);
+    // All skins, including Adwaita's boxed list, render the same filtered rows
+    // and the toggle derived from that same state.
+    let (shown, hidden_toggle) = sidebar_contents(&home);
     if home.list.is_empty() {
         rows = rows.push(
             container(
@@ -6680,6 +6832,7 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
                 t,
                 c,
                 home.selected == Some(c.group_id.as_str()),
+                home.paused_groups.contains(&c.group_id),
                 home.now,
                 home.width - 16.0,
             ));
@@ -6708,10 +6861,28 @@ pub fn conversation_list<'a>(t: &Skin, home: HomeList<'a>) -> Element<'a, Action
                 t,
                 c,
                 home.selected == Some(c.group_id.as_str()),
+                home.paused_groups.contains(&c.group_id),
                 home.now,
                 home.width,
             ));
         }
+    }
+    if let Some(lbl) = hidden_toggle {
+        rows = rows.push(
+            container(
+                button(
+                    text(lbl)
+                        .size(12.0)
+                        .font(chinese_punctuation_font())
+                        .color(color(t.palette.text3)),
+                )
+                .padding(Padding::from([4.0, 10.0]))
+                .style(nav_button_style(*t, false))
+                .on_press(Action::SidebarToggleHidden),
+            )
+            .width(Fill)
+            .padding(Padding::from([4.0, 8.0])),
+        );
     }
     // Room to scroll the last row above the floating capsule and self-row.
     rows = rows.push(Space::new().height(h::SEARCH + h::SEARCH_LIFT + h::CARD_ROW + 12.0));
@@ -6817,6 +6988,8 @@ pub struct HeaderBros<'a> {
     pub more: usize,
     /// You own this DM's bro: View profile opens its avatar page.
     pub can_edit: bool,
+    /// `contract-v0.4.11`: show 「已暂停」 badge in header when paused.
+    pub paused: bool,
 }
 
 /// Top of the chat page: a floating bar with the stacked bro avatars
@@ -6946,6 +7119,27 @@ pub fn chat_header<'a>(
             };
             if dm {
                 inner = inner.push(tag(t, Key::ViewDmTag.as_str(), t.palette.text2));
+            }
+            if bros.paused {
+                let warn = admin_warning_color(t);
+                inner = inner.push(
+                    container(
+                        text(Key::BroPausedBadge)
+                            .size(11.0)
+                            .font(semibold())
+                            .color(warn)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding(Padding::from([1.0, 6.0]))
+                    .style(move |_| container::Style {
+                        border: Border {
+                            color: warn,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+                );
             }
             let flat_title = t.chrome.is_some_and(|c| c.flat_chat_title);
             let left = if flat_title {
@@ -7910,28 +8104,50 @@ pub struct GroupProfile<'a> {
 }
 
 pub(crate) fn bro_avatar_row<'a>(t: &Skin, scale: f32) -> Element<'a, Action> {
-    use robroz_tokens::home as h;
-    let t_copy = *t;
-    container(profile_card_row(
+    bro_profile_link(
         t,
         crate::icons::Glyph::Pencil,
         Key::AvatarTitle.into(),
         String::new(),
         scale,
-        Some(Action::AvatarPageOpen),
-    ))
-    .width(Fill)
-    .max_width(h::PROFILE_CARD_MAX)
-    .style(move |_| container::Style {
-        background: Some(color(t_copy.palette.surface).into()),
-        border: Border {
-            color: color(t_copy.palette.border2),
-            width: 1.0,
-            radius: h::CARD_R.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
+        Action::AvatarPageOpen,
+    )
+}
+
+pub(crate) fn bro_routines_row<'a>(t: &Skin, count: u64, scale: f32) -> Element<'a, Action> {
+    bro_profile_link(
+        t,
+        crate::icons::Glyph::Routines,
+        Key::BroRoutinesTitle.into(),
+        Key::BroRoutinesCount.fill(&[&count]),
+        scale,
+        Action::OpenRoutines,
+    )
+}
+
+fn bro_profile_link<'a>(
+    t: &Skin,
+    glyph: crate::icons::Glyph,
+    title: String,
+    value: String,
+    scale: f32,
+    on: Action,
+) -> Element<'a, Action> {
+    use robroz_tokens::home as h;
+    let t_copy = *t;
+    container(profile_card_row(t, glyph, title, value, scale, Some(on)))
+        .width(Fill)
+        .max_width(h::PROFILE_CARD_MAX)
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: color(t_copy.palette.border2),
+                width: 1.0,
+                radius: h::CARD_R.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn profile_card_row<'a>(
@@ -10216,7 +10432,10 @@ pub fn routines_wave4_panel<'a>(
                                 }
                                 dur_el = dur_el.push(piece);
                             }
-                            let status_lbl = v047::run_status_label(run.status);
+                            let status_lbl = crate::cards::v0411::routine_skip_reason_label(
+                                run.skip_reason.as_deref(),
+                            )
+                            .unwrap_or_else(|| v047::run_status_label(run.status));
                             let run_row = row![
                                 dot,
                                 time_el,
@@ -11689,18 +11908,18 @@ pub fn draft_card<'a>(
 // Wave 6 (contract-v0.4.9): Admin Users & Tokens management page
 // ---------------------------------------------------------------------------
 
-fn admin_warning_color(t: &Skin) -> Color {
+pub(crate) fn admin_warning_color(t: &Skin) -> Color {
     match t.mode {
         Mode::Light => Color::from_rgb8(0x9f, 0x42, 0x17),
         Mode::Dark => Color::from_rgb8(0xf0, 0x91, 0x5f),
     }
 }
 
-fn admin_warning_banner_bg() -> Color {
+pub(crate) fn admin_warning_banner_bg() -> Color {
     Color::from_rgb8(0x9f, 0x42, 0x17)
 }
 
-fn admin_primary_btn<'a, M: Clone + 'a>(
+pub(crate) fn admin_primary_btn<'a, M: Clone + 'a>(
     t: Skin,
     label: String,
     enabled: bool,
@@ -11753,7 +11972,7 @@ fn admin_primary_btn<'a, M: Clone + 'a>(
     b.into()
 }
 
-fn admin_outline_btn<'a, M: Clone + 'a>(
+pub(crate) fn admin_outline_btn<'a, M: Clone + 'a>(
     t: Skin,
     label: String,
     text_col: Color,
@@ -12697,6 +12916,64 @@ pub fn plaintext_token_modal<'a, M: Clone + 'a>(
 }
 
 /// Wave 6 (`contract-v0.4.9`): Admin Users & Tokens management page.
+/// Inline banner shown above the composer when an action hits 409 `bro_paused`.
+pub fn paused_prompt_banner<'a>(
+    t: &Skin,
+    group_id: String,
+    prompt: &'a crate::cards::v0411::PausedPrompt,
+) -> Element<'a, Action> {
+    let t_copy = *t;
+    let warn = admin_warning_color(&t_copy);
+    let mut line = row![
+        text(Key::HostBroPaused)
+            .size(13.0)
+            .font(semibold())
+            .color(warn),
+        Space::new().width(Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    if prompt.can_resume {
+        if let Some(bot_id) = prompt.bot_id.clone() {
+            line = line.push(admin_primary_btn(
+                t_copy,
+                crate::i18n::t(Key::BroResumeBtn).to_string(),
+                !prompt.resuming,
+                Action::PausedPromptResume {
+                    group_id: group_id.clone(),
+                    bot_id,
+                },
+            ));
+        }
+    }
+    line = line.push(admin_outline_btn(
+        t_copy,
+        crate::i18n::t(Key::AdminCreateUserCancel).to_string(),
+        color(t_copy.palette.text2),
+        color(t_copy.palette.border2),
+        true,
+        Action::PausedPromptDismiss(group_id),
+    ));
+    let mut body = column![line].spacing(4).width(Fill);
+    if let Some(err) = prompt.error.as_deref() {
+        body = body.push(text(err.to_string()).size(12.0).color(warn));
+    }
+    container(body)
+        .width(Fill)
+        .padding(Padding::from([8.0, 12.0]))
+        .style(move |_| container::Style {
+            background: Some(color(t_copy.palette.surface).into()),
+            border: Border {
+                color: warn,
+                width: 1.0,
+                radius: t_copy.radii.card.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// 「我的令牌」 self-service page (`contract-v0.4.10`). Reuses the admin
 /// page's token row, create form layout, revoke confirmation and one-time
 /// plaintext dialog.
