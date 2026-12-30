@@ -33,7 +33,7 @@ Options:
   -h, --help       Print help
       --fake       Run offline on a canned script
       --gallery    Show every card state for design review
-      --skin NAME  Select desktop skin (solid, macos)
+      --skin NAME  Select desktop skin (solid, macos, fluent)
 ";
 
 enum Early {

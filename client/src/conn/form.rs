@@ -471,9 +471,12 @@ fn connect_button<'a>(
         .padding(0)
         .height(Length::Fixed(t.controls.button_h))
         .style(move |_, status: button::Status| {
-            let fill = match status {
-                button::Status::Hovered | button::Status::Pressed => t.palette.accent_hover,
-                _ => t.palette.accent,
+            let fill = match (t.primary_colors(), status) {
+                (Some(p), button::Status::Hovered) => p.hover,
+                (Some(p), button::Status::Pressed) => p.pressed,
+                (Some(p), _) => p.fill,
+                (None, button::Status::Hovered | button::Status::Pressed) => t.palette.accent_hover,
+                (None, _) => t.palette.accent,
             };
             button::Style {
                 background: Some(Background::Color(fade(fill, alpha))),

@@ -1192,6 +1192,7 @@ impl App {
         let base = match self.skin_id {
             robroz_ui::SkinId::Solid => Skin::for_mode(self.mode()),
             robroz_ui::SkinId::Macos => robroz_skin_macos::skin(self.mode()),
+            robroz_ui::SkinId::Fluent => robroz_skin_fluent::skin(self.mode()),
         };
         base.for_input(self.touch, self.width)
             .with_phone(self.phone)
@@ -5573,7 +5574,7 @@ impl App {
                                         let id = old.id.clone();
                                         let body = robroz_contract::AcceptRoutineProposalBody {
                                             revision: Some(old.revision),
-                                        };
+                                };
                                         let accept = Task::perform(
                                             call(&self.api, move |api| {
                                                 api.accept_routine_proposal(&id, &body)
@@ -6020,6 +6021,33 @@ impl App {
         if let Some(g) = &self.gallery {
             return self.gallery_view(&t, g);
         }
+        fn layer<'a>(t: Skin, page: Element<'a, Message>) -> Element<'a, Message> {
+            match t.chrome.and_then(|c| c.content_card) {
+                Some((margin, radius)) => {
+                    container(container(page).width(Fill).height(Fill).clip(true).style(
+                        move |_| iced::widget::container::Style {
+                            background: Some(color(t.palette.window).into()),
+                            border: iced::Border {
+                                color: color(t.palette.divider),
+                                width: 1.0,
+                                radius: radius.into(),
+                            },
+                            ..Default::default()
+                        },
+                    ))
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(margin)
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(color(t.palette.sidebar).into()),
+                        ..Default::default()
+                    })
+                    .into()
+                }
+                None => page,
+            }
+        }
+        let layered = t.chrome.is_some_and(|c| c.content_card.is_some());
         let main: Element<'_, Message> = if self.narrow() {
             // Phone: one screen at a time.
             // Pages with their own round ‹ do not also get the "‹ Chats" bar.
@@ -6045,7 +6073,7 @@ impl App {
                     | Page::ReviewRules
             );
             if !self.host_state().shows_sidebar() || (self.narrow_open && own_back) {
-                self.page_view(&t)
+                layer(t, self.page_view(&t))
             } else if self.narrow_open {
                 let back = button(text(Text::ViewBackToChats).size(t.type_.row_name))
                     .height(Length::Fixed(
@@ -6053,19 +6081,22 @@ impl App {
                     ))
                     .style(view::nav_button_style(t, false))
                     .on_press(Message::Back);
-                column![
-                    container(back).padding(Padding::from([4.0, 8.0])),
-                    self.page_view(&t)
-                ]
-                .height(Fill)
-                .into()
+                layer(
+                    t,
+                    column![
+                        container(back).padding(Padding::from([4.0, 8.0])),
+                        self.page_view(&t)
+                    ]
+                    .height(Fill)
+                    .into(),
+                )
             } else {
                 self.group_list(&t, Length::Fill)
             }
         } else {
             row![
                 self.group_list(&t, Length::Fixed(t.controls.sidebar_w)),
-                self.page_view(&t)
+                layer(t, self.page_view(&t))
             ]
             .height(Fill)
             .into()
@@ -6106,7 +6137,13 @@ impl App {
             main,
             container(footer).padding(Padding::from([4.0, 10.0]))
         ])
-        .style(view::page_style(t))
+        .style(move |_| {
+            let mut style = view::page_style(t)(&iced::Theme::Light);
+            if layered {
+                style.background = Some(color(t.palette.sidebar).into());
+            }
+            style
+        })
         .into()
     }
 

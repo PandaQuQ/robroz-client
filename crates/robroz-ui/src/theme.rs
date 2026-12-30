@@ -52,6 +52,7 @@ pub enum SkinId {
     #[default]
     Solid,
     Macos,
+    Fluent,
 }
 
 impl SkinId {
@@ -60,6 +61,7 @@ impl SkinId {
         match raw.trim().to_ascii_lowercase().as_str() {
             "solid" | "default" => Some(Self::Solid),
             "macos" | "mac" => Some(Self::Macos),
+            "fluent" | "windows" => Some(Self::Fluent),
             _ => None,
         }
     }
@@ -69,6 +71,7 @@ impl SkinId {
         match self {
             Self::Solid => "solid",
             Self::Macos => "macos",
+            Self::Fluent => "fluent",
         }
     }
 
@@ -78,7 +81,11 @@ impl SkinId {
         {
             Self::Macos
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            Self::Fluent
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             Self::Solid
         }
@@ -355,6 +362,27 @@ pub struct Motion {
     pub note_visible_ms: u32,
 }
 
+/// Primary button fills for rest, hover and pressed states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryColors {
+    pub fill: Rgb,
+    pub hover: Rgb,
+    pub pressed: Rgb,
+}
+
+impl Skin {
+    /// Radius for a control that other skins draw as a pill or circle.
+    pub fn control_radius(&self, default: f32) -> f32 {
+        self.chrome
+            .and_then(|c| c.control_radius)
+            .unwrap_or(default)
+    }
+
+    pub fn primary_colors(&self) -> Option<PrimaryColors> {
+        self.chrome.and_then(|c| c.primary_colors)
+    }
+}
+
 /// Optional component geometry and fills supplied by a platform skin.
 /// The solid skin has none and keeps its original appearance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -373,6 +401,20 @@ pub struct Chrome {
     pub conversation_radius: f32,
     pub sidebar_button_h: f32,
     pub dismiss_fill: Option<Rgb>,
+    /// Selected conversation accent `(width, height, radius)`. `None`
+    /// keeps the default bar (`3px` wide, avatar height minus `8px`).
+    pub selected_pill: Option<(f32, f32, f32)>,
+    /// Draw the content pane as an elevated card on the navigation layer:
+    /// `(margin, radius)`. `None` keeps the flush content pane.
+    pub content_card: Option<(f32, f32)>,
+    /// Override for controls drawn as pills or circles by other skins.
+    pub control_radius: Option<f32>,
+    /// Primary button colours: (rest, hover, pressed).
+    pub primary_colors: Option<PrimaryColors>,
+    /// Pending draft tag colours: (text, background).
+    pub pending_tag: Option<(Rgb, Rgb)>,
+    /// Stroke of an unselected radio circle. `None` keeps `border2`.
+    pub radio_off: Option<Rgb>,
 }
 
 /// The skin interface (THEMES.md "Skin 接口参数表"): everything a component
@@ -901,6 +943,10 @@ mod tests {
         assert_eq!(SkinId::parse("unknown"), None);
         assert_eq!(SkinId::Macos.code(), "macos");
         assert_eq!(SkinId::Solid.code(), "solid");
+        assert_eq!(SkinId::parse("fluent"), Some(SkinId::Fluent));
+        assert_eq!(SkinId::parse(" Fluent "), Some(SkinId::Fluent));
+        assert_eq!(SkinId::parse("windows"), Some(SkinId::Fluent));
+        assert_eq!(SkinId::Fluent.code(), "fluent");
 
         // CLI wins over env; env wins over platform default.
         assert_eq!(SkinId::resolve(Some("macos"), Some("solid")), SkinId::Macos);
@@ -908,5 +954,28 @@ mod tests {
         assert_eq!(SkinId::resolve(None, Some("macos")), SkinId::Macos);
         assert_eq!(SkinId::resolve(Some("bogus"), Some("macos")), SkinId::Macos);
         assert_eq!(SkinId::resolve(None, None), SkinId::platform_default());
+
+        // Fluent follows the same precedence: CLI > env > platform default.
+        assert_eq!(
+            SkinId::resolve(Some("fluent"), Some("macos")),
+            SkinId::Fluent
+        );
+        assert_eq!(
+            SkinId::resolve(Some("macos"), Some("fluent")),
+            SkinId::Macos
+        );
+        assert_eq!(SkinId::resolve(None, Some("fluent")), SkinId::Fluent);
+        assert_eq!(
+            SkinId::resolve(Some("bogus"), Some("FLUENT")),
+            SkinId::Fluent
+        );
+        assert_eq!(SkinId::resolve(Some(""), None), SkinId::platform_default());
+
+        #[cfg(target_os = "windows")]
+        assert_eq!(SkinId::platform_default(), SkinId::Fluent);
+        #[cfg(target_os = "macos")]
+        assert_eq!(SkinId::platform_default(), SkinId::Macos);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(SkinId::platform_default(), SkinId::Solid);
     }
 }

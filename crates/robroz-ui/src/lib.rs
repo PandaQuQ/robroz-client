@@ -22,6 +22,8 @@ pub mod home;
 pub mod i18n;
 #[cfg(feature = "gui")]
 pub mod icons;
+#[cfg(feature = "gui")]
+mod press_visual;
 pub mod process;
 pub mod protocol_status;
 pub mod runs;

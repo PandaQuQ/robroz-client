@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 robroz-contract = { workspace = true }
 robroz-card = { path = "../crates/robroz-card" }
+robroz-skin-fluent = { path = "../crates/robroz-skin-fluent" }
 robroz-skin-macos = { path = "../crates/robroz-skin-macos" }
 robroz-ui = { path = "../crates/robroz-ui" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
