@@ -1991,24 +1991,24 @@ pub(super) fn text(key: Key) -> &'static str {
         Key::HostOptionBoardOptionDuplicate => "The option board contains a duplicate option",
         // Needs UI review.
         Key::HostOptionBoardNotFound => "This option board does not exist",
-        // Needs UI review.
-        Key::HostPushEndpointTooLong => "The push subscription address must not exceed 2048 bytes",
-        // Needs UI review.
+        // PUSH_ENDPOINT_TOO_LONG  [approved, PR #82 UI review]
+        Key::HostPushEndpointTooLong => "This browser's push address is too long. Try another browser",
+        // PUSH_ENDPOINT_INVALID  [approved, PR #82 UI review]
         Key::HostPushEndpointInvalid => "The push subscription address is invalid",
-        // Needs UI review.
+        // PUSH_ENDPOINT_FORBIDDEN  [approved, PR #82 UI review]
         Key::HostPushEndpointForbidden => "The push subscription address must not point to localhost, a private network or an IP address",
-        // Needs UI review.
+        // PUSH_KEYS_INVALID  [approved, PR #82 UI review]
         Key::HostPushKeysInvalid => "The push subscription keys are invalid",
-        // Needs UI review.
-        Key::HostPushExpirationInvalid => "The push subscription has expired",
-        // Needs UI review.
-        Key::HostPushSubscriptionNotFound => "This push subscription does not exist",
-        // Needs UI review.
-        Key::HostPushSubscriptionConflict => "This push subscription belongs to another user",
-        // Needs UI review.
-        Key::HostPushSubscriptionLimitReached => "The push subscription limit has been reached",
-        // Needs UI review.
-        Key::HostPushUserRecordMissing => "There is no record of the current user, so push is unavailable",
+        // PUSH_EXPIRATION_INVALID  [approved, PR #82 UI review]
+        Key::HostPushExpirationInvalid => "This device's notifications have expired. Turn them off and on again",
+        // PUSH_SUBSCRIPTION_NOT_FOUND  [approved, PR #82 UI review]
+        Key::HostPushSubscriptionNotFound => "This device is no longer registered. Refresh the list",
+        // PUSH_SUBSCRIPTION_CONFLICT  [approved, PR #82 UI review]
+        Key::HostPushSubscriptionConflict => "This device is registered to another account",
+        // PUSH_SUBSCRIPTION_LIMIT_REACHED  [approved, PR #82 UI review]
+        Key::HostPushSubscriptionLimitReached => "You've reached the device limit. Remove a device, then try again",
+        // PUSH_USER_RECORD_MISSING  [approved, PR #82 UI review]
+        Key::HostPushUserRecordMissing => "Notifications aren't available for this account yet",
         // Needs UI review.
         Key::HostOptionBoardAlreadyAnswered => "This option board has already been answered",
         // Needs UI review.
