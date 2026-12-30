@@ -1994,9 +1994,9 @@ pub(super) fn text(key: Key) -> &'static str {
         // PUSH_ENDPOINT_TOO_LONG  [approved, PR #82 UI review]
         Key::HostPushEndpointTooLong => "This browser's push address is too long. Try another browser",
         // PUSH_ENDPOINT_INVALID  [approved, PR #82 UI review]
-        Key::HostPushEndpointInvalid => "The push subscription address is invalid",
+        Key::HostPushEndpointInvalid => "The push address is invalid",
         // PUSH_ENDPOINT_FORBIDDEN  [approved, PR #82 UI review]
-        Key::HostPushEndpointForbidden => "The push subscription address must not point to localhost, a private network or an IP address",
+        Key::HostPushEndpointForbidden => "The push address must not point to localhost, a private network or an IP address",
         // PUSH_KEYS_INVALID  [approved, PR #82 UI review]
         Key::HostPushKeysInvalid => "The push subscription keys are invalid",
         // PUSH_EXPIRATION_INVALID  [approved, PR #82 UI review]
