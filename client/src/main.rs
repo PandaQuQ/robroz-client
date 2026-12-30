@@ -9322,7 +9322,7 @@ fn item_view<'a>(
         }
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
         Row::Component(c) => card(
-            robroz_ui::cards::v0414::component_card(
+            robroz_ui::cards::v0414::component_card_without_sender(
                 t,
                 c,
                 board_ui.get(&c.id),

@@ -694,6 +694,8 @@ pub fn gallery_image(bytes: Vec<u8>) -> Result<GalleryImage, GalleryImageError> 
 
 #[cfg(feature = "gui")]
 pub use view::component_card;
+#[cfg(feature = "gui")]
+pub use view::component_card_without_sender;
 
 #[cfg(feature = "gui")]
 mod view {
@@ -720,7 +722,7 @@ mod view {
         !t.narrow && !t.phone
     }
 
-    /// Draws a gallery or option board card.
+    /// Draws a gallery or option board card, with the bro name (web).
     pub fn component_card<'a>(
         t: &Skin,
         card: &'a ComponentCard,
@@ -728,18 +730,41 @@ mod view {
         images: &'a ImageStates,
         width: f32,
     ) -> Element<'a, Action> {
+        render(t, card, ui, images, width, true)
+    }
+
+    /// Draws a card without the bro name line: desktop already shows the
+    /// sender above the card.
+    pub fn component_card_without_sender<'a>(
+        t: &Skin,
+        card: &'a ComponentCard,
+        ui: Option<&'a BoardUi>,
+        images: &'a ImageStates,
+        width: f32,
+    ) -> Element<'a, Action> {
+        render(t, card, ui, images, width, false)
+    }
+
+    fn render<'a>(
+        t: &Skin,
+        card: &'a ComponentCard,
+        ui: Option<&'a BoardUi>,
+        images: &'a ImageStates,
+        width: f32,
+        show_sender: bool,
+    ) -> Element<'a, Action> {
         let t = *t;
         if matches!(card.body, ComponentBody::Gallery { .. }) {
             // Measure the real content width, so the grid fills the card and
             // both insets match even when the caller's width estimate differs.
             let outer = iced::widget::Responsive::new(move |size| {
-                gallery_card(&t, card, images, size.width)
+                gallery_card(&t, card, images, size.width, show_sender)
             })
             .height(Length::Shrink);
             let _ = width;
             return outer.into();
         }
-        card_body(&t, card, ui, images, width, None)
+        card_body(&t, card, ui, images, width, None, show_sender)
     }
 
     fn gallery_card<'a>(
@@ -747,6 +772,7 @@ mod view {
         card: &'a ComponentCard,
         images: &'a ImageStates,
         outer_w: f32,
+        show_sender: bool,
     ) -> Element<'a, Action> {
         let pad = 2.0 * (t.controls.card_pad_h + t.stroke.card);
         let content = (outer_w - pad).max(60.0);
@@ -754,14 +780,22 @@ mod view {
             let gallery_w = content.min(GALLERY_WIDE_MAX);
             let card_w = gallery_w + pad;
             row![
-                container(card_body(t, card, None, images, card_w, Some(gallery_w)))
-                    .width(Length::Fixed(card_w)),
+                container(card_body(
+                    t,
+                    card,
+                    None,
+                    images,
+                    card_w,
+                    Some(gallery_w),
+                    show_sender
+                ))
+                .width(Length::Fixed(card_w)),
                 Space::new().width(Length::Fill),
             ]
             .width(Length::Fill)
             .into()
         } else {
-            card_body(t, card, None, images, outer_w, Some(content))
+            card_body(t, card, None, images, outer_w, Some(content), show_sender)
         }
     }
 
@@ -772,15 +806,18 @@ mod view {
         images: &'a ImageStates,
         width: f32,
         gallery_w: Option<f32>,
+        show_sender: bool,
     ) -> Element<'a, Action> {
         let t = *t;
         let mut col = column![].spacing(8).width(Length::Fill);
-        col = col.push(
-            text(card.bot_name.as_str())
-                .size(t.type_.bot)
-                .font(crate::view::medium_on_web(crate::view::semibold()))
-                .color(color(t.palette.text)),
-        );
+        if show_sender {
+            col = col.push(
+                text(card.bot_name.as_str())
+                    .size(t.type_.bot)
+                    .font(crate::view::medium_on_web(crate::view::semibold()))
+                    .color(color(t.palette.text)),
+            );
+        }
         match &card.body {
             ComponentBody::Gallery { title, items } => {
                 if let Some(title) = title.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -1036,12 +1073,21 @@ mod view {
                     label_col.push(text(desc).size(t.type_.foot).color(color(t.palette.text2)));
             }
             let mut content = row![].spacing(6).align_y(Alignment::Center);
+            let picked = Color::from_rgb8(0xb8, 0x4d, 0x1b);
             if multi {
                 content = content.push(crate::widgets::checkbox(
                     crate::widgets::CheckBox {
                         checked: matches!(look, OptionLook::Chosen | OptionLook::Picked),
-                        fill: color(t.palette.text),
-                        mark: color(t.palette.surface),
+                        fill: if look == OptionLook::Picked {
+                            picked
+                        } else {
+                            color(t.palette.text)
+                        },
+                        mark: if look == OptionLook::Picked {
+                            Color::WHITE
+                        } else {
+                            color(t.palette.surface)
+                        },
                         border: color(t.palette.text2),
                         border_width: 1.0,
                         radius: 3.0,
@@ -1061,6 +1107,11 @@ mod view {
             let accent = color(t.palette.accent);
             let border_c = color(t.palette.border2);
             let surface = color(t.palette.surface);
+            let picked_bg = if t.mode == crate::theme::Mode::Dark {
+                surface
+            } else {
+                Color::WHITE
+            };
             let sunken = color(t.palette.sunken);
             // Dark sunken is almost the card colour; use a lighter muted fill
             // so locked options read as muted, with secondary text >= 4.5:1.
@@ -1077,7 +1128,7 @@ mod view {
                         matches!(status, button::Status::Hovered | button::Status::Pressed);
                     let (bg, bd, bw) = match look {
                         OptionLook::Chosen => (surface, accent, 2.0),
-                        OptionLook::Picked => (sunken, accent, 1.0),
+                        OptionLook::Picked => (picked_bg, picked, 1.0),
                         OptionLook::Locked => (muted, border_c, 1.0),
                         OptionLook::Open => (if hovered { sunken } else { surface }, border_c, 1.0),
                     };

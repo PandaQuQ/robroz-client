@@ -3802,7 +3802,17 @@ pub fn thread_drawer<'a>(
             } = ev
             {
                 if let Some(card) = drawer.components.iter().find(|c| &c.id == id) {
-                    body = body.push(crate::cards::v0414::component_card(
+                    // The desktop thread drawer has no separate sender row
+                    // for cards, so show the sender above the card.
+                    if !card.bot_name.is_empty() {
+                        body = body.push(
+                            text(card.bot_name.as_str())
+                                .size(t.type_.foot)
+                                .font(semibold())
+                                .color(color(t.palette.text2)),
+                        );
+                    }
+                    body = body.push(crate::cards::v0414::component_card_without_sender(
                         t,
                         card,
                         board_ui.get(id),
