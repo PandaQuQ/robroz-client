@@ -11741,7 +11741,7 @@ fn admin_users_panel<'a>(
             crate::i18n::t(Key::AdminCreateUserBtn).to_string(),
             color(t.palette.text),
             color(t.palette.border2),
-            !state.create_user.open,
+            state.create_user.can_open(),
             Action::AdminOpenCreateUser,
         ),
     ]
@@ -11758,7 +11758,22 @@ fn admin_users_panel<'a>(
         .on_input(Action::AdminCreateUserName)
         .padding(Padding::from([6.0, 10.0]))
         .size(13)
-        .style(field_input_style(t));
+        .style({
+            let base = field_input_style(t);
+            let taken = state.create_user.name_taken;
+            move |theme: &IcedTheme, status| {
+                let mut style = base(theme, status);
+                if taken {
+                    style.border.color = admin_warning_banner_bg();
+                    style.border.width = style.border.width.max(1.0);
+                }
+                style
+            }
+        });
+        let mut name_field = column![name_input].spacing(3).width(Fill);
+        if let Some(err) = &state.create_user.error {
+            name_field = name_field.push(text(err.as_str()).size(12).color(warn));
+        }
 
         let role_row = row![
             text(Key::AdminCreateUserRoleLabel)
@@ -11784,15 +11799,11 @@ fn admin_users_panel<'a>(
             text(Key::AdminCreateUserNameLabel)
                 .size(12)
                 .color(color(t.palette.text2)),
-            name_input,
+            name_field,
             role_row,
         ]
         .spacing(8)
         .width(Fill);
-
-        if let Some(err) = &state.create_user.error {
-            form_col = form_col.push(text(err.as_str()).size(12).color(warn));
-        }
 
         let submit_label = if state.create_user.submitting {
             crate::i18n::t(Key::AdminCreateUserSubmitting).to_string()
@@ -12256,7 +12267,7 @@ fn admin_tokens_panel<'a>(
     }
 
     if state.tokens.is_empty() && !state.tokens_loading {
-        // Rule #4: empty state = one sentence + 「新建 token」 primary button, no illustration.
+        // Rule #4: empty state = one sentence + 「新建令牌」 primary button, no illustration.
         let empty = container(
             column![
                 text(Key::AdminTokenEmptyHint)

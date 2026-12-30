@@ -3590,7 +3590,9 @@ impl App {
                 )
             }
             Action::AdminOpenCreateUser => {
-                self.admin_tokens.create_user.open_fresh();
+                if self.admin_tokens.create_user.can_open() {
+                    self.admin_tokens.create_user.open_fresh();
+                }
                 Task::none()
             }
             Action::AdminCloseCreateUser => {
@@ -3598,8 +3600,7 @@ impl App {
                 Task::none()
             }
             Action::AdminCreateUserName(name) => {
-                self.admin_tokens.create_user.name = name;
-                self.admin_tokens.create_user.error = None;
+                self.admin_tokens.create_user.edit_name(name);
                 Task::none()
             }
             Action::AdminCreateUserRole(role) => {
@@ -3612,8 +3613,7 @@ impl App {
                 }
                 match self.admin_tokens.create_user.validate_and_build() {
                     Ok(body) => {
-                        self.admin_tokens.create_user.submitting = true;
-                        self.admin_tokens.create_user.error = None;
+                        self.admin_tokens.create_user.begin_submit(&body.name);
                         Task::perform(
                             call(&self.api, move |api| api.create_user(&body)),
                             Message::AdminUserCreated,
@@ -6404,6 +6404,7 @@ impl App {
                     | Page::SettingsLanguage
                     | Page::SettingsAppearance
                     | Page::SettingsConnection
+                    | Page::SettingsUsersTokens
                     | Page::Model
                     | Page::Search
                     | Page::Mcp

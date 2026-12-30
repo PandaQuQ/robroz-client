@@ -178,6 +178,9 @@ pub struct CreateUserForm {
     pub role: UserRole,
     pub submitting: bool,
     pub error: Option<String>,
+    /// True while the current name is rejected by 409 `user_name_taken`.
+    pub name_taken: bool,
+    submitted_name: Option<String>,
 }
 
 impl Default for CreateUserForm {
@@ -188,24 +191,42 @@ impl Default for CreateUserForm {
             role: UserRole::Member,
             submitting: false,
             error: None,
+            name_taken: false,
+            submitted_name: None,
         }
     }
 }
 
 impl CreateUserForm {
     pub fn open_fresh(&mut self) {
-        self.open = true;
-        self.name.clear();
-        self.role = UserRole::Member;
-        self.submitting = false;
-        self.error = None;
+        *self = Self {
+            open: true,
+            ..Self::default()
+        };
     }
 
     pub fn close(&mut self) {
-        self.open = false;
-        self.name.clear();
-        self.submitting = false;
+        *self = Self::default();
+    }
+
+    /// The header's create-user button is unavailable while the form is expanded.
+    pub fn can_open(&self) -> bool {
+        !self.open
+    }
+
+    pub fn edit_name(&mut self, name: String) {
+        if self.name != name {
+            self.error = None;
+            self.name_taken = false;
+        }
+        self.name = name;
+    }
+
+    pub fn begin_submit(&mut self, name: &str) {
+        self.submitting = true;
         self.error = None;
+        self.name_taken = false;
+        self.submitted_name = Some(name.trim().to_string());
     }
 
     pub fn can_submit(&self) -> bool {
@@ -229,6 +250,14 @@ impl CreateUserForm {
     /// Map a 409 `user_name_taken` response to the friendly inline message.
     pub fn set_name_taken(&mut self) {
         self.submitting = false;
+        // If the user edited the name while the request was in flight, the
+        // old conflict no longer describes the current input.
+        if let Some(submitted) = self.submitted_name.take() {
+            if submitted != self.name.trim() {
+                return;
+            }
+        }
+        self.name_taken = true;
         self.error = Some(i18n::t(Key::HostUserNameTaken).to_string());
     }
 }
@@ -632,5 +661,67 @@ mod tests {
             .iter()
             .flat_map(|g| g.rows.iter())
             .any(|r| r.dest == crate::settings::Dest::UsersTokens));
+    }
+    #[test]
+    fn create_user_duplicate_error_clears_when_name_is_edited() {
+        let _zh = i18n::scoped(i18n::Locale::Zh);
+        let mut form = CreateUserForm::default();
+        form.open_fresh();
+        form.edit_name("alice".into());
+        form.begin_submit("alice");
+        form.set_name_taken();
+        assert!(form.name_taken);
+        assert_eq!(form.error.as_deref(), Some("用户名已被占用"));
+
+        form.edit_name("alice".into());
+        assert!(form.name_taken, "an unchanged value is not an edit");
+
+        form.edit_name("alice2".into());
+        assert!(!form.name_taken);
+        assert!(form.error.is_none());
+        assert_eq!(form.name, "alice2");
+
+        // A late conflict must not reappear after the user has edited the name.
+        form.edit_name("alice".into());
+        form.begin_submit("alice");
+        form.edit_name("bob".into());
+        form.set_name_taken();
+        assert!(!form.submitting);
+        assert!(!form.name_taken);
+        assert!(form.error.is_none());
+    }
+
+    #[test]
+    fn create_user_button_disabled_while_form_is_expanded() {
+        let mut form = CreateUserForm::default();
+        assert!(form.can_open());
+        form.open_fresh();
+        assert!(!form.can_open());
+        form.edit_name("alice".into());
+        form.set_name_taken();
+        assert!(!form.can_open());
+        form.close();
+        assert!(form.can_open());
+        assert!(!form.name_taken);
+    }
+
+    #[test]
+    fn chinese_admin_page_uses_lingpai_terminology() {
+        let _zh = i18n::scoped(i18n::Locale::Zh);
+        assert_eq!(i18n::t(Key::AdminNewTokenBtn), "新建令牌");
+        assert_eq!(i18n::t(Key::AdminCreateTokenSubmit), "创建令牌");
+        for key in [
+            Key::AdminUsersTokensTitle,
+            Key::AdminTokensSectionTitle,
+            Key::AdminNewTokenBtn,
+            Key::AdminCreateTokenSubmit,
+            Key::AdminTokenEmptyHint,
+            Key::AdminTokenDialogTitle,
+            Key::AdminTokenDialogBanner,
+            Key::AdminTokenRevokeConfirmTitle,
+            Key::AdminTokenRevokeConfirmBody,
+        ] {
+            assert!(!i18n::t(key).to_lowercase().contains("token"));
+        }
     }
 }
