@@ -366,6 +366,8 @@ pub enum Row {
     Delivery(DeliveryCard),
     /// New card kinds (`choice`, `approval`, `draft`), drawn by `robroz-ui`.
     Card(Card),
+    /// v0.4.14 gallery or option board, keyed by the delivery event id.
+    Component(robroz_ui::cards::v0414::ComponentCard),
     /// The owner's DM line "{bro} is waiting for your approval in {group}":
     /// one clickable row, not a card.
     Reminder(Reminder),
@@ -398,7 +400,7 @@ impl Row {
         use robroz_ui::runs::{RANK_CARD, RANK_MESSAGE, RANK_TASK};
         match self {
             Row::Text { .. } | Row::Attachment { .. } => RANK_MESSAGE,
-            Row::Status(_) | Row::Delivery(_) => RANK_TASK,
+            Row::Status(_) | Row::Delivery(_) | Row::Component(_) => RANK_TASK,
             Row::Card(_) | Row::Reminder(_) | Row::Queue(_) => RANK_CARD,
         }
     }
@@ -1140,6 +1142,10 @@ fn to_row(event: &Event, extras: Option<&ApprovalExtras>) -> Option<(Key, Row)> 
         }
         // A briefing is the same delivery event with `briefing: true`; the
         // badge is driven only by that contract field.
+        Event::Delivery { id, .. } if crate::event_decode::component_for(id).is_some() => {
+            let card = crate::event_decode::component_for(id).expect("checked");
+            Some((Key::Event(id.clone()), Row::Component(card)))
+        }
         Event::Delivery {
             id,
             summary,

@@ -356,6 +356,14 @@ enum Message {
         result: Result<robroz_contract::ImageAttachment, ApiError>,
     },
     /// Wave 2 P1-2: image bytes fetched for timeline/lightbox display.
+    OptionBoardAnswered {
+        card: String,
+        result: Result<String, api::ApiError>,
+    },
+    ComponentImageFetched {
+        image_id: String,
+        result: Result<Vec<u8>, String>,
+    },
     ImageFetched {
         attachment_id: String,
         result: Result<Vec<u8>, ApiError>,
@@ -937,6 +945,11 @@ struct App {
     composer_images: HashMap<String, ComposerImages>,
     /// Wave 2 P1-2: cached decoded images (or error message) keyed by attachment id.
     image_cache: HashMap<String, Result<iced::widget::image::Handle, String>>,
+    /// v0.4.14 gallery images by image id.
+    component_images: robroz_ui::cards::v0414::ImageStates,
+    component_images_requested: std::collections::HashSet<String>,
+    /// v0.4.14 local option board answer state by card id.
+    board_ui: HashMap<String, robroz_ui::cards::v0414::BoardUi>,
     /// Wave 2 P1-2: currently open Lightbox preview modal.
     lightbox: Option<ImageLightbox>,
     /// Wave 3 P2-1: active secret request cards per group.
@@ -1217,6 +1230,9 @@ impl App {
             skills: SkillBook::default(),
             composer_images: HashMap::new(),
             image_cache: HashMap::new(),
+            component_images: HashMap::new(),
+            component_images_requested: std::collections::HashSet::new(),
+            board_ui: HashMap::new(),
             lightbox: None,
             secret_requests: HashMap::new(),
             secret_forms: HashMap::new(),
@@ -2181,6 +2197,14 @@ impl App {
     }
 
     /// The card with this id and the group it is in.
+    fn group_of_component(&self, id: &str) -> Option<String> {
+        self.feeds.iter().find_map(|(g, f)| {
+            f.items()
+                .any(|(row, _)| matches!(row, model::Row::Component(c) if c.id == id))
+                .then(|| g.clone())
+        })
+    }
+
     fn find_card(&self, id: &str) -> Option<(String, Card)> {
         self.feeds
             .iter()
@@ -4382,6 +4406,11 @@ impl App {
                     },
                 )
             }
+            Action::OptionBoardToggle { card, option } => {
+                self.board_ui.entry(card).or_default().toggle(&option);
+                Task::none()
+            }
+            Action::OptionBoardAnswer { card, options } => self.answer_option_board(card, options),
             Action::PausedPromptDismiss(group_id) => {
                 self.bro_contacts.paused_prompts.remove(&group_id);
                 Task::none()
@@ -5038,6 +5067,23 @@ impl App {
                 })
             }
         }
+    }
+
+    fn answer_option_board(&mut self, card: String, options: Vec<String>) -> Task<Message> {
+        if !self
+            .board_ui
+            .entry(card.clone())
+            .or_default()
+            .begin(options.clone())
+        {
+            return Task::none();
+        }
+        let (id, body) = (card.clone(), options);
+        let job = call(&self.api, move |api| api.answer_option_board(&id, &body));
+        Task::perform(job, move |result| Message::OptionBoardAnswered {
+            card: card.clone(),
+            result,
+        })
     }
 
     fn send_choice(&self, card: String, ids: Vec<String>) -> Task<Message> {
@@ -6003,6 +6049,38 @@ impl App {
                     }
                 }
             }
+            Message::OptionBoardAnswered { card, result } => match result {
+                Ok(raw) => {
+                    self.board_ui.entry(card.clone()).or_default().finish_ok();
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        event_decode::remember_component(&value);
+                        if let Ok((event, extras)) = event_decode::parse_event(value) {
+                            if let Some(group) = self.group_of_component(&card) {
+                                self.apply_event_with(group, &event, extras.as_ref());
+                            }
+                            if let Some(d) = self.thread.as_mut() {
+                                d.apply_delivery(&event);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    let (status, code) = option_board_error(&e);
+                    self.board_ui
+                        .entry(card.clone())
+                        .or_default()
+                        .finish_err(status, code);
+                }
+            },
+            Message::ComponentImageFetched { image_id, result } => match result {
+                Ok(bytes) if !bytes.is_empty() => {
+                    self.component_images
+                        .insert(image_id, Ok(iced::widget::image::Handle::from_bytes(bytes)));
+                }
+                _ => {
+                    self.component_images.insert(image_id, Err(()));
+                }
+            },
             Message::ImageFetched {
                 attachment_id,
                 result,
@@ -6768,6 +6846,9 @@ impl App {
                         r.last_event = Instant::now();
                     } else {
                         self.apply_event_with(group, &event, extras.as_ref());
+                        if let Some(d) = self.thread.as_mut() {
+                            d.apply_delivery(&event);
+                        }
                     }
                 }
                 StreamItem::Delegation(del) => {
@@ -7048,6 +7129,9 @@ impl App {
                                 &ge.event,
                                 ge.approval_extras.as_ref(),
                             );
+                            if let Some(d) = self.thread.as_mut() {
+                                d.apply_delivery(&ge.event);
+                            }
                         }
                         for gc in polled.cards {
                             self.set_card(&gc.group_id, gc.card);
@@ -8308,6 +8392,8 @@ impl App {
                         self.width < 640.0,
                         &self.delegations,
                         self.task_flash.as_deref(),
+                        &self.board_ui,
+                        &self.component_images,
                     ));
                     prev_date = false;
                 }
@@ -8670,13 +8756,23 @@ impl App {
             column![chrome, south].height(Fill).width(Fill).into();
         if let Some(drawer) = self.thread.as_ref().filter(|d| d.group_id == *id) {
             if self.width < 960.0 {
-                return view::thread_drawer(t, drawer, true).map(Message::Ui);
+                return view::thread_drawer(
+                    t,
+                    drawer,
+                    true,
+                    &self.board_ui,
+                    &self.component_images,
+                )
+                .map(Message::Ui);
             }
             return row![
                 container(main_pane).width(Fill).height(Fill),
-                container(view::thread_drawer(t, drawer, false).map(Message::Ui))
-                    .width(Length::Fixed(360.0))
-                    .height(Fill),
+                container(
+                    view::thread_drawer(t, drawer, false, &self.board_ui, &self.component_images)
+                        .map(Message::Ui)
+                )
+                .width(Length::Fixed(360.0))
+                .height(Fill),
             ]
             .width(Fill)
             .height(Fill)
@@ -8812,6 +8908,8 @@ fn group_view<'a>(
     compact_viewport: bool,
     delegations: &'a robroz_ui::cards::v0413::DelegationBook,
     task_flash: Option<&'a str>,
+    board_ui: &'a HashMap<String, robroz_ui::cards::v0414::BoardUi>,
+    component_images: &'a robroz_ui::cards::v0414::ImageStates,
 ) -> Element<'a, Message> {
     // A reminder is one full-width row: no avatar, no name, no clock.
     if group.sender.is_reminder() {
@@ -8835,6 +8933,8 @@ fn group_view<'a>(
                 delegations,
                 bros,
                 task_flash,
+                board_ui,
+                component_images,
             ),
             FeedItem::More { .. } => space::horizontal().into(),
         }))
@@ -8877,6 +8977,8 @@ fn group_view<'a>(
                 delegations,
                 bros,
                 task_flash,
+                board_ui,
+                component_images,
             ),
             FeedItem::More { task, n } => {
                 container(view::confirm_more(t, &task, n).map(Message::Ui))
@@ -8956,6 +9058,8 @@ fn item_view<'a>(
     delegations: &'a robroz_ui::cards::v0413::DelegationBook,
     bros: &'a [Bro],
     task_flash: Option<&'a str>,
+    board_ui: &'a HashMap<String, robroz_ui::cards::v0414::BoardUi>,
+    component_images: &'a robroz_ui::cards::v0414::ImageStates,
 ) -> Element<'a, Message> {
     let own_text = color(t.chat.own_text);
     let bubble = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -9059,6 +9163,16 @@ fn item_view<'a>(
             }
         }
         Row::Delivery(c) => card(delivery_view(t, c, card_w)),
+        Row::Component(c) => card(
+            robroz_ui::cards::v0414::component_card(
+                t,
+                c,
+                board_ui.get(&c.id),
+                component_images,
+                card_w,
+            )
+            .map(Message::Ui),
+        ),
         Row::Reminder(r) => view::reminder_row(t, r, me).map(Message::Ui),
         Row::Queue(q) => view::queue_row(t, q, removing_queue_ids.contains(&q.id)).map(Message::Ui),
         Row::Card(Card::Approval(a)) if compact_viewport => {
@@ -10338,5 +10452,19 @@ mod delegation_layout_tests {
                 }
             }
         }
+    }
+}
+
+/// Maps a failed option board answer to the status and code the friendly
+/// message is chosen from. The backend text is never shown.
+fn option_board_error(e: &api::ApiError) -> (u16, Option<&'static str>) {
+    match e {
+        api::ApiError::TokenRejected => (401, None),
+        api::ApiError::NotBroOwner { .. } => (403, Some("not_bro_owner")),
+        api::ApiError::NotFound(_) => (404, None),
+        api::ApiError::Conflict(_) => (409, None),
+        api::ApiError::BadRequest(_) => (400, None),
+        api::ApiError::Status(s, _) => (*s, None),
+        _ => (0, None),
     }
 }

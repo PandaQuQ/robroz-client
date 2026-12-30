@@ -79,6 +79,8 @@ impl Note {
 pub enum Message {
     HostChanged(String),
     TokenChanged(String),
+    OptionBoardAnswered(String, Result<String, ApiError>),
+    ComponentImageFetched(String, Result<Vec<u8>, ApiError>),
     ConnectPressed,
     DemoPressed,
     DisconnectPressed,
@@ -102,6 +104,9 @@ pub struct App {
     screen: Screen,
     narrow_pane: NarrowPane,
     demo_mode: bool,
+    board_ui: std::collections::HashMap<String, robroz_ui::cards::v0414::BoardUi>,
+    component_images: robroz_ui::cards::v0414::ImageStates,
+    component_images_requested: std::collections::HashSet<String>,
     mode: Mode,
     locale: Locale,
     width: f32,
@@ -192,6 +197,9 @@ impl App {
             screen: Screen::Connect,
             narrow_pane: NarrowPane::Conversation,
             demo_mode: false,
+            board_ui: std::collections::HashMap::new(),
+            component_images: std::collections::HashMap::new(),
+            component_images_requested: std::collections::HashSet::new(),
             mode,
             locale,
             width,
@@ -564,6 +572,52 @@ impl App {
                 });
                 Task::none()
             }
+            Message::OptionBoardAnswered(card, result) => {
+                match result {
+                    Ok(raw) => {
+                        self.board_ui.entry(card.clone()).or_default().finish_ok();
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            robroz_ui::cards::v0414::remember_raw(&value);
+                            if let Ok(event) = serde_json::from_value::<Event>(value) {
+                                if let Some(item) = event_to_feed_item(&event) {
+                                    for feed in self.feeds.values_mut() {
+                                        if feed.iter().any(|existing| {
+                                            matches!(existing, FeedItem::Component(c) if c.id == card)
+                                        }) {
+                                            upsert_feed_item(feed, item.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let (status, code) = match &err {
+                            ApiError::Unauthorized => (401, None),
+                            ApiError::Forbidden { code } => (403, code.clone()),
+                            ApiError::Http { status, code } => (*status, code.clone()),
+                            _ => (0, None),
+                        };
+                        self.board_ui
+                            .entry(card)
+                            .or_default()
+                            .finish_err(status, code.as_deref());
+                    }
+                }
+                Task::none()
+            }
+            Message::ComponentImageFetched(image_id, result) => {
+                match result {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        self.component_images
+                            .insert(image_id, Ok(iced::widget::image::Handle::from_bytes(bytes)));
+                    }
+                    _ => {
+                        self.component_images.insert(image_id, Err(()));
+                    }
+                }
+                Task::none()
+            }
             Message::EventsLoaded(gid, Ok(events)) => {
                 let items = events
                     .iter()
@@ -571,7 +625,7 @@ impl App {
                     .collect::<Vec<_>>();
                 self.feeds.insert(gid, items);
                 self.sync_conversations();
-                Task::none()
+                self.load_component_images()
             }
             Message::EventsLoaded(_gid, Err(err)) => {
                 self.status_banner = Some(Note::WithDetail(Key::WebLoadFailed, err.to_string()));
@@ -623,6 +677,7 @@ impl App {
                     let feed = self.feeds.entry(gid).or_default();
                     upsert_feed_item(feed, item);
                     self.sync_conversations();
+                    return self.load_component_images();
                 }
                 Task::none()
             }
@@ -706,6 +761,30 @@ impl App {
     }
 
     /// Actions emitted by the shared `robroz_ui` views.
+    fn load_component_images(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let mut wanted = Vec::new();
+        for feed in self.feeds.values() {
+            for item in feed {
+                if let FeedItem::Component(c) = item {
+                    wanted.extend(c.images());
+                }
+            }
+        }
+        for (image_id, url) in wanted {
+            if !self.component_images_requested.insert(image_id.clone()) {
+                continue;
+            }
+            let api = self.api();
+            let id = image_id.clone();
+            tasks.push(Task::perform(
+                async move { api.fetch_image_bytes(&url).await },
+                move |res| Message::ComponentImageFetched(id.clone(), res),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     fn ui_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::OpenChat { group } => self.select_group(group),
@@ -725,6 +804,29 @@ impl App {
                 Task::none()
             }
             Action::ComposerSend => self.send_task(),
+            Action::OptionBoardToggle { card, option } => {
+                self.board_ui.entry(card).or_default().toggle(&option);
+                Task::none()
+            }
+            Action::OptionBoardAnswer { card, options } => {
+                if self.demo_mode {
+                    return Task::none();
+                }
+                if !self
+                    .board_ui
+                    .entry(card.clone())
+                    .or_default()
+                    .begin(options.clone())
+                {
+                    return Task::none();
+                }
+                let api = self.api();
+                let id = card.clone();
+                Task::perform(
+                    async move { api.answer_option_board(&id, &options).await },
+                    move |res| Message::OptionBoardAnswered(card.clone(), res),
+                )
+            }
             Action::Decide { card, approve } => {
                 if self.demo_mode {
                     self.apply_local_approval(&card, approve);
@@ -1372,6 +1474,14 @@ impl App {
                 .style(view::card_style(*t));
                 row![card, space::horizontal()].width(Fill).into()
             }
+            FeedItem::Component(c) => robroz_ui::cards::v0414::component_card(
+                t,
+                c,
+                self.board_ui.get(&c.id),
+                &self.component_images,
+                card_width,
+            )
+            .map(Message::UiAction),
             FeedItem::Card(card) => view::card(
                 t,
                 card,
@@ -1393,6 +1503,7 @@ fn preview_of(item: &FeedItem) -> String {
         FeedItem::TaskCard { title, .. } => title.clone(),
         FeedItem::Card(Card::Approval(c)) => c.summary.clone(),
         FeedItem::Card(_) => String::new(),
+        FeedItem::Component(c) => c.bot_name.clone(),
     }
 }
 
@@ -1418,6 +1529,14 @@ fn event_to_feed_item(event: &Event) -> Option<FeedItem> {
             text: body.clone(),
             time: short_time(created_at),
         }),
+        Event::Delivery { id, .. }
+            if robroz_ui::cards::v0414::remembered(id)
+                .is_some_and(|c| c.thread_root_id.is_none()) =>
+        {
+            Some(FeedItem::Component(
+                robroz_ui::cards::v0414::remembered(id).expect("checked"),
+            ))
+        }
         Event::Delivery {
             id,
             bot_name,
@@ -1468,6 +1587,7 @@ fn upsert_feed_item(feed: &mut Vec<FeedItem>, item: FeedItem) {
             | FeedItem::BotMessage { id, .. }
             | FeedItem::TaskCard { id, .. } => id.as_str(),
             FeedItem::Card(c) => c.id(),
+            FeedItem::Component(c) => c.id.as_str(),
         }
     }
     let id = id_of(&item);
@@ -1756,5 +1876,68 @@ mod tests {
         assert_eq!(choose_locale(None, None, Some("fr-FR")), Locale::Zh);
         assert_eq!(choose_locale(None, None, None), Locale::Zh);
         assert_eq!(choose_locale(Some("xx"), None, None), Locale::Zh);
+    }
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn board(id: &str, thread: Option<&str>, answered: bool) -> serde_json::Value {
+        let summary = if answered {
+            "选哪个？\n已选：甲"
+        } else {
+            "选哪个？"
+        };
+        let mut v = json!({"type":"delivery","id":id,"summary":summary,"path":"","briefing":false,
+          "createdAt":"2026-12-30T00:00:00.000Z","botId":"bot-a","botName":"A",
+          "component":{"kind":"option_board","fallbackText":summary,"botId":"bot-a","botName":"A",
+            "question":"选哪个？","multi":false,
+            "options":[{"id":"a","label":"甲"},{"id":"b","label":"乙"}],
+            "answer": if answered { json!(["a"]) } else { serde_json::Value::Null },
+            "answeredAt":null,"answeredBy":null}});
+        if let Some(t) = thread {
+            v["threadRootId"] = json!(t);
+        }
+        v
+    }
+
+    fn decode(v: serde_json::Value) -> Event {
+        let body = json!({"events":[v]}).to_string();
+        crate::protocol::decode_events_lenient(&body)
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn web_main_timeline_shows_cards_without_thread_root() {
+        let item = event_to_feed_item(&decode(board("web-ob-main", None, false)));
+        assert!(matches!(item, Some(FeedItem::Component(c)) if c.id == "web-ob-main"));
+    }
+
+    #[test]
+    fn web_thread_cards_stay_as_plain_delivery() {
+        let item = event_to_feed_item(&decode(board("web-ob-thread", Some("m-root"), false)));
+        assert!(matches!(item, Some(FeedItem::BotMessage { .. })));
+    }
+
+    #[test]
+    fn web_repush_replaces_card_in_place() {
+        let mut feed = vec![
+            event_to_feed_item(&decode(board("web-ob-rep", None, false))).unwrap(),
+            FeedItem::BotMessage {
+                id: "later".into(),
+                bot: "A".into(),
+                text: "x".into(),
+                time: "".into(),
+            },
+        ];
+        upsert_feed_item(
+            &mut feed,
+            event_to_feed_item(&decode(board("web-ob-rep", None, true))).unwrap(),
+        );
+        assert_eq!(feed.len(), 2);
+        assert!(matches!(&feed[0], FeedItem::Component(c) if c.is_answered()));
     }
 }

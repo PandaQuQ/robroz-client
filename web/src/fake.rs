@@ -36,6 +36,8 @@ pub enum FeedItem {
     },
     /// Choice, approval, draft or confirm card, drawn by `robroz_ui::view::card`.
     Card(robroz_ui::cards::Card),
+    /// v0.4.14 gallery or option board.
+    Component(robroz_ui::cards::v0414::ComponentCard),
 }
 
 impl FeedItem {

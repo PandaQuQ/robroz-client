@@ -8,6 +8,27 @@ use robroz_contract::Event;
 use robroz_ui::cards::ApprovalExtras;
 use serde_json::Value;
 
+/// v0.4.14 cards seen in raw events, by event id. The contract `Event`
+/// drops the additive `component` field, so the raw JSON is read here.
+static COMPONENTS: std::sync::Mutex<Option<robroz_ui::cards::v0414::ComponentBook>> =
+    std::sync::Mutex::new(None);
+
+/// Records a v0.4.14 card carried by one raw event, if any.
+pub fn remember_component(raw: &Value) {
+    if raw.get("component").is_none() {
+        return;
+    }
+    let mut guard = COMPONENTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(Default::default).observe(raw);
+    robroz_ui::cards::v0414::remember_raw(raw);
+}
+
+/// The v0.4.14 card last seen for this event id.
+pub fn component_for(id: &str) -> Option<robroz_ui::cards::v0414::ComponentCard> {
+    let guard = COMPONENTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|b| b.get(id)).cloned()
+}
+
 /// Decode one event. Unknown event *types* still fail (the caller skips
 /// them).
 ///
@@ -15,6 +36,7 @@ use serde_json::Value;
 /// know is logged and dropped first, so the card still shows (with the
 /// unknown-code copy) instead of the whole event failing to decode.
 pub fn parse_event(mut value: Value) -> Result<(Event, Option<ApprovalExtras>), serde_json::Error> {
+    remember_component(&value);
     robroz_ui::cards::codes::strip_unknown_codes(&mut value);
     let event = serde_json::from_value(value)?;
     Ok((event, None))

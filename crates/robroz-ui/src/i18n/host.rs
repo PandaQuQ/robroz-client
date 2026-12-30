@@ -155,6 +155,47 @@ pub(super) const WHOLE: &[(&str, Key)] = &[
         ht::DELEGATION_PROMPT_TOO_LONG,
         Key::HostDelegationPromptTooLong,
     ),
+    (ht::FALLBACK_TEXT_REQUIRED, Key::HostFallbackTextRequired),
+    (ht::FALLBACK_TEXT_TOO_LONG, Key::HostFallbackTextTooLong),
+    (ht::GALLERY_ITEMS_COUNT, Key::HostGalleryItemsCount),
+    (ht::GALLERY_ALT_REQUIRED, Key::HostGalleryAltRequired),
+    (ht::GALLERY_ALT_TOO_LONG, Key::HostGalleryAltTooLong),
+    (ht::GALLERY_CAPTION_TOO_LONG, Key::HostGalleryCaptionTooLong),
+    (ht::GALLERY_TITLE_TOO_LONG, Key::HostGalleryTitleTooLong),
+    (ht::GALLERY_IMAGE_DUPLICATE, Key::HostGalleryImageDuplicate),
+    (
+        ht::OPTION_BOARD_QUESTION_REQUIRED,
+        Key::HostOptionBoardQuestionRequired,
+    ),
+    (
+        ht::OPTION_BOARD_QUESTION_TOO_LONG,
+        Key::HostOptionBoardQuestionTooLong,
+    ),
+    (
+        ht::OPTION_BOARD_OPTIONS_COUNT,
+        Key::HostOptionBoardOptionsCount,
+    ),
+    (
+        ht::OPTION_BOARD_OPTION_INVALID,
+        Key::HostOptionBoardOptionInvalid,
+    ),
+    (
+        ht::OPTION_BOARD_LABEL_INVALID,
+        Key::HostOptionBoardLabelInvalid,
+    ),
+    (
+        ht::OPTION_BOARD_OPTION_DUPLICATE,
+        Key::HostOptionBoardOptionDuplicate,
+    ),
+    (ht::OPTION_BOARD_NOT_FOUND, Key::HostOptionBoardNotFound),
+    (
+        ht::OPTION_BOARD_ALREADY_ANSWERED,
+        Key::HostOptionBoardAlreadyAnswered,
+    ),
+    (
+        ht::OPTION_BOARD_ANSWER_INVALID,
+        Key::HostOptionBoardAnswerInvalid,
+    ),
     (ht::BRO_ID_RESERVED, Key::HostBroIdReserved),
     (ht::WEBHOOK_BAD_SIGNATURE, Key::HostWebhookBadSignature),
     (

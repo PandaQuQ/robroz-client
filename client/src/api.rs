@@ -935,6 +935,12 @@ pub trait CardApi: Send + Sync {
         Ok(None)
     }
     /// Returns the updated `choice` event when the host sends it back.
+    /// v0.4.14: `POST /api/option-boards/{id}/answer`. Returns the raw card
+    /// event JSON so the caller can read its `component`.
+    fn answer_option_board(&self, _id: &str, _answer: &[String]) -> Result<String, ApiError> {
+        Err(ApiError::Status(501, String::new()))
+    }
+
     fn answer_choice(&self, id: &str, choice: &[String]) -> Result<Option<Event>, ApiError>;
     /// Returns the answered `approval` event when the host sends it back.
     fn decide(
@@ -1681,6 +1687,11 @@ impl CardApi for HttpApi {
             return Ok(None);
         }
         Ok(decode::<Event>(&body).ok())
+    }
+
+    fn answer_option_board(&self, id: &str, answer: &[String]) -> Result<String, ApiError> {
+        let body = serde_json::json!({ "answer": answer }).to_string();
+        self.post(&format!("/api/option-boards/{id}/answer"), Some(body))
     }
 
     fn answer_choice(&self, id: &str, choice: &[String]) -> Result<Option<Event>, ApiError> {
