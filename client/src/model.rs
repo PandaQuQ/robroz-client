@@ -707,9 +707,7 @@ impl Feed {
                 ..
             } => (id, root.clone(), created_at),
             Event::Delivery { id, created_at, .. } => {
-                let Some(root) =
-                    crate::event_decode::component_for(id).and_then(|c| c.thread_root_id)
-                else {
+                let Some(root) = crate::event_decode::delivery_thread_root(id) else {
                     return;
                 };
                 (id, root, created_at)
@@ -2287,6 +2285,117 @@ mod tests {
         assert_eq!(cards[0].path, "tasks/t1/result.txt");
         assert_eq!(cards[1].badge, Some(robroz_card::briefing_badge()));
         assert_eq!(cards[1].path, "tasks/t-brief/result.txt");
+    }
+
+    fn dedup_test_feed() -> Feed {
+        let mut feed = Feed::default();
+        let (root, _) = crate::event_decode::parse_event(serde_json::json!({
+            "type":"message","id":"root","kind":"text","body":"root",
+            "createdAt":"2026-12-30T05:00:00Z","threadReplyCount":3
+        }))
+        .unwrap();
+        feed.apply(&root);
+        feed
+    }
+
+    fn dedup_test_count(feed: &Feed) -> u32 {
+        feed.rows()
+            .find_map(|r| match r {
+                Row::Text {
+                    id,
+                    thread_reply_count,
+                    ..
+                } if id == "root" => Some(*thread_reply_count),
+                _ => None,
+            })
+            .expect("root")
+    }
+
+    fn dedup_test_card(id: &str, answered: bool) -> Event {
+        let summary = if answered {
+            "选哪个？\n已选：甲"
+        } else {
+            "选哪个？"
+        };
+        crate::event_decode::parse_event(serde_json::json!({
+            "type":"delivery","id":id,"summary":summary,"path":"","briefing":false,
+            "createdAt":"2026-12-30T05:03:00Z","threadRootId":"root",
+            "component":{"kind":"option_board","fallbackText":summary,"botId":"bot-a","botName":"A",
+                "question":"选哪个？","multi":false,"options":[{"id":"a","label":"甲"}],
+                "answer": if answered { serde_json::json!(["a"]) } else { serde_json::Value::Null }}
+        }))
+        .unwrap()
+        .0
+    }
+
+    fn dedup_test_message(id: &str) -> Event {
+        crate::event_decode::parse_event(serde_json::json!({
+            "type":"message","id":id,"kind":"text","body":"reply",
+            "createdAt":"2026-12-30T05:02:00Z","threadRootId":"root"
+        }))
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn dedup_desktop_reposted_thread_card_adds_one_reply() {
+        let mut feed = dedup_test_feed();
+        feed.count_streamed_thread_reply(&dedup_test_card("desktop-dedup-card", false));
+        assert_eq!(dedup_test_count(&feed), 4);
+        feed.count_streamed_thread_reply(&dedup_test_card("desktop-dedup-card", true));
+        assert_eq!(dedup_test_count(&feed), 4);
+
+        let plain = crate::event_decode::parse_event(serde_json::json!({
+            "type":"delivery","id":"desktop-dedup-plain","summary":"reply","path":"","briefing":false,
+            "createdAt":"2026-12-30T05:04:00Z","threadRootId":"root"
+        })).unwrap().0;
+        feed.count_streamed_thread_reply(&plain);
+        feed.count_streamed_thread_reply(&plain);
+        assert_eq!(dedup_test_count(&feed), 5);
+    }
+
+    #[test]
+    fn dedup_desktop_replayed_thread_message_adds_one_reply() {
+        let mut feed = dedup_test_feed();
+        let reply = dedup_test_message("m1");
+        feed.count_streamed_thread_reply(&reply);
+        feed.count_streamed_thread_reply(&reply.clone());
+        assert_eq!(dedup_test_count(&feed), 4);
+
+        let mut snapshot = text("root", "root");
+        if let Event::Message {
+            thread_reply_count, ..
+        } = &mut snapshot
+        {
+            *thread_reply_count = Some(4);
+        }
+        feed.replace_from_snapshot(&[(snapshot, None)]);
+        feed.count_streamed_thread_reply(&reply);
+        assert_eq!(dedup_test_count(&feed), 4);
+    }
+
+    #[test]
+    fn dedup_desktop_loaded_thread_reply_is_not_counted_again() {
+        let mut feed = dedup_test_feed();
+        let message = dedup_test_message("m1");
+        let card = dedup_test_card("desktop-dedup-loaded-card", false);
+        let mut drawer = robroz_ui::cards::threads::ThreadDrawer::open("g1".into(), "root".into());
+        drawer.events = vec![message.clone(), card.clone()];
+        drawer.reply_count = 2;
+        feed.sync_thread(&drawer);
+        assert_eq!(dedup_test_count(&feed), 2);
+        feed.count_streamed_thread_reply(&message);
+        feed.count_streamed_thread_reply(&card);
+        assert_eq!(dedup_test_count(&feed), 2);
+
+        let next = dedup_test_message("m2");
+        feed.count_streamed_thread_reply(&next);
+        assert_eq!(dedup_test_count(&feed), 3);
+        drawer.events.push(next.clone());
+        drawer.reply_count = 3;
+        feed.sync_thread(&drawer);
+        feed.count_streamed_thread_reply(&next);
+        assert_eq!(dedup_test_count(&feed), 3);
     }
 
     #[test]

@@ -348,6 +348,108 @@ mod tests {
         assert_eq!(roots["new-root"].0, 1);
     }
 
+    fn dedup_card(id: &str, answered: bool) -> serde_json::Value {
+        let summary = if answered {
+            "选哪个？\n已选：甲"
+        } else {
+            "选哪个？"
+        };
+        json!({"type":"delivery","id":id,"summary":summary,"path":"","briefing":false,
+            "createdAt":"2026-12-30T05:03:00Z","threadRootId":"m-root",
+            "component":{"kind":"option_board","fallbackText":summary,"botId":"bot-a","botName":"A",
+                "question":"选哪个？","multi":false,"options":[{"id":"a","label":"甲"}],
+                "answer": if answered { json!(["a"]) } else { serde_json::Value::Null }}})
+    }
+
+    fn decode_stream(raw: serde_json::Value) -> Event {
+        robroz_ui::cards::v0414::remember_raw(&raw);
+        remember_delivery_root(&raw);
+        ev(raw)
+    }
+
+    fn stream_raw(
+        roots: &mut ThreadRoots,
+        seen: &mut std::collections::HashSet<String>,
+        event: Event,
+    ) {
+        match route_event(&event) {
+            ThreadRoute::Thread(root) => count_streamed_reply(roots, seen, &root, &event),
+            ThreadRoute::Timeline => panic!("expected a thread reply"),
+        }
+    }
+
+    #[test]
+    fn dedup_web_reposted_thread_card_adds_one_reply() {
+        let mut roots = ThreadRoots::from([("m-root".to_string(), (3, None))]);
+        let mut seen = std::collections::HashSet::new();
+        stream_raw(
+            &mut roots,
+            &mut seen,
+            decode_stream(dedup_card("web-dedup-card", false)),
+        );
+        assert_eq!(roots["m-root"].0, 4);
+        stream_raw(
+            &mut roots,
+            &mut seen,
+            decode_stream(dedup_card("web-dedup-card", true)),
+        );
+        assert_eq!(roots["m-root"].0, 4);
+    }
+
+    #[test]
+    fn dedup_web_replayed_stream_message_adds_one_reply() {
+        let mut roots = ThreadRoots::from([("m-root".to_string(), (3, None))]);
+        let mut seen = std::collections::HashSet::new();
+        let reply = msg("web-dedup-message", Some("m-root"));
+        stream_raw(&mut roots, &mut seen, reply.clone());
+        assert_eq!(roots["m-root"].0, 4);
+        stream_raw(&mut roots, &mut seen, reply);
+        assert_eq!(roots["m-root"].0, 4);
+    }
+
+    #[test]
+    fn dedup_web_loaded_thread_reply_is_not_counted_again() {
+        let message = json!({"type":"message","id":"web-dedup-loaded","kind":"text","body":"reply",
+            "createdAt":"2026-12-30T05:01:00Z","threadRootId":"m-root"});
+        let card = dedup_card("web-dedup-loaded-card", false);
+        let load = |events: Vec<serde_json::Value>| {
+            let count = events.len();
+            let page = crate::protocol::decode_thread_page(&json!({
+                "groupId":"g1",
+                "rootMessage":{"id":"m-root","kind":"text","body":"root","createdAt":"2026-12-30T05:00:00Z"},
+                "events":events,"replyCount":count
+            }).to_string()).unwrap();
+            let mut drawer =
+                robroz_ui::cards::threads::ThreadDrawer::open("g1".into(), "m-root".into());
+            drawer.loaded(page.page, page.components);
+            drawer
+        };
+        let mut roots = ThreadRoots::new();
+        let mut seen = std::collections::HashSet::new();
+        sync_loaded_count(
+            &mut roots,
+            &mut seen,
+            &load(vec![message.clone(), card.clone()]),
+        );
+        assert_eq!(roots["m-root"].0, 2);
+        stream_raw(&mut roots, &mut seen, decode_stream(message.clone()));
+        stream_raw(
+            &mut roots,
+            &mut seen,
+            decode_stream(dedup_card("web-dedup-loaded-card", true)),
+        );
+        assert_eq!(roots["m-root"].0, 2);
+
+        let next = msg("web-dedup-next", Some("m-root"));
+        stream_raw(&mut roots, &mut seen, next.clone());
+        assert_eq!(roots["m-root"].0, 3);
+        let next_json = json!({"type":"message","id":"web-dedup-next","kind":"text","body":"hi",
+            "createdAt":"2026-12-30T05:00:00Z","threadRootId":"m-root"});
+        sync_loaded_count(&mut roots, &mut seen, &load(vec![message, card, next_json]));
+        stream_raw(&mut roots, &mut seen, next);
+        assert_eq!(roots["m-root"].0, 3);
+    }
+
     #[test]
     fn thread_page_decodes_cards() {
         let body = json!({
