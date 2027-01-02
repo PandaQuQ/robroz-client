@@ -32,6 +32,7 @@ pub fn route_event(event: &Event) -> ThreadRoute {
         return robroz_ui::cards::v0414::remembered(id)
             .and_then(|c| c.thread_root_id)
             .filter(|r| !r.is_empty())
+            .or_else(|| DELIVERY_ROOTS.with(|m| m.borrow().get(id).cloned()))
             .map(ThreadRoute::Thread)
             .unwrap_or(ThreadRoute::Timeline);
     }
@@ -121,6 +122,64 @@ pub fn deep_link_target(events: &[Event], wanted: &str) -> Option<DeepLinkTarget
             ThreadRoute::Thread(root) => Some(DeepLinkTarget { root, reply: None }),
             ThreadRoute::Timeline => None,
         },
+    }
+}
+
+pub type ThreadRoots = std::collections::HashMap<String, (u32, Option<String>)>;
+
+fn short_time(t: &str) -> String {
+    t.split('T')
+        .nth(1)
+        .and_then(|v| v.get(0..5))
+        .unwrap_or(t)
+        .to_owned()
+}
+
+fn created_at(event: &Event) -> Option<&str> {
+    match event {
+        Event::Message { created_at, .. } | Event::Delivery { created_at, .. } => Some(created_at),
+        _ => None,
+    }
+}
+
+/// Use the loaded thread's total count for the root in the main timeline.
+pub fn sync_loaded_count(
+    roots: &mut ThreadRoots,
+    seen: &mut std::collections::HashSet<String>,
+    drawer: &robroz_ui::cards::threads::ThreadDrawer,
+) {
+    let entry = roots
+        .entry(drawer.root_message_id.clone())
+        .or_insert((0, None));
+    entry.0 = drawer.reply_count;
+    if let Some(last) = drawer.events.last().and_then(created_at) {
+        entry.1 = Some(short_time(last));
+    } else if let Some(last) = drawer
+        .root_message
+        .as_ref()
+        .and_then(|m| m.thread_last_reply_at.as_deref())
+    {
+        entry.1 = Some(short_time(last));
+    }
+    seen.extend(drawer.events.iter().filter_map(event_id).map(str::to_owned));
+}
+
+/// Count a streamed reply once. Re-pushed deliveries and repeated events
+/// keep the same id and do not change the count.
+pub fn count_streamed_reply(
+    roots: &mut ThreadRoots,
+    seen: &mut std::collections::HashSet<String>,
+    root: &str,
+    event: &Event,
+) {
+    let Some(id) = event_id(event) else { return };
+    if !seen.insert(id.to_owned()) {
+        return;
+    }
+    let entry = roots.entry(root.to_owned()).or_insert((0, None));
+    entry.0 = entry.0.saturating_add(1);
+    if let Some(at) = created_at(event) {
+        entry.1 = Some(short_time(at));
     }
 }
 
@@ -226,6 +285,67 @@ mod tests {
         );
         assert_eq!(deep_link_target(&events, "dl-main"), None);
         assert_eq!(deep_link_target(&events, "missing"), None);
+    }
+
+    #[test]
+    fn loaded_thread_updates_main_timeline_count() {
+        let page = crate::protocol::decode_thread_page(
+            &json!({
+                "groupId":"g1",
+                "rootMessage":{"id":"m-root","kind":"text","body":"root","createdAt":"2026-12-30T05:00:00Z"},
+                "events":[
+                    {"type":"message","id":"count-r1","kind":"text","body":"one","createdAt":"2026-12-30T05:01:00Z","threadRootId":"m-root"},
+                    {"type":"message","id":"count-r2","kind":"text","body":"two","createdAt":"2026-12-30T05:02:00Z","threadRootId":"m-root"}
+                ],
+                "replyCount":11
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut drawer =
+            robroz_ui::cards::threads::ThreadDrawer::open("g1".into(), "m-root".into());
+        drawer.loaded(page.page, page.components);
+        let mut roots = ThreadRoots::from([
+            ("m-root".to_string(), (3, None)),
+            ("other".to_string(), (1, None)),
+        ]);
+        let mut seen = std::collections::HashSet::new();
+        sync_loaded_count(&mut roots, &mut seen, &drawer);
+        assert_eq!(roots["m-root"], (11, Some("05:02".to_string())));
+        assert_eq!(roots["other"], (1, None));
+        count_streamed_reply(
+            &mut roots,
+            &mut seen,
+            "m-root",
+            &msg("count-r2", Some("m-root")),
+        );
+        assert_eq!(roots["m-root"].0, 11, "a reply already in the thread page");
+    }
+
+    #[test]
+    fn streamed_replies_increment_main_timeline_count_once() {
+        let mut roots = ThreadRoots::from([("m-root".to_string(), (3, None))]);
+        let mut seen = std::collections::HashSet::new();
+        let reply = msg("count-live-1", Some("m-root"));
+        count_streamed_reply(&mut roots, &mut seen, "m-root", &reply);
+        count_streamed_reply(&mut roots, &mut seen, "m-root", &reply);
+        assert_eq!(roots["m-root"], (4, Some("05:00".to_string())));
+
+        let raw = json!({"type":"delivery","id":"count-live-d1","summary":"reply","path":"","briefing":false,"createdAt":"2026-12-30T06:00:00Z","threadRootId":"m-root"});
+        remember_delivery_root(&raw);
+        let delivery = ev(raw);
+        assert_eq!(route_event(&delivery), ThreadRoute::Thread("m-root".into()));
+        count_streamed_reply(&mut roots, &mut seen, "m-root", &delivery);
+        count_streamed_reply(&mut roots, &mut seen, "m-root", &delivery);
+        assert_eq!(roots["m-root"], (5, Some("06:00".to_string())));
+
+        count_streamed_reply(
+            &mut roots,
+            &mut seen,
+            "new-root",
+            &msg("count-live-2", Some("new-root")),
+        );
+        assert_eq!(roots["new-root"].0, 1);
     }
 
     #[test]

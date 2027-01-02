@@ -162,6 +162,7 @@ pub fn group_stream(
                     for frame in parser.push(&text) {
                         if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&frame.data) {
                             robroz_ui::cards::v0414::remember_raw(&raw);
+                            crate::thread::remember_delivery_root(&raw);
                         }
                         if let Ok(ev) = serde_json::from_str::<robroz_contract::Event>(&frame.data)
                         {

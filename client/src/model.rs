@@ -658,9 +658,73 @@ enum Key {
 #[derive(Debug, Default, Clone)]
 pub struct Feed {
     rows: Vec<(Key, Row, Meta)>,
+    seen_thread_replies: std::collections::HashSet<String>,
 }
 
 impl Feed {
+    /// Copy the thread drawer's count to the root message in this feed.
+    pub fn sync_thread(&mut self, drawer: &robroz_ui::cards::threads::ThreadDrawer) {
+        let mut last = drawer
+            .root_message
+            .as_ref()
+            .and_then(|m| m.thread_last_reply_at.clone());
+        for event in &drawer.events {
+            match event {
+                Event::Message { id, created_at, .. } | Event::Delivery { id, created_at, .. } => {
+                    self.seen_thread_replies.insert(id.clone());
+                    last = Some(created_at.clone());
+                }
+                _ => {}
+            }
+        }
+        if let Some((count, at)) = self.thread_counts(&drawer.root_message_id) {
+            *count = drawer.reply_count;
+            if last.is_some() {
+                *at = last;
+            }
+        }
+    }
+
+    fn thread_counts(&mut self, root: &str) -> Option<(&mut u32, &mut Option<String>)> {
+        self.rows.iter_mut().find_map(|(_, row, _)| match row {
+            Row::Text {
+                id,
+                thread_reply_count,
+                thread_last_reply_at,
+                ..
+            } if id == root => Some((thread_reply_count, thread_last_reply_at)),
+            _ => None,
+        })
+    }
+
+    /// Count a streamed thread reply once.
+    pub fn count_streamed_thread_reply(&mut self, event: &Event) {
+        let (id, root, created_at) = match event {
+            Event::Message {
+                id,
+                thread_root_id: Some(root),
+                created_at,
+                ..
+            } => (id, root.clone(), created_at),
+            Event::Delivery { id, created_at, .. } => {
+                let Some(root) =
+                    crate::event_decode::component_for(id).and_then(|c| c.thread_root_id)
+                else {
+                    return;
+                };
+                (id, root, created_at)
+            }
+            _ => return,
+        };
+        if root.is_empty() || !self.seen_thread_replies.insert(id.clone()) {
+            return;
+        }
+        if let Some((count, at)) = self.thread_counts(&root) {
+            *count = count.saturating_add(1);
+            *at = Some(created_at.clone());
+        }
+    }
+
     /// v0.4.14: replace a gallery or option-board card in place by id.
     pub fn replace_component(&mut self, fresh: robroz_ui::cards::v0414::ComponentCard) {
         for (_, row, _) in self.rows.iter_mut() {
@@ -710,6 +774,7 @@ impl Feed {
     /// this session's local timer, recorded steps and expanded state.
     pub fn replace_from_snapshot(&mut self, events: &[(Event, Option<ApprovalExtras>)]) {
         let old = std::mem::take(self);
+        self.seen_thread_replies = old.seen_thread_replies.clone();
         for (event, extras) in events {
             if crate::event_decode::is_settings_approval(event)
                 || crate::event_decode::is_ignored_v04_event(event)
@@ -2222,6 +2287,44 @@ mod tests {
         assert_eq!(cards[0].path, "tasks/t1/result.txt");
         assert_eq!(cards[1].badge, Some(robroz_card::briefing_badge()));
         assert_eq!(cards[1].path, "tasks/t-brief/result.txt");
+    }
+
+    #[test]
+    fn thread_drawer_and_stream_update_main_feed_count() {
+        let decode = |v: serde_json::Value| -> Event { serde_json::from_value(v).unwrap() };
+        let root = decode(
+            serde_json::json!({"type":"message","id":"root","kind":"text","body":"root","createdAt":"2026-12-30T05:00:00Z","threadReplyCount":3}),
+        );
+        let reply = |id: &str| {
+            decode(
+                serde_json::json!({"type":"message","id":id,"kind":"text","body":"reply","createdAt":"2026-12-30T05:02:00Z","threadRootId":"root"}),
+            )
+        };
+        fn count(f: &Feed) -> u32 {
+            match f.rows().next() {
+                Some(Row::Text {
+                    thread_reply_count, ..
+                }) => *thread_reply_count,
+                _ => panic!("root missing"),
+            }
+        }
+        let mut feed = Feed::default();
+        feed.apply(&root);
+        assert_eq!(count(&feed), 3);
+
+        let mut drawer = robroz_ui::cards::threads::ThreadDrawer::open("g1".into(), "root".into());
+        drawer.events = vec![reply("r1")];
+        drawer.reply_count = 11;
+        feed.sync_thread(&drawer);
+        assert_eq!(count(&feed), 11);
+
+        feed.count_streamed_thread_reply(&reply("r1"));
+        assert_eq!(count(&feed), 11);
+        feed.count_streamed_thread_reply(&reply("r2"));
+        feed.count_streamed_thread_reply(&reply("r2"));
+        assert_eq!(count(&feed), 12);
+        feed.count_streamed_thread_reply(&root);
+        assert_eq!(count(&feed), 12);
     }
 
     #[test]
