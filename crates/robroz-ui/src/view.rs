@@ -3852,14 +3852,17 @@ pub fn thread_drawer<'a>(
                     .padding(Padding::from([2.0, 12.0]))
                     .style(flat)
                     .on_press(Action::ThreadClose),
-                text(format!(
-                    "{} {}",
-                    threads::TITLE.as_str(),
-                    threads::format_reply_count(drawer.reply_count)
-                ))
-                .size(t.type_.body)
-                .font(bold())
-                .color(color(t.palette.text)),
+                row![
+                    text(threads::TITLE)
+                        .size(t.type_.body)
+                        .font(bold())
+                        .color(color(t.palette.text)),
+                    text(threads::format_reply_count(drawer.reply_count))
+                        .size(t.type_.foot)
+                        .color(color(t.palette.text3)),
+                ]
+                .spacing(8.0)
+                .align_y(Alignment::Center),
             ]
             .spacing(4.0)
             .align_y(Alignment::Center)
