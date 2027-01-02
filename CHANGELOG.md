@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web client and `robroz-skin-web` ([#77](https://github.com/PandaQuQ/robroz-client/pull/77)): the shared `robroz-ui` compiled to WebAssembly with iced, using `fetch` and a streamed SSE reader with no threads. The token is kept in `sessionStorage` and sent only in a header; the host address, theme and language are kept in `localStorage`. Chinese is the default, with a Noto Sans CJK SC subset built in. Same-origin deployment only (no CORS); `web/README.md` has Caddy and nginx reverse-proxy and brotli/gzip pre-compression examples.
 - Soft keyboard bridge for the web client ([#79](https://github.com/PandaQuQ/robroz-client/pull/79)): an invisible DOM input over the composer, search box and connect fields opens the system keyboard on touch devices, with IME composition handling (Enter during composition does not send, no double commit) and keyboard-aware layout on iOS and Android. Adds a Medium (500) font subset for titles and sender names on the web client. Real-device IME checks on iOS Safari and Android Chrome are a release gate listed in `web/README.md`.
 - Gallery and option board cards (`contract-v0.4.14`; [#80](https://github.com/PandaQuQ/robroz-client/pull/80)): galleries of 1 to 9 images loaded with the auth header, with alt text and a failure placeholder; single- and multiple-choice option boards that are replaced in place by id after an answer, are read-only for anyone but the bro's owner, refetch the card after a 409, and show when a follow-up was skipped because the bro is paused. Cards also appear in the desktop thread drawer.
+- Installable PWA and Web Push (`contract-v0.4.15`; [#82](https://github.com/PandaQuQ/robroz-client/pull/82)): a standalone web app manifest with theme color `#b84d1b` and 192, 512 and maskable icons; a service worker registered at `/` that caches only the app shell and never caches `/api/*` or requests carrying a token. Push notifications are merged per group and kind, and tapping one opens the group or thread at `/?group=&event=`, highlighting the reply. Settings gain a Notifications section to turn push on for this device and list or remove registered devices by browser name. On iOS the switch is replaced by a hint to add the app to the Home Screen first. The web client also gets a thread panel: a 360px drawer on wide screens, full screen on narrow ones.
 
 ### Changed
 
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pull requests that change only documentation were blocked by the required Windows and macOS checks, because a skipped matrix job does not report its matrix names. A summary job `cross-check-ok` is now the required check; it fails if the checks fail or are cancelled and passes when they succeed or are skipped ([#83](https://github.com/PandaQuQ/robroz-client/pull/83)).
 - Windows and macOS builds failed with E0308 in `theme.rs` after the Adwaita skin landed ([#72](https://github.com/PandaQuQ/robroz-client/pull/72)).
 
 ## [0.5.0] - 2026-12-29
