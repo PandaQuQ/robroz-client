@@ -145,3 +145,4 @@ SPDX-License-Identifier: `AGPL-3.0-only`
 The client is licensed only under the [GNU Affero General Public License v3.0 only](LICENSE). If you modify it and let others use it over a network, you must offer them your modified source code (AGPL section 13). No commercial licence is offered for the client; the commercial licence covers the host in [PandaQuQ/robroz](https://github.com/PandaQuQ/robroz).
 
 Contributions are accepted under the [Contributor License Agreement](CLA.md).
+
