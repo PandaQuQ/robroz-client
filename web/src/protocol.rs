@@ -483,6 +483,7 @@ pub fn decode_thread_page(body: &str) -> Result<WebThreadPage, ApiError> {
     let mut components = Vec::new();
     for value in raw.events {
         robroz_ui::cards::v0414::remember_raw(&value);
+        crate::thread::remember_delivery_root(&value);
         if let Some(card) = robroz_ui::cards::v0414::read_card(&value) {
             components.push(card);
         }

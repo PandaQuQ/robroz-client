@@ -13,6 +13,40 @@ use serde_json::Value;
 static COMPONENTS: std::sync::Mutex<Option<robroz_ui::cards::v0414::ComponentBook>> =
     std::sync::Mutex::new(None);
 
+/// Thread roots of deliveries, including plain deliveries without a card.
+/// The typed contract event drops threadRootId.
+static DELIVERY_THREAD_ROOTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_delivery_thread_root(raw: &Value) {
+    if raw.get("type").and_then(Value::as_str) != Some("delivery") {
+        return;
+    }
+    let (Some(id), Some(root)) = (
+        raw.get("id").and_then(Value::as_str),
+        raw.get("threadRootId")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty()),
+    ) else {
+        return;
+    };
+    DELIVERY_THREAD_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(id.to_owned(), root.to_owned());
+}
+
+pub fn delivery_thread_root(id: &str) -> Option<String> {
+    DELIVERY_THREAD_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(id))
+        .cloned()
+        .or_else(|| component_for(id).and_then(|c| c.thread_root_id))
+}
+
 /// Records a v0.4.14 card carried by one raw event, if any.
 pub fn remember_component(raw: &Value) {
     if raw.get("component").is_none() {
@@ -37,6 +71,7 @@ pub fn component_for(id: &str) -> Option<robroz_ui::cards::v0414::ComponentCard>
 /// unknown-code copy) instead of the whole event failing to decode.
 pub fn parse_event(mut value: Value) -> Result<(Event, Option<ApprovalExtras>), serde_json::Error> {
     remember_component(&value);
+    remember_delivery_thread_root(&value);
     robroz_ui::cards::codes::strip_unknown_codes(&mut value);
     let event = serde_json::from_value(value)?;
     Ok((event, None))

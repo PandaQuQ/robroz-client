@@ -182,6 +182,8 @@ pub struct App {
     pub(crate) thread: Option<robroz_ui::cards::threads::ThreadDrawer>,
     /// Root message id -> (reply count, last reply time) for thread entries.
     thread_roots: HashMap<String, (u32, Option<String>)>,
+    /// Reply ids already counted or loaded, so repeated stream events don't add to the count.
+    seen_thread_replies: HashSet<String>,
     /// Loaded group events, used to route a deep-linked event.
     group_events: HashMap<String, Vec<Event>>,
     card_ui: CardUi,
@@ -278,6 +280,7 @@ impl App {
             push: crate::push_ui::PushSettings::default(),
             thread: None,
             thread_roots: HashMap::new(),
+            seen_thread_replies: HashSet::new(),
             group_events: HashMap::new(),
             card_ui: CardUi::default(),
             local_store,
@@ -1227,6 +1230,11 @@ impl App {
                 match result {
                     Ok(page) => {
                         drawer.loaded(page.page, page.components);
+                        crate::thread::sync_loaded_count(
+                            &mut self.thread_roots,
+                            &mut self.seen_thread_replies,
+                            drawer,
+                        );
                         if let Some(reply) = drawer.pending_focus.take() {
                             if drawer
                                 .events
@@ -1337,11 +1345,12 @@ impl App {
             }
             Message::StreamEvent(StreamUpdate::Event(ev)) => {
                 if let crate::thread::ThreadRoute::Thread(root) = crate::thread::route_event(&ev) {
-                    if matches!(*ev, Event::Message { .. }) {
-                        if let Some(entry) = self.thread_roots.get_mut(&root) {
-                            entry.0 = entry.0.saturating_add(1);
-                        }
-                    }
+                    crate::thread::count_streamed_reply(
+                        &mut self.thread_roots,
+                        &mut self.seen_thread_replies,
+                        &root,
+                        &ev,
+                    );
                     if self.thread.as_ref().is_some_and(|d| {
                         d.root_message_id == root
                             && self.active_group.as_deref() == Some(d.group_id.as_str())

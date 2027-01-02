@@ -6249,7 +6249,12 @@ impl App {
                 if let Some(d) = self.thread.as_mut() {
                     if d.group_id == group_id && d.root_message_id == root_message_id {
                         match result {
-                            Ok(data) => d.loaded(data.page, data.components),
+                            Ok(data) => {
+                                d.loaded(data.page, data.components);
+                                if let Some(feed) = self.feeds.get_mut(&group_id) {
+                                    feed.sync_thread(d);
+                                }
+                            }
                             Err(e) => d.failed(e.reason()),
                         }
                     }
@@ -6263,7 +6268,12 @@ impl App {
                 if let Some(d) = self.thread.as_mut() {
                     if d.group_id == group_id && d.root_message_id == root_message_id {
                         match result {
-                            Ok(said) => d.sent(said.message),
+                            Ok(said) => {
+                                d.sent(said.message);
+                                if let Some(feed) = self.feeds.get_mut(&group_id) {
+                                    feed.sync_thread(d);
+                                }
+                            }
                             Err(e) => d.failed(e.reason()),
                         }
                     }
@@ -6987,7 +6997,10 @@ impl App {
                         r.seen_data = true;
                         r.last_event = Instant::now();
                     } else {
-                        self.apply_event_with(group, &event, extras.as_ref());
+                        self.apply_event_with(group.clone(), &event, extras.as_ref());
+                        if let Some(feed) = self.feeds.get_mut(&group) {
+                            feed.count_streamed_thread_reply(&event);
+                        }
                         if let Some(d) = self.thread.as_mut() {
                             let card = match &event {
                                 Event::Delivery { id, .. } => event_decode::component_for(id),
